@@ -264,6 +264,10 @@ static lv_timer_t *poll_timer;
 
 bool quickpanel_is_open(void) { return panel_open; }
 
+static bool quickpanel_metro_icons(void) {
+	return theme_is_metro() || player_layout_get() == PLAYER_LAYOUT_METRO;
+}
+
 // ---------------------------------------------------------------------------
 // now-playing state
 // ---------------------------------------------------------------------------
@@ -274,7 +278,7 @@ static void refresh_repeat_icon(void) {
 	const lv_image_dsc_t *glyph;
 	lv_color_t color;
 
-	bool metro = theme_is_metro();
+	bool metro = quickpanel_metro_icons();
 	switch (playlist_get_mode()) {
 	case PLAYBACK_MODE_REPEAT_ONE:
 		glyph = metro ? &icon_metro_repeat_once : &icon_repeat_one;
@@ -385,7 +389,7 @@ static void refresh_now_playing_card(void) {
 	// Metro's transport is the same buttons in Material Design Icons, as on
 	// the Now Playing page; asked here because this refresh runs on open and
 	// on every poll, so a theme switch is picked up without a second path.
-	bool metro = theme_is_metro();
+	bool metro = quickpanel_metro_icons();
 	const lv_image_dsc_t *glyph = state.status == AUDIO_STATUS_PLAYING
 									  ? (metro ? &icon_metro_pause : &icon_pause)
 									  : (metro ? &icon_metro_play : &icon_play);
@@ -525,7 +529,7 @@ static void refresh_now_playing_card(void) {
 	} else {
 		fav = state.current_file[0] && library_fav_contains(state.current_file);
 	}
-	lv_image_set_src(np_star_icon, theme_is_metro() ? (fav ? &icon_metro_star_filled : &icon_metro_star)
+	lv_image_set_src(np_star_icon, quickpanel_metro_icons() ? (fav ? &icon_metro_star_filled : &icon_metro_star)
 												   : (fav ? &icon_star_filled : &icon_star));
 	lv_obj_set_style_image_recolor(np_star_icon, fav ? lv_color_make(246, 211, 45) : lv_color_make(150, 150, 150), 0);
 	lv_obj_set_style_image_recolor_opa(np_star_icon, LV_OPA_COVER, 0);
@@ -2447,7 +2451,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	np_prev_btn = prev_btn;
 	lv_obj_t *prev_icon = lv_image_create(prev_btn);
 	np_prev_icon = prev_icon;
-	lv_image_set_src(prev_icon, theme_is_metro() ? &icon_metro_skip_previous_large : &icon_skip_back_large);
+	lv_image_set_src(prev_icon, quickpanel_metro_icons() ? &icon_metro_skip_previous_large : &icon_skip_back_large);
 	lv_obj_add_style(prev_icon, &theme_style_icon, 0);
 	lv_obj_set_style_image_recolor_opa(prev_icon, LV_OPA_COVER, 0);
 	lv_obj_center(prev_icon);
@@ -2471,7 +2475,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_opa(play_btn, LV_OPA_40, LV_STATE_DISABLED);
 	lv_obj_set_style_opa(next_btn, LV_OPA_40, LV_STATE_DISABLED);
 	np_next_icon = next_icon;
-	lv_image_set_src(next_icon, theme_is_metro() ? &icon_metro_skip_next_large : &icon_skip_forward_large);
+	lv_image_set_src(next_icon, quickpanel_metro_icons() ? &icon_metro_skip_next_large : &icon_skip_forward_large);
 	lv_obj_add_style(next_icon, &theme_style_icon, 0);
 	lv_obj_set_style_image_recolor_opa(next_icon, LV_OPA_COVER, 0);
 	lv_obj_center(next_icon);
