@@ -609,7 +609,15 @@ static void face_paint(cf_slot_t *slot, const cover_image_t *cover) {
 	}
 	face_fill((uint16_t *)slot->face, theme()->surface);
 	face_draw_cover((uint16_t *)slot->face, cover);
-	slot->tone = cover_dominant_tone(cover);
+	// The glow takes the sleeve's accent first -- the same vivid, contrast-
+	// normalised colour the player derives from it (R5.3), and a free answer
+	// when the loader already worked it out -- and falls back to the plain
+	// dominant tone for a grey sleeve, which has no accent to give. Zero, when
+	// there is no picture at all, still leaves place_glow() to the theme accent.
+	slot->tone = cover_accent_of(cover);
+	if (!slot->tone) {
+		slot->tone = cover_dominant_tone(cover);
+	}
 	slot->has_cover = true;
 	slot->warp_h = -1; // the turned copy is out of date
 }
@@ -735,7 +743,10 @@ static int place_width_h(int32_t d) {
 // (|d| < 1) moves with fractional d, and it is quantised in CF_H_ANGLE_STEP_DEG
 // steps; the side tiers are fixed, so during a drag at most the two slots
 // crossing the middle change geometry. The signed angle picks the mirror:
-// left places have their near edge on the right, right places on the left.
+// left places (negative) have their near edge on the left, right places
+// (positive) on the right -- the outer edge on both sides, which is the
+// classic concave Cover Flow: the row troughs towards the focus instead of
+// bulging towards the viewer.
 typedef struct {
 	int size;    // near-edge height in px (also the source face's scale)
 	int angle_q; // signed Y angle, 1/16 degree, quantised
@@ -933,8 +944,9 @@ static const uint16_t h_cos_q8[46] = {
 	79,  71,  62,  53,  44,  36,  27,  18,  9,   0};
 
 // The Y-axis projected copy of a place: the square face of `size` px is
-// mapped into a trapezoid `card_w` px wide, with vertical side edges, one
-// near edge `size` tall and the far edge shorter and shaded to CF_FAR_SHADE.
+// mapped into a trapezoid `card_w` px wide, with vertical side edges, the
+// outer (near) edge `size` tall and lit, and the inner (far) edge towards
+// the middle shorter and shaded to CF_FAR_SHADE.
 // Written into `dst` as RGB565A8 over the bounding box, with CF_H_MARGIN on
 // every side so the antialiased edge is never clipped. The map is fixed point
 // with incremental row/column steps: one 32-bit division per column to pick
@@ -976,7 +988,12 @@ static bool warp_side_h(const uint16_t *src, int size, int angle_q, uint8_t *dst
 	*out_w_out = out_w;
 	*out_h_out = out_h;
 
-	bool near_right = angle_q < 0;
+	// A negative angle is a place left of the middle, a positive one right of
+	// it, and the near edge is the OUTER one on both sides: tall and lit, with
+	// the inner edge towards the middle receding shorter and darker (above).
+	// At angle 0 both edges are `size` tall and unshaded, so the central
+	// transition stays continuous through the flip.
+	bool near_right = angle_q > 0;
 	int hl = near_right ? far_h : size;
 	int hr = near_right ? size : far_h;
 	int shade_l = near_right ? CF_FAR_SHADE : 256;
@@ -1644,6 +1661,21 @@ static void relayout(void) {
 
 	for (int i = 0; i < CF_SLOTS; i++) {
 		slot_bind(i);
+	}
+	// A sleeve asked for during a drag must be polled while the drag is still
+	// going, not only once it comes to rest. The timer pauses itself the
+	// moment nothing is outstanding, and slot_bind() above may just have
+	// asked for the record now reaching the middle: without this it stayed
+	// blank -- and the glow stayed on the previous record's colour -- until
+	// the throw settled and scroll_idle() woke the timer. poll_cb() pauses
+	// itself again when the queue empties.
+	if (poll_timer) {
+		for (int i = 0; i < CF_SLOTS; i++) {
+			if (slots[i].requested && !slots[i].settled) {
+				lv_timer_resume(poll_timer);
+				break;
+			}
+		}
 	}
 	if (coverflow_horizontal()) {
 		reorder_h();
