@@ -1136,6 +1136,131 @@ bool cover_page_tone(const cover_image_t *cover, int light_from, uint32_t *tone,
 	return true;
 }
 
+// The accent a sleeve lends the whole UI: cover_page_tone()'s winning family
+// chosen the other way -- by saturation x occurrence (the score each pixel
+// already votes with) instead of by darkness or lightness -- because an
+// accent has to be the colour the sleeve IS, turned up, not the darkest or
+// lightest thing in it. Same bins, same weighting, no extra pass over a
+// decoded buffer and nothing allocated. Luma is then clamped into the band
+// where a fill reads on both the dark and the light palette (brightened
+// towards white, which keeps the hue, or darkened by a plain ratio, which
+// cannot clip). A sleeve with too little colour in it -- grey, monochrome,
+// or a few coloured specks on a grey ground -- has no accent: false, and
+// *accent left 0, so the caller keeps the theme's own.
+#define COVER_ACCENT_LUMA_LO 90
+#define COVER_ACCENT_LUMA_HI 190
+#define COVER_ACCENT_MIN_SHARE 8 // family/colour must be at least 1/8 of sampled pixels
+
+bool cover_page_accent(const cover_image_t *cover, uint32_t *accent) {
+	if (!accent) {
+		return false;
+	}
+	*accent = 0;
+	if (!cover || !cover->pixels) {
+		return false;
+	}
+	int w = (int)cover->dsc.header.w;
+	int h = (int)cover->dsc.header.h;
+	int stride = (int)cover->dsc.header.stride / 2;
+	if (w <= 0 || h <= 0 || stride < w) {
+		return false;
+	}
+
+	tone_bin_t bins[TONE_BINS];
+	memset(bins, 0, sizeof(bins));
+	unsigned samples = 0;
+	unsigned coloured = 0;
+	for (int y = 0; y < h; y += 4) {
+		const uint16_t *row = (const uint16_t *)cover->pixels + (size_t)y * stride;
+		for (int x = 0; x < w; x += 4) {
+			uint16_t c = row[x];
+			unsigned r5 = (c >> 11) & 0x1F, g6 = (c >> 5) & 0x3F, b5 = c & 0x1F;
+			unsigned r = (r5 << 3) | (r5 >> 2), g = (g6 << 2) | (g6 >> 4), b = (b5 << 3) | (b5 >> 2);
+			unsigned hi = r > g ? (r > b ? r : b) : (g > b ? g : b);
+			unsigned lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
+			samples++;
+			if (hi < TONE_FAMILY_DARK || hi - lo < TONE_FAMILY_SPREAD) {
+				continue;
+			}
+			unsigned sat = (hi - lo) * 256 / hi;
+			if (sat < TONE_FAMILY_SAT) {
+				continue;
+			}
+			coloured++;
+			tone_bin_t *bin = &bins[tone_hue(r, g, b) * TONE_BINS / 360];
+			unsigned k = (hi - lo) * 4 + hi / 8 + 1;
+			bin->r += (uint64_t)r * k;
+			bin->g += (uint64_t)g * k;
+			bin->b += (uint64_t)b * k;
+			bin->weight += k;
+			bin->score += sat;
+			bin->count++;
+		}
+	}
+	if (!samples || coloured * COVER_ACCENT_MIN_SHARE < samples) {
+		return false; // grey sleeve, specks aside
+	}
+
+	// Strongest family first: score centred on each bin, as in cover_page_tone().
+	int best = 0;
+	uint64_t best_score = 0;
+	for (int i = 0; i < TONE_BINS; i++) {
+		uint64_t score = bins[(i + TONE_BINS - 1) % TONE_BINS].score + bins[i].score + bins[(i + 1) % TONE_BINS].score;
+		if (score > best_score) {
+			best_score = score;
+			best = i;
+		}
+	}
+	uint64_t ar = 0, ag = 0, ab = 0, weight = 0;
+	unsigned count = 0;
+	for (int d = -1; d <= 1; d++) {
+		const tone_bin_t *bin = &bins[(best + d + TONE_BINS) % TONE_BINS];
+		ar += bin->r;
+		ag += bin->g;
+		ab += bin->b;
+		weight += bin->weight;
+		count += bin->count;
+	}
+	if (!weight || count * COVER_ACCENT_MIN_SHARE < samples) {
+		return false;
+	}
+	unsigned r = (unsigned)(ar / weight), g = (unsigned)(ag / weight), b = (unsigned)(ab / weight);
+	unsigned hi = r > g ? (r > b ? r : b) : (g > b ? g : b);
+	unsigned lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
+	if (!hi || (hi - lo) * 256 / hi < TONE_FAMILY_SAT) {
+		return false; // the family averaged out to a wash
+	}
+
+	int luma = tone_luma(r, g, b);
+	if (luma > COVER_ACCENT_LUMA_HI) {
+		r = r * COVER_ACCENT_LUMA_HI / (unsigned)luma;
+		g = g * COVER_ACCENT_LUMA_HI / (unsigned)luma;
+		b = b * COVER_ACCENT_LUMA_HI / (unsigned)luma;
+	} else if (luma < COVER_ACCENT_LUMA_LO && luma < 255) {
+		int step = (COVER_ACCENT_LUMA_LO - luma) * 255 / (255 - luma);
+		r += (255 - r) * (unsigned)step / 255;
+		g += (255 - g) * (unsigned)step / 255;
+		b += (255 - b) * (unsigned)step / 255;
+	}
+	uint32_t packed = (r << 16) | (g << 8) | b;
+	if (!packed) {
+		return false;
+	}
+	*accent = packed;
+	return true;
+}
+
+uint32_t cover_accent_of(const cover_image_t *cover) {
+	if (!cover) {
+		return 0;
+	}
+	if (cover->has_accent) {
+		return cover->accent;
+	}
+	uint32_t accent = 0;
+	return cover_page_accent(cover, &accent) ? accent : 0;
+}
+
 // A packed cover opened back out to RGB888, the form the resampler and the
 // blur work in. The top bits are replicated into the low ones, so white comes
 // back as 255.
@@ -1770,6 +1895,8 @@ bool cover_load_shared(const char *filepath, int player_w, int player_h, int siz
 		out->tone = tones.tone;
 		out->tone_luma = tones.tone_luma;
 		out->tone_light = tones.tone_light;
+		out->has_accent = tones.has_accent;
+		out->accent = tones.accent;
 	}
 	return ok;
 }
@@ -1787,6 +1914,8 @@ bool cover_scaled_copy(const cover_image_t *src, int size, cover_image_t *out) {
 		out->tone = src->tone;
 		out->tone_luma = src->tone_luma;
 		out->tone_light = src->tone_light;
+		out->has_accent = src->has_accent;
+		out->accent = src->accent;
 	}
 	return ok;
 }
@@ -1874,6 +2003,34 @@ static void thumb_wipe_old_dir(const char *dir) {
 	printf("cover: old folder cache removed (%s)\n", dir);
 }
 
+// Adds `column` to cover_colours when a database from before it existed is
+// opened: existing rows read back with the column's default (0 = no accent
+// worked out yet), so nothing already cached is lost or misread.
+static void cover_colours_add_column(sqlite3 *db, const char *column) {
+	bool have = false;
+	sqlite3_stmt *stmt = NULL;
+	if (sqlite3_prepare_v2(db, "PRAGMA table_info(cover_colours)", -1, &stmt, NULL) == SQLITE_OK) {
+		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			const unsigned char *name = sqlite3_column_text(stmt, 1);
+			if (name && strcmp((const char *)name, column) == 0) {
+				have = true;
+				break;
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	if (have) {
+		return;
+	}
+	char sql[128];
+	snprintf(sql, sizeof(sql), "ALTER TABLE cover_colours ADD COLUMN %s INTEGER NOT NULL DEFAULT 0", column);
+	char *err = NULL;
+	if (sqlite3_exec(db, sql, NULL, NULL, &err) != SQLITE_OK) {
+		fprintf(stderr, "cover: cover_colours.%s: %s\n", column, err ? err : "?");
+		sqlite3_free(err);
+	}
+}
+
 // Schema plus pragma. synchronous=OFF because this is only a cache: an entry
 // lost to a card pulled mid-write recomputes itself, and every fsync saved is
 // smoother scrolling.
@@ -1920,8 +2077,12 @@ static bool thumb_db_prepare_schema(sqlite3 *db) {
 					 " key TEXT PRIMARY KEY,"
 					 " tone INTEGER NOT NULL,"
 					 " luma INTEGER NOT NULL,"
-					 " light INTEGER NOT NULL)",
+					 " light INTEGER NOT NULL,"
+					 " accent INTEGER NOT NULL DEFAULT 0,"
+					 " has_accent INTEGER NOT NULL DEFAULT 0)",
 					 NULL, NULL, &err) == SQLITE_OK) {
+		cover_colours_add_column(db, "accent");
+		cover_colours_add_column(db, "has_accent");
 		return true;
 	}
 	fprintf(stderr, "cover: thumbnails db refused: %s\n", err ? err : "?");
@@ -2751,7 +2912,10 @@ static void player_cover_store(uint64_t id, int w, int h, const cover_image_t *i
 // out changes makes every stored row a miss.
 // ---------------------------------------------------------------------------
 
-#define COVER_TONE_EPOCH 1
+// 2: the derived accent (cover_page_accent) is kept beside the tone, so rows
+// from epoch 1 -- which have no accent column value worth reading -- miss
+// once and are worked out again with one.
+#define COVER_TONE_EPOCH 2
 #define COVER_TONE_MAX_ROWS 20000
 #define COVER_TONE_PRUNE_EVERY 256
 
@@ -2765,14 +2929,17 @@ static bool cover_tone_load(uint64_t id, cover_image_t *img) {
 	bool hit = false;
 	pthread_mutex_lock(&thumb_db_lock);
 	sqlite3_stmt *stmt = NULL;
-	if (thumb_db && sqlite3_prepare_v2(thumb_db, "SELECT tone, luma, light FROM cover_colours WHERE key = ?1", -1,
-									   &stmt, NULL) == SQLITE_OK) {
+	if (thumb_db && sqlite3_prepare_v2(thumb_db,
+									   "SELECT tone, luma, light, accent, has_accent FROM cover_colours WHERE key = ?1",
+									   -1, &stmt, NULL) == SQLITE_OK) {
 		sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
 		if (sqlite3_step(stmt) == SQLITE_ROW) {
 			img->tone = (uint32_t)sqlite3_column_int64(stmt, 0);
 			img->tone_luma = (int16_t)sqlite3_column_int(stmt, 1);
 			img->tone_light = sqlite3_column_int(stmt, 2) != 0;
 			img->has_tone = true;
+			img->accent = (uint32_t)sqlite3_column_int64(stmt, 3);
+			img->has_accent = sqlite3_column_int(stmt, 4) != 0;
 			hit = true;
 		}
 		sqlite3_finalize(stmt);
@@ -2788,12 +2955,15 @@ static void cover_tone_store(uint64_t id, const cover_image_t *img) {
 	pthread_mutex_lock(&thumb_db_lock);
 	sqlite3_stmt *stmt = NULL;
 	if (thumb_db && sqlite3_prepare_v2(thumb_db,
-									   "INSERT OR REPLACE INTO cover_colours(key, tone, luma, light) VALUES(?1, ?2, ?3, ?4)",
+									   "INSERT OR REPLACE INTO cover_colours(key, tone, luma, light, accent, has_accent)"
+									   " VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
 									   -1, &stmt, NULL) == SQLITE_OK) {
 		sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
 		sqlite3_bind_int64(stmt, 2, img->tone);
 		sqlite3_bind_int(stmt, 3, img->tone_luma);
 		sqlite3_bind_int(stmt, 4, img->tone_light ? 1 : 0);
+		sqlite3_bind_int64(stmt, 5, img->accent);
+		sqlite3_bind_int(stmt, 6, img->has_accent ? 1 : 0);
 		sqlite3_step(stmt); // a failure here only costs working it out again
 		sqlite3_finalize(stmt);
 
@@ -2817,6 +2987,8 @@ static void cover_tone_store(uint64_t id, const cover_image_t *img) {
 // whose colour is worked out and not kept.
 static void cover_tone_attach(uint64_t id, cover_image_t *img) {
 	img->has_tone = false;
+	img->has_accent = false;
+	img->accent = 0;
 	if (!img->pixels) {
 		return;
 	}
@@ -2833,6 +3005,13 @@ static void cover_tone_attach(uint64_t id, cover_image_t *img) {
 	img->tone_luma = (int16_t)luma;
 	img->tone_light = light;
 	img->has_tone = true;
+	// The accent alongside, worked out here on the loader thread with the tone
+	// it is kept beside -- never later, on the interface thread, per frame.
+	uint32_t accent = 0;
+	if (cover_page_accent(img, &accent)) {
+		img->accent = accent;
+		img->has_accent = true;
+	}
 	if (id) {
 		cover_tone_store(id, img);
 	}

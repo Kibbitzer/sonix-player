@@ -328,6 +328,10 @@ static uint32_t album_tone; // the sleeve's colour, 0 when there is no sleeve
 // The setting that has the Standard and Studio arrangements wear the sleeve's
 // colour as their accent too, as Waveform always does.
 static bool cover_accent;
+// The derived accent last handed to the theme (0 = none handed over), so a
+// cover result that changes nothing emits no theme refresh -- see
+// cover_highlight_sync().
+static uint32_t cover_highlight_given;
 
 static lv_obj_t *song_text_obj; // the title and artist, wherever they live now
 static lv_obj_t *song_side_obj; // the star and the format, likewise
@@ -3246,6 +3250,26 @@ static void prefetch_next_cover(void) {
 	coverloader_prefetch_player(next, w, h);
 }
 
+// Hands the sleeve's derived accent to the theme (or takes it away), for the
+// global highlight. Called only where the cover itself changes --
+// apply_cover_result() when one lands, reload_cover() when it goes -- and
+// only when the colour actually changed, so a cover landing never bounces a
+// redundant refresh_all -> player_refresh_theme -> refresh_cover round trip
+// back into itself. The theme keeps the colour (and applies it only while
+// [ui] highlight_from_cover is on); a grey sleeve derives none and clears.
+static void cover_highlight_sync(void) {
+	uint32_t accent = current_cover.pixels ? cover_accent_of(&current_cover) : 0;
+	if (accent == cover_highlight_given) {
+		return;
+	}
+	cover_highlight_given = accent;
+	if (accent) {
+		theme_set_cover_accent(accent);
+	} else {
+		theme_clear_cover_accent();
+	}
+}
+
 // Throws away what is on screen and asks for the artwork of `filepath`. The
 // half of refresh_cover() that runs once it is known that the picture really is
 // changing.
@@ -3280,6 +3304,7 @@ static void reload_cover(const char *filepath) {
 	// Backdrop gone: the chrome goes back to following the theme.
 	set_over_cover(false);
 	album_tone = 0;
+	cover_highlight_sync(); // no sleeve up, so no cover accent either
 	paint_alt_tint();
 
 	lv_obj_invalidate(cover_panel);
@@ -3436,6 +3461,7 @@ static void apply_cover_result(void) {
 		}
 		album_tone = tone ? cover_tone_stretched(tone) : 0;
 		paint_alt_tint();
+		cover_highlight_sync(); // the landed sleeve's accent, for the global highlight
 
 		// The words' background, ready before they are pulled in.
 		lyrics_bg_prepare();
@@ -3446,6 +3472,7 @@ static void apply_cover_result(void) {
 	if (!has_cover) {
 		cover_shown_id = 0; // nothing to compare the next track against
 		lyrics_bg_forget(); // no picture, nothing to blur
+		cover_highlight_sync();
 	}
 	bar_over_player_update();
 	if (lyrics_progress > 0) {
@@ -3517,7 +3544,13 @@ static void player_refresh_theme(void) {
 
 	device_state_t state;
 	device_state_get(&state);
-	refresh_cover(state.current_file);
+	// Only with nothing already out: a decode or an id question in flight
+	// lands in the new palette by itself, and re-asking here -- from inside
+	// the theme refresh that a landed cover's accent just set off -- would
+	// throw the cover this refresh is about to keep back onto the loader.
+	if (!cover_request_outstanding && cover_id_state == COVER_ID_IDLE) {
+		refresh_cover(state.current_file);
+	}
 	if (lyrics_pane) {
 		lyrics_look(lyrics_look_on); // the words in the new theme's colours
 	}

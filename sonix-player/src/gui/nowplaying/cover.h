@@ -21,6 +21,8 @@ typedef struct {
 	uint32_t tone;		 // cover_page_tone() at COVER_PAGE_LIGHT_FROM: the sleeve's colour,
 	int16_t tone_luma;	 // its brightness as a whole,
 	bool tone_light;	 // and whether a page in it is a light one
+	bool has_accent;	 // `accent` below is filled in (a grey sleeve has none)
+	uint32_t accent;	 // derived highlight colour as 0xRRGGBB, clamped for use as an accent
 } cover_image_t;
 
 // How bright a sleeve has to be for a page in its colour to be a light one,
@@ -161,6 +163,16 @@ bool cover_page_tone(const cover_image_t *cover, int light_from, uint32_t *tone,
 // the colour of a painted page would be too faint to read. A colour that is
 // hardly a colour at all comes back the same warm white.
 uint32_t cover_tone_stretched(uint32_t tone);
+
+// The highlight colour derived from a sleeve, as 0xRRGGBB, or 0 when there is
+// none: no picture, or a grey/monochrome one with no family saturated and
+// common enough to stand for an accent. cover_page_accent() works it out
+// from the pixels (the same hue bins cover_page_tone() uses, scored by
+// saturation x occurrence, with luma clamped to where an accent reads);
+// images loaded on the loader thread carry it already (see cover_image_t),
+// so cover_accent_of() is free -- the player asks it after a cover lands.
+bool cover_page_accent(const cover_image_t *cover, uint32_t *accent);
+uint32_t cover_accent_of(const cover_image_t *cover);
 
 // A square picture of `size` made from the player's own cover of `filepath`
 // (player_w x player_h, the size the now-playing page draws it at). The player's

@@ -84,6 +84,15 @@ static theme_palette_t tinted;
 
 static theme_palette_t *active = &palette_dark;
 
+// Highlight from cover: while the setting is on and the player has handed over
+// a sleeve's derived accent, `active` points at a copy of the chosen preset
+// wearing that accent instead of its own (see rebuild_active). The copy is
+// session state only -- never persisted, never shown to the boot logo.
+static bool highlight_from_cover;
+static bool cover_accent_valid;
+static uint32_t cover_accent_rgb;
+static theme_palette_t accent_overridden;
+
 // The accent presets, Adwaita's named accents, ordered as requested: blue
 // (the default), then warm to cool -- orange, yellow, green, purple, pink.
 static const lv_color_t ACCENT_COLORS[THEME_ACCENT_COUNT] = {
@@ -162,24 +171,51 @@ static lv_color_t tint_with(lv_color_t c, lv_color_t accent, float strength) {
 	return lv_color_make(out[0], out[1], out[2]);
 }
 
+// The cover override in force, if any: the setting on, an accent handed over,
+// and a colour that is a colour. Read fresh wherever the palette is rebuilt,
+// so every mode -- Metro included, whose preset accent is otherwise fixed --
+// falls back to its own accent the moment there is nothing to override with.
+static bool cover_override_active(lv_color_t *out) {
+	if (!highlight_from_cover || !cover_accent_valid || !cover_accent_rgb) {
+		return false;
+	}
+	if (out) {
+		*out = lv_color_make((uint8_t)(cover_accent_rgb >> 16), (uint8_t)(cover_accent_rgb >> 8),
+							 (uint8_t)cover_accent_rgb);
+	}
+	return true;
+}
+
 // Points `active` at the chosen preset, or at a tinted copy of it.
 static void rebuild_active(void) {
 	theme_palette_t *base = theme_mode == THEME_MODE_LIGHT ? &palette_light
 								: theme_mode == THEME_MODE_METRO ? &palette_metro
 																: &palette_dark;
 
+	lv_color_t override;
+	bool ov = cover_override_active(&override);
+
 	if (!dynamic_tint || theme_mode == THEME_MODE_METRO) {
-		active = base;
+		if (!ov) {
+			active = base;
+			return;
+		}
+		accent_overridden = *base;
+		accent_overridden.accent = override;
+		active = &accent_overridden;
 		return;
 	}
 
+	// The tint follows whichever accent is in force, the cover's included.
+	lv_color_t eff = ov ? override : base->accent;
 	float strength = base->dark ? TINT_STRENGTH_DARK : TINT_STRENGTH_LIGHT;
 	tinted = *base;
-	tinted.screen_bg = tint_with(base->screen_bg, base->accent, strength);
-	tinted.surface = tint_with(base->surface, base->accent, strength);
-	tinted.surface_pressed = tint_with(base->surface_pressed, base->accent, strength);
-	tinted.panel = tint_with(base->panel, base->accent, strength);
-	tinted.cover_bg = tint_with(base->cover_bg, base->accent, strength);
+	tinted.accent = eff;
+	tinted.screen_bg = tint_with(base->screen_bg, eff, strength);
+	tinted.surface = tint_with(base->surface, eff, strength);
+	tinted.surface_pressed = tint_with(base->surface_pressed, eff, strength);
+	tinted.panel = tint_with(base->panel, eff, strength);
+	tinted.cover_bg = tint_with(base->cover_bg, eff, strength);
 	// Text keeps the plain colours: the monochrome icons are recoloured with
 	// text_primary, and they are meant to come through the tint untouched.
 	active = &tinted;
@@ -264,6 +300,7 @@ void theme_init(void) {
 	palette_light.accent = ACCENT_COLORS[accent_index];
 
 	dynamic_tint = config_get_bool("ui", "dynamic_tint", false);
+	highlight_from_cover = config_get_bool("ui", "highlight_from_cover", false);
 
 	rebuild_active();
 	apply_palette();
@@ -485,7 +522,20 @@ void theme_notify_screen_shown(lv_obj_t *screen) {
 // which catch what cannot be expressed as a shared style -- an icon recoloured
 // at runtime, the blurred artwork behind the controls. Those run for every
 // page, on screen or not, and cost about as much as one frame in total.
+static bool refreshing_all;
+
+// A refresh callback that changes the palette again -- the player's theme
+// refresh asks for its cover, and a cover result hands its accent back here
+// -- must not walk the whole interface a second time from inside the first
+// walk: the outer walk is already repainting against the new styles, and a
+// nested one is how a track change turns into a refresh loop. The palette is
+// still rebuilt and pushed into the styles by the caller; only the walk is
+// dropped.
 static void refresh_all(void) {
+	if (refreshing_all) {
+		return;
+	}
+	refreshing_all = true;
 	palette_generation++;
 
 	refresh_radii();
@@ -500,6 +550,7 @@ static void refresh_all(void) {
 	for (int i = 0; i < refresh_cb_count; i++) {
 		refresh_cbs[i]();
 	}
+	refreshing_all = false;
 }
 
 void theme_toggle(void) {
@@ -524,6 +575,49 @@ void theme_set_accent(int index) {
 
 	refresh_all();
 }
+
+bool theme_highlight_from_cover(void) { return highlight_from_cover; }
+
+void theme_set_highlight_from_cover(bool on) {
+	if (highlight_from_cover == on) {
+		return;
+	}
+	highlight_from_cover = on;
+	rebuild_active();
+	apply_palette();
+
+	config_set_bool("ui", "highlight_from_cover", on);
+	config_save();
+
+	refresh_all();
+}
+
+// Hands the palette a sleeve's accent, or takes it away. Deliberately the
+// one place that does neither of the persisting things a setting change
+// does -- no config_save(), no bootlogo_follow() -- because this moves with
+// every track: writing it to the card and repainting a logo nobody is
+// looking at, per song, is cost with nothing behind it. An unchanged colour
+// (or clearing what is already clear) emits no refresh at all, and while the
+// setting is off the colour is only remembered, so switching it on applies
+// the sleeve already up instead of waiting for the next track.
+void theme_set_cover_accent(uint32_t rgb) {
+	if (rgb && cover_accent_valid && cover_accent_rgb == rgb) {
+		return;
+	}
+	if (!rgb && !cover_accent_valid) {
+		return;
+	}
+	cover_accent_valid = rgb != 0;
+	cover_accent_rgb = rgb;
+	if (!highlight_from_cover) {
+		return;
+	}
+	rebuild_active();
+	apply_palette();
+	refresh_all();
+}
+
+void theme_clear_cover_accent(void) { theme_set_cover_accent(0); }
 
 bool theme_dynamic_tint(void) { return dynamic_tint; }
 

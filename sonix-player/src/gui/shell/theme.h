@@ -111,4 +111,18 @@ void theme_set_dark(bool dark);
 bool theme_dynamic_tint(void);
 void theme_set_dynamic_tint(bool on);
 
+// Highlight from cover (Appearance, when its switch exists): the accent the
+// whole UI wears follows the playing sleeve's derived colour
+// (cover_accent_of()) instead of the preset one. Off by default
+// ([ui] highlight_from_cover), and a cover with no colour to give -- grey, or
+// none at all -- falls back to the normal accent, in every mode including
+// Metro. The override itself is session state, not a setting: setting or
+// clearing it never writes the config and never repaints the boot logo, and
+// it is a no-op (no refresh) while the setting is off or nothing changed, so
+// a track change cannot bounce a refresh of its own around the player.
+bool theme_highlight_from_cover(void);
+void theme_set_highlight_from_cover(bool on);
+void theme_set_cover_accent(uint32_t rgb); // 0xRRGGBB; 0 clears, like theme_clear_cover_accent()
+void theme_clear_cover_accent(void);
+
 #endif // THEME_H
