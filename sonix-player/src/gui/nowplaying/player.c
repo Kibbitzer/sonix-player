@@ -3489,6 +3489,7 @@ typedef struct {
 	int32_t from_scale, to_scale;
 	unsigned epoch;
 	bool active;
+	bool hold; // slide-out: keep the last frame until the new cover lands
 } cover_fx_anim_t;
 
 static cover_fx_anim_t cover_fx_anim;
@@ -3497,6 +3498,20 @@ static int cover_fx_pending_dir; // +1 next, -1 previous
 static bool cover_fx_expect_refresh;
 static unsigned cover_fx_epoch;
 static unsigned cover_refresh_seq; // bumped at every refresh_cover()
+static bool cover_fx_deferred;
+static char cover_fx_deferred_path[512];
+static void reload_cover_now(const char *filepath);
+
+static void cover_fx_flush_reload(void) {
+	if (!cover_fx_deferred) {
+		return;
+	}
+	cover_fx_deferred = false;
+	char path[512];
+	snprintf(path, sizeof(path), "%s", cover_fx_deferred_path);
+	cover_fx_deferred_path[0] = '\0';
+	reload_cover_now(path);
+}
 
 static bool cover_fx_allowed(void) { return !lyrics_now && lyrics_progress == 0; }
 
@@ -3559,8 +3574,18 @@ static void cover_fx_done(lv_anim_t *a) {
 	if (!fx->obj || fx->epoch != cover_fx_epoch) {
 		return;
 	}
-	cover_fx_reset_obj(fx->obj);
+	lv_obj_t *obj = fx->obj;
 	fx->obj = NULL;
+	if (fx->hold && cover_fx_pending) {
+		// The sleeve keeps its out position and fade while the track changes;
+		// nothing pops back into the middle while a same cover id is asked
+		// for or the deferred reload waits for the slide to finish.
+		if (cover_fx_deferred) {
+			cover_fx_flush_reload();
+		}
+		return;
+	}
+	cover_fx_reset_obj(obj);
 }
 
 static void cover_fx_anim_cancel(void) {
@@ -3583,6 +3608,7 @@ static void cover_fx_start(lv_obj_t *obj, int32_t to_x, int32_t to_opa, int32_t 
 	cover_fx_anim.to_scale = to_scale;
 	cover_fx_anim.epoch = cover_fx_epoch;
 	cover_fx_anim.active = true;
+	cover_fx_anim.hold = false;
 
 	lv_anim_t a;
 	lv_anim_init(&a);
@@ -3603,6 +3629,9 @@ static void cover_fx_cancel_pending(void) {
 	if (cover_fx_allowed()) {
 		cover_fx_reset_all();
 	}
+	if (cover_fx_deferred) {
+		cover_fx_flush_reload(); // a newer swipe cannot drop the track's decode
+	}
 }
 
 static bool cover_fx_commit(int dir) {
@@ -3618,6 +3647,7 @@ static bool cover_fx_commit(int dir) {
 		if (art) {
 			cover_fx_start(art, -dir * COVER_FX_OUT_PX, LV_OPA_TRANSP, COVER_FX_DRAG_MIN_SCALE + 6,
 						   COVER_FX_OUT_MS);
+			cover_fx_anim.hold = true;
 		}
 	}
 	return true;
@@ -3694,7 +3724,7 @@ static void cover_fx_land(bool has_cover) {
 // Throws away what is on screen and asks for the artwork of `filepath`. The
 // half of refresh_cover() that runs once it is known that the picture really is
 // changing.
-static void reload_cover(const char *filepath) {
+static void reload_cover_now(const char *filepath) {
 	if (cover_release_cb) {
 		cover_release_cb();
 	}
@@ -3769,6 +3799,18 @@ static void reload_cover(const char *filepath) {
 			cover_fx_land(false);
 		}
 	}
+}
+
+// While a swipe's old sleeve is still sliding out, the reload waits for that
+// slide to finish so the old picture is not swapped for the placeholder 30 ms
+// into it. A rapid second swipe flushes it through cover_fx_cancel_pending().
+static void reload_cover(const char *filepath) {
+	if (cover_fx_pending && cover_fx_anim.active && cover_fx_anim.hold) {
+		snprintf(cover_fx_deferred_path, sizeof(cover_fx_deferred_path), "%s", filepath ? filepath : "");
+		cover_fx_deferred = true;
+		return;
+	}
+	reload_cover_now(filepath);
 }
 
 // A track change.
@@ -5797,10 +5839,10 @@ static void gesture_bubble_tree(lv_obj_t *obj) {
 	}
 }
 
-static void player_swipe_step(int dir) {
+static bool player_swipe_step(int dir) {
 	lv_obj_t *btn = dir < 0 ? prev_btn_obj : next_btn_obj;
 	if (!btn || lv_obj_has_state(btn, LV_STATE_DISABLED) || lv_obj_is_hidden(btn)) {
-		return;
+		return false;
 	}
 	unsigned seq = cover_refresh_seq;
 	bool fx = cover_fx_commit(dir);
@@ -5812,6 +5854,7 @@ static void player_swipe_step(int dir) {
 	if (fx && cover_refresh_seq == seq) {
 		cover_fx_cancel_pending(); // no track changed (end of queue, seek instead)
 	}
+	return true;
 }
 
 static void player_swipe_cb(lv_event_t *e) {
@@ -5917,8 +5960,8 @@ static void player_swipe_cb(lv_event_t *e) {
 				int adx = dx < 0 ? -dx : dx;
 				bool far = adx >= PLAYER_SWIPE_COMMIT_PX;
 				bool flung = (dx < 0 && vx <= -PLAYER_SWIPE_FLING) || (dx > 0 && vx >= PLAYER_SWIPE_FLING);
-				if (far || flung) {
-					player_swipe_step(dx < 0 ? 1 : -1);
+				if ((far || flung) && player_swipe_step(dx < 0 ? 1 : -1)) {
+					// the swipe was taken by the transport
 				} else {
 					cover_fx_snapback();
 				}
