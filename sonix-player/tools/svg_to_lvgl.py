@@ -390,12 +390,12 @@ ICONS = [
     # see assets/icons/LICENSE-mdi.txt), not hand-drawn. Separate names from
     # the multicolour menu_* PNGs in COLOR_ICONS below, which the section
     # grids still use untouched.
-    ("metro-music.svg", "menu_metro_music", 128),
-    ("metro-streaming.svg", "menu_metro_streaming", 128),
-    ("metro-wireless.svg", "menu_metro_wireless", 128),
-    ("metro-audiobooks.svg", "menu_metro_audiobooks", 128),
-    ("metro-more.svg", "menu_metro_more", 128),
-    ("metro-settings.svg", "menu_metro_settings", 128),
+    ("metro-music.svg", "menu_metro_music", 80),
+    ("metro-streaming.svg", "menu_metro_streaming", 80),
+    ("metro-wireless.svg", "menu_metro_wireless", 80),
+    ("metro-audiobooks.svg", "menu_metro_audiobooks", 80),
+    ("metro-more.svg", "menu_metro_more", 80),
+    ("metro-settings.svg", "menu_metro_settings", 80),
 ]
 
 # Main menu and section tiles, which keep their own colours and are therefore

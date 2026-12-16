@@ -142,7 +142,7 @@ static void build_marks(void) {
 		lv_obj_set_height(row, LV_SIZE_CONTENT);
 		lv_obj_add_style(row, &theme_style_card, 0);
 		lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-		lv_obj_set_style_radius(row, 12, 0);
+		theme_set_radius(row, 12, 0);
 		lv_obj_set_style_border_width(row, 0, 0);
 		lv_obj_set_style_shadow_width(row, 0, 0);
 		lv_obj_set_style_pad_all(row, 18, 0);
@@ -285,7 +285,7 @@ static void build_rows(void) {
 		lv_obj_set_height(row, LV_SIZE_CONTENT);
 		lv_obj_add_style(row, &theme_style_card, 0);
 		lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-		lv_obj_set_style_radius(row, 12, 0);
+		theme_set_radius(row, 12, 0);
 		lv_obj_set_style_border_width(row, 0, 0);
 		lv_obj_set_style_shadow_width(row, 0, 0);
 		lv_obj_set_style_pad_all(row, 14, 0);
@@ -303,7 +303,7 @@ static void build_rows(void) {
 		lv_obj_set_size(plate, ROW_COVER_W, ROW_COVER_H);
 		lv_obj_set_style_bg_color(plate, theme()->screen_bg, 0);
 		lv_obj_set_style_bg_opa(plate, LV_OPA_COVER, 0);
-		lv_obj_set_style_radius(plate, 6, 0);
+		theme_set_radius(plate, 6, 0);
 		lv_obj_set_scrollable(plate, false);
 		lv_obj_set_event_bubble(plate, true);
 

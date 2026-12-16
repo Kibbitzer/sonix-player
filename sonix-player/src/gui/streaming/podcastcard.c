@@ -1871,7 +1871,7 @@ static void build_rows(page_t *p, int width) {
 		lv_obj_set_size(row->button, width, EP_ROW_HEIGHT);
 		lv_obj_add_style(row->button, &theme_style_card, 0);
 		lv_obj_add_style(row->button, &theme_style_card_pressed, LV_STATE_PRESSED);
-		lv_obj_set_style_radius(row->button, 12, 0);
+		theme_set_radius(row->button, 12, 0);
 		lv_obj_set_style_border_width(row->button, 0, 0);
 		lv_obj_set_style_shadow_width(row->button, 0, 0);
 		lv_obj_set_style_pad_left(row->button, 12, 0);
@@ -1897,7 +1897,7 @@ static void build_rows(page_t *p, int width) {
 		row->dot = lv_obj_create(status);
 		lv_obj_remove_style_all(row->dot);
 		lv_obj_set_size(row->dot, 12, 12);
-		lv_obj_set_style_radius(row->dot, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(row->dot, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_bg_opa(row->dot, LV_OPA_COVER, 0);
 		lv_obj_set_style_bg_color(row->dot, theme()->accent, 0);
 		lv_obj_center(row->dot);
@@ -1954,8 +1954,8 @@ static void build_rows(page_t *p, int width) {
 		lv_obj_set_style_bg_color(row->bar, theme()->surface_pressed, LV_PART_MAIN);
 		lv_obj_set_style_bg_opa(row->bar, LV_OPA_COVER, LV_PART_MAIN);
 		lv_obj_set_style_bg_color(row->bar, theme()->accent, LV_PART_INDICATOR);
-		lv_obj_set_style_radius(row->bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-		lv_obj_set_style_radius(row->bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+		theme_set_radius(row->bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+		theme_set_radius(row->bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
 		lv_obj_set_event_bubble(row->bar, true);
 
 		row->menu_btn = lv_btn_create(row->button);
@@ -2150,7 +2150,7 @@ static void build_page(page_t *p, gui_config_t *cfg) {
 	lv_obj_align(p->page, LV_ALIGN_TOP_LEFT, 0, top);
 	lv_obj_set_style_bg_opa(p->page, 0, 0);
 	lv_obj_set_style_border_width(p->page, 0, 0);
-	lv_obj_set_style_radius(p->page, 0, 0);
+	theme_set_radius(p->page, 0, 0);
 	lv_obj_set_style_pad_hor(p->page, cfg->padding, 0);
 	lv_obj_set_style_pad_top(p->page, 0, 0);
 	lv_obj_set_style_pad_bottom(p->page, cfg->padding, 0);
@@ -2172,7 +2172,7 @@ static void build_page(page_t *p, gui_config_t *cfg) {
 	p->hero_cover = lv_image_create(hero);
 	lv_obj_set_size(p->hero_cover, HERO_COVER, HERO_COVER);
 	lv_image_set_inner_align(p->hero_cover, LV_IMAGE_ALIGN_CENTER);
-	lv_obj_set_style_radius(p->hero_cover, 10, 0);
+	theme_set_radius(p->hero_cover, 10, 0);
 	lv_obj_set_style_clip_corner(p->hero_cover, true, 0);
 	lv_obj_set_event_bubble(p->hero_cover, true);
 	hero_placeholder(p);
@@ -2216,7 +2216,7 @@ static void build_page(page_t *p, gui_config_t *cfg) {
 	// The big button: the episode left halfway most recently.
 	p->resume_btn = lv_btn_create(p->page);
 	lv_obj_set_size(p->resume_btn, width, 56);
-	lv_obj_set_style_radius(p->resume_btn, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(p->resume_btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_shadow_width(p->resume_btn, 0, 0);
 	lv_obj_set_style_border_width(p->resume_btn, 0, 0);
 	lv_obj_set_style_bg_color(p->resume_btn, theme()->accent, 0);
@@ -2284,7 +2284,7 @@ static void build_page(page_t *p, gui_config_t *cfg) {
 	// downloading them.
 	p->sel_action_btn = lv_btn_create(p->screen);
 	lv_obj_set_size(p->sel_action_btn, SEL_FAB_SIZE, SEL_FAB_SIZE);
-	lv_obj_set_style_radius(p->sel_action_btn, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(p->sel_action_btn, LV_RADIUS_CIRCLE, 0);
 	if (p->feed) {
 		lv_obj_add_style(p->sel_action_btn, &theme_style_accent_bg, 0);
 	} else {

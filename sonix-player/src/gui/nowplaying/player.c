@@ -5100,7 +5100,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_size(player_screen, cfg->screen_width, cfg->screen_height);
 	lv_obj_set_style_pad_all(player_screen, 0, 0);
 	lv_obj_set_style_border_width(player_screen, 0, 0);
-	lv_obj_set_style_radius(player_screen, 0, 0);
+	theme_set_radius(player_screen, 0, 0);
 	lv_obj_set_scrollable(player_screen, false);
 	lv_obj_set_pos(player_screen, sheet_width, 0);
 	lv_obj_set_hidden(player_screen, true);
@@ -5135,7 +5135,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_flex_flow(player_menu, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(player_menu, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_border_width(player_menu, 0, 0);
-	lv_obj_set_style_radius(player_menu, 0, 0);
+	theme_set_radius(player_menu, 0, 0);
 	lv_obj_set_style_pad_hor(player_menu, cfg->padding, 0);
 	int spare = menu_height - PLAYER_MENU_REF_HEIGHT;
 	if (spare > 0) {
@@ -5151,7 +5151,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_size(song_info, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_opa(song_info, 0, 0);
 	lv_obj_set_style_border_width(song_info, 0, 0);
-	lv_obj_set_style_radius(song_info, 0, 0);
+	theme_set_radius(song_info, 0, 0);
 	lv_obj_set_style_pad_all(song_info, 0, 0);
 	lv_obj_set_style_pad_column(song_info, 10, 0);
 	lv_obj_set_flex_flow(song_info, LV_FLEX_FLOW_ROW);
@@ -5254,14 +5254,14 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_height(progress_slider, PROGRESS_TRACK_HEIGHT);
 	lv_slider_set_range(progress_slider, 0, 1000);
 
-	lv_obj_set_style_radius(progress_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+	theme_set_radius(progress_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
 	lv_obj_set_style_bg_color(progress_slider, lv_color_make(255, 255, 255), LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(progress_slider, LV_OPA_30, LV_PART_MAIN);
 
-	lv_obj_set_style_radius(progress_slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+	theme_set_radius(progress_slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_color(progress_slider, theme()->accent, LV_PART_INDICATOR);
 
-	lv_obj_set_style_radius(progress_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+	theme_set_radius(progress_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
 	lv_obj_set_style_bg_color(progress_slider, theme()->accent, LV_PART_KNOB);
 	lv_obj_set_style_border_color(progress_slider, lv_color_white(), LV_PART_KNOB);
 	lv_obj_set_style_border_opa(progress_slider, LV_OPA_COVER, LV_PART_KNOB);
@@ -5305,7 +5305,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_size(below_slider_group, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_opa(below_slider_group, 0, 0);
 	lv_obj_set_style_border_width(below_slider_group, 0, 0);
-	lv_obj_set_style_radius(below_slider_group, 0, 0);
+	theme_set_radius(below_slider_group, 0, 0);
 	lv_obj_set_style_pad_all(below_slider_group, 0, 0);
 	lv_obj_set_scrollable(below_slider_group, false);
 
@@ -5340,7 +5340,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_size(player_controls_buttons, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_opa(player_controls_buttons, 0, 0);
 	lv_obj_set_style_border_width(player_controls_buttons, 0, 0);
-	lv_obj_set_style_radius(player_controls_buttons, 0, 0);
+	theme_set_radius(player_controls_buttons, 0, 0);
 	lv_obj_set_style_pad_all(player_controls_buttons, 0, 0);
 	lv_obj_set_flex_flow(player_controls_buttons, LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(player_controls_buttons, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -5423,7 +5423,7 @@ void player_init(gui_config_t *cfg) {
 	// Play/pause: a white disc, with the glyph carrying the colour.
 	play_btn = lv_btn_create(player_controls_buttons);
 	lv_obj_set_size(play_btn, 84, 84);
-	lv_obj_set_style_radius(play_btn, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(play_btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_bg_color(play_btn, lv_color_white(), 0); // repainted by set_over_cover
 	lv_obj_set_style_bg_opa(play_btn, LV_OPA_COVER, 0);
 	lv_obj_set_style_shadow_width(play_btn, 0, 0);
@@ -5462,7 +5462,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_align(cover_panel, LV_ALIGN_TOP_MID, 0, 0);
 	lv_obj_set_style_bg_color(cover_panel, theme()->cover_bg, 0);
 	lv_obj_set_style_border_width(cover_panel, 0, 0);
-	lv_obj_set_style_radius(cover_panel, 0, 0);
+	theme_set_radius(cover_panel, 0, 0);
 	lv_obj_set_style_pad_all(cover_panel, 0, 0);
 	lv_obj_set_scrollable(cover_panel, false);
 
@@ -5477,7 +5477,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_style_text_color(live_badge, lv_color_white(), 0);
 	lv_obj_set_style_bg_color(live_badge, lv_color_make(224, 27, 36), 0); // Adwaita red
 	lv_obj_set_style_bg_opa(live_badge, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(live_badge, 6, 0);
+	theme_set_radius(live_badge, 6, 0);
 	lv_obj_set_style_pad_hor(live_badge, 10, 0);
 	lv_obj_set_style_pad_ver(live_badge, 5, 0);
 	lv_obj_align(live_badge, LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
@@ -5539,7 +5539,7 @@ void player_init(gui_config_t *cfg) {
 	for (int i = 0; i < 2; i++) {
 		lv_obj_t *pill = lv_obj_create(alt_text_col);
 		lv_obj_remove_style_all(pill);
-		lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(pill, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
 		lv_obj_set_style_pad_hor(pill, ALT_PILL_PAD_H, 0);
 		lv_obj_set_style_pad_ver(pill, ALT_PILL_PAD_V, 0);
@@ -5561,7 +5561,7 @@ void player_init(gui_config_t *cfg) {
 	alt_fav_circle = lv_obj_create(cover_panel);
 	lv_obj_remove_style_all(alt_fav_circle);
 	lv_obj_set_size(alt_fav_circle, ALT_FAV_SIZE, ALT_FAV_SIZE);
-	lv_obj_set_style_radius(alt_fav_circle, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(alt_fav_circle, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_bg_opa(alt_fav_circle, LV_OPA_COVER, 0);
 	lv_obj_align(alt_fav_circle, LV_ALIGN_BOTTOM_RIGHT, -ALT_PAD, -ALT_PAD);
 	lv_obj_set_scrollable(alt_fav_circle, false);
@@ -5646,7 +5646,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_ignore_layout(studio_empty, true);
 	lv_obj_add_style(studio_empty, &theme_style_panel, 0);
 	lv_obj_set_style_border_width(studio_empty, 0, 0);
-	lv_obj_set_style_radius(studio_empty, 8, 0);
+	theme_set_radius(studio_empty, 8, 0);
 	lv_obj_set_scrollable(studio_empty, false);
 	lv_obj_set_clickable(studio_empty, false);
 	lv_obj_set_hidden(studio_empty, true);

@@ -816,7 +816,7 @@ static void queue_drop_line_show(int before) {
 		lv_obj_set_style_shadow_width(queue_drop_line, 0, 0);
 		lv_obj_set_style_pad_all(queue_drop_line, 0, 0);
 		lv_obj_add_style(queue_drop_line, &theme_style_accent_bg, 0);
-		lv_obj_set_style_radius(queue_drop_line, 2, 0);
+		theme_set_radius(queue_drop_line, 2, 0);
 		lv_obj_set_size(queue_drop_line, lv_obj_get_width(queue_body), 4);
 	}
 	lv_obj_set_pos(queue_drop_line, 0, queue_row_y(before) - QUEUE_ROW_GAP / 2 - 2);
@@ -861,7 +861,7 @@ static void queue_drag_start(queue_row_t *row, lv_obj_t *held, lv_point_t point)
 	queue_ghost = lv_obj_create(queue_drag_layer);
 	lv_obj_set_size(queue_ghost, lv_area_get_width(&area), QUEUE_ROW_HEIGHT);
 	lv_obj_add_style(queue_ghost, &theme_style_card, 0);
-	lv_obj_set_style_radius(queue_ghost, 12, 0);
+	theme_set_radius(queue_ghost, 12, 0);
 	lv_obj_set_style_border_width(queue_ghost, 2, 0);
 	lv_obj_set_style_border_color(queue_ghost, theme()->accent, 0);
 	lv_obj_set_style_shadow_width(queue_ghost, 0, 0);
@@ -1250,7 +1250,7 @@ static void build_queue_page(gui_config_t *cfg) {
 	lv_obj_align(queue_list, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(queue_list, 0, 0);
 	lv_obj_set_style_border_width(queue_list, 0, 0);
-	lv_obj_set_style_radius(queue_list, 0, 0);
+	theme_set_radius(queue_list, 0, 0);
 	lv_obj_set_style_pad_hor(queue_list, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(queue_list, 0, 0);
 	lv_obj_set_scroll_dir(queue_list, LV_DIR_VER);
@@ -1297,7 +1297,7 @@ static void build_queue_page(gui_config_t *cfg) {
 		lv_obj_set_x(row->button, 0);
 		lv_obj_add_style(row->button, &theme_style_card, 0);
 		lv_obj_add_style(row->button, &theme_style_card_pressed, LV_STATE_PRESSED);
-		lv_obj_set_style_radius(row->button, 12, 0);
+		theme_set_radius(row->button, 12, 0);
 		lv_obj_set_style_border_width(row->button, 0, 0);
 		lv_obj_set_style_shadow_width(row->button, 0, 0);
 		lv_obj_set_style_pad_all(row->button, 8, 0);
@@ -1656,7 +1656,7 @@ static void build_details_page(gui_config_t *cfg) {
 	lv_obj_align(scroll, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(scroll, 0, 0);
 	lv_obj_set_style_border_width(scroll, 0, 0);
-	lv_obj_set_style_radius(scroll, 0, 0);
+	theme_set_radius(scroll, 0, 0);
 	lv_obj_set_style_pad_hor(scroll, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(scroll, 0, 0);
 	lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
@@ -1666,7 +1666,7 @@ static void build_details_page(gui_config_t *cfg) {
 	lv_obj_set_width(details_card, lv_pct(100));
 	lv_obj_set_height(details_card, LV_SIZE_CONTENT);
 	lv_obj_add_style(details_card, &theme_style_card, 0);
-	lv_obj_set_style_radius(details_card, 12, 0);
+	theme_set_radius(details_card, 12, 0);
 	lv_obj_set_style_border_width(details_card, 0, 0);
 	lv_obj_set_style_shadow_width(details_card, 0, 0);
 	lv_obj_set_style_pad_all(details_card, 18, 0);

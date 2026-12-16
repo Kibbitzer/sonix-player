@@ -166,7 +166,7 @@ void ebooksettings_init(gui_config_t *cfg) {
 	lv_obj_set_pos(preview_paper, cfg->padding, list_top);
 	lv_obj_set_style_bg_color(preview_paper, lv_color_hex(PAPER_COLOUR), 0);
 	lv_obj_set_style_bg_opa(preview_paper, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(preview_paper, 12, 0);
+	theme_set_radius(preview_paper, 12, 0);
 	lv_obj_set_style_pad_all(preview_paper, 14, 0);
 	lv_obj_set_style_pad_row(preview_paper, 10, 0);
 	lv_obj_set_scrollable(preview_paper, false);
@@ -179,7 +179,7 @@ void ebooksettings_init(gui_config_t *cfg) {
 		lv_obj_t *line = lv_obj_create(preview_paper);
 		lv_obj_remove_style_all(line);
 		lv_obj_set_size(line, lv_pct(i == 0 ? 100 : 72), 10);
-		lv_obj_set_style_radius(line, 5, 0);
+		theme_set_radius(line, 5, 0);
 		lv_obj_set_style_bg_color(line, lv_color_hex(PAPER_INK), 0);
 		lv_obj_set_style_bg_opa(line, LV_OPA_20, 0);
 		lv_obj_set_scrollable(line, false);
@@ -193,7 +193,7 @@ void ebooksettings_init(gui_config_t *cfg) {
 	lv_obj_set_x(option_list, 0);
 	lv_obj_set_style_bg_opa(option_list, 0, 0);
 	lv_obj_set_style_border_width(option_list, 0, 0);
-	lv_obj_set_style_radius(option_list, 0, 0);
+	theme_set_radius(option_list, 0, 0);
 	lv_obj_set_style_pad_hor(option_list, cfg->padding, 0);
 	lv_obj_set_style_pad_top(option_list, 12, 0);
 	lv_obj_set_flex_flow(option_list, LV_FLEX_FLOW_COLUMN);

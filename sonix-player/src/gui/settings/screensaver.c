@@ -594,7 +594,7 @@ void screensaver_init(gui_config_t *cfg) {
 	lv_obj_set_style_bg_color(saver, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(saver, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(saver, 0, 0);
-	lv_obj_set_style_radius(saver, 0, 0);
+	theme_set_radius(saver, 0, 0);
 	lv_obj_set_style_pad_all(saver, 0, 0);
 	lv_obj_set_scrollable(saver, false);
 	lv_obj_set_clickable(saver, true);
@@ -611,7 +611,7 @@ void screensaver_init(gui_config_t *cfg) {
 	lv_obj_set_style_bg_color(cover_box, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(cover_box, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(cover_box, 0, 0);
-	lv_obj_set_style_radius(cover_box, 0, 0);
+	theme_set_radius(cover_box, 0, 0);
 	lv_obj_set_style_pad_all(cover_box, 0, 0);
 	lv_obj_set_style_clip_corner(cover_box, true, 0);
 	lv_obj_set_scrollable(cover_box, false);
@@ -638,7 +638,7 @@ void screensaver_init(gui_config_t *cfg) {
 	lv_obj_align(info_strip, LV_ALIGN_BOTTOM_MID, 0, 0);
 	lv_obj_set_style_bg_opa(info_strip, LV_OPA_TRANSP, 0);
 	lv_obj_set_style_border_width(info_strip, 0, 0);
-	lv_obj_set_style_radius(info_strip, 0, 0);
+	theme_set_radius(info_strip, 0, 0);
 	lv_obj_set_style_pad_hor(info_strip, cfg->padding + 6, 0);
 	lv_obj_set_style_pad_ver(info_strip, 18, 0);
 	lv_obj_set_style_pad_gap(info_strip, 2, 0);

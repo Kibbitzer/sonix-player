@@ -748,7 +748,7 @@ static void pick_rebuild(void) {
 		lv_obj_set_size(row, lv_pct(100), ROW_HEIGHT);
 		lv_obj_add_style(row, &theme_style_card, 0);
 		lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-		lv_obj_set_style_radius(row, 12, 0);
+		theme_set_radius(row, 12, 0);
 		lv_obj_set_style_border_width(row, 0, 0);
 		lv_obj_set_style_shadow_width(row, 0, 0);
 		lv_obj_set_style_pad_hor(row, 16, 0);
@@ -998,7 +998,7 @@ static void build_row(int index) {
 	lv_obj_set_size(row, lv_pct(100), ROW_HEIGHT);
 	lv_obj_add_style(row, &theme_style_card, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(row, 12, 0);
+	theme_set_radius(row, 12, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_shadow_width(row, 0, 0);
 	lv_obj_set_style_pad_hor(row, 16, 0);
@@ -1208,7 +1208,7 @@ void filespage_init(gui_config_t *cfg) {
 	lv_obj_align(file_list, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(file_list, 0, 0);
 	lv_obj_set_style_border_width(file_list, 0, 0);
-	lv_obj_set_style_radius(file_list, 0, 0);
+	theme_set_radius(file_list, 0, 0);
 	lv_obj_set_style_pad_hor(file_list, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(file_list, 0, 0);
 	lv_obj_set_style_pad_gap(file_list, 8, 0);
@@ -1226,7 +1226,7 @@ void filespage_init(gui_config_t *cfg) {
 	lv_obj_add_style(name_layer, &theme_style_screen, 0);
 	lv_obj_set_style_bg_opa(name_layer, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(name_layer, 0, 0);
-	lv_obj_set_style_radius(name_layer, 0, 0);
+	theme_set_radius(name_layer, 0, 0);
 	lv_obj_set_style_pad_all(name_layer, 0, 0);
 	lv_obj_set_scrollable(name_layer, false);
 	lv_obj_set_hidden(name_layer, true);
@@ -1259,7 +1259,7 @@ void filespage_init(gui_config_t *cfg) {
 	lv_obj_set_scrollbar_mode(name_field, LV_SCROLLBAR_MODE_OFF);
 	lv_obj_align(name_field, LV_ALIGN_TOP_LEFT, cfg->padding, cfg->padding + cfg->top_bar_height + 60);
 	lv_obj_add_style(name_field, &theme_style_card, 0);
-	lv_obj_set_style_radius(name_field, 12, 0);
+	theme_set_radius(name_field, 12, 0);
 	lv_obj_set_style_border_width(name_field, 0, 0);
 	lv_obj_set_style_shadow_width(name_field, 0, 0);
 	lv_obj_set_style_pad_all(name_field, 14, 0);
@@ -1276,7 +1276,7 @@ void filespage_init(gui_config_t *cfg) {
 	lv_obj_add_style(pick_layer, &theme_style_screen, 0);
 	lv_obj_set_style_bg_opa(pick_layer, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(pick_layer, 0, 0);
-	lv_obj_set_style_radius(pick_layer, 0, 0);
+	theme_set_radius(pick_layer, 0, 0);
 	lv_obj_set_style_pad_all(pick_layer, 0, 0);
 	lv_obj_set_scrollable(pick_layer, false);
 	lv_obj_set_hidden(pick_layer, true);
@@ -1305,7 +1305,7 @@ void filespage_init(gui_config_t *cfg) {
 	pick_here_btn = lv_btn_create(pick_layer);
 	lv_obj_set_size(pick_here_btn, cfg->screen_width - 2 * cfg->padding, 64);
 	lv_obj_align(pick_here_btn, LV_ALIGN_BOTTOM_MID, 0, -cfg->padding);
-	lv_obj_set_style_radius(pick_here_btn, 14, 0);
+	theme_set_radius(pick_here_btn, 14, 0);
 	lv_obj_set_style_bg_color(pick_here_btn, theme()->accent, 0);
 	lv_obj_set_style_border_width(pick_here_btn, 0, 0);
 	lv_obj_set_style_shadow_width(pick_here_btn, 0, 0);
@@ -1322,7 +1322,7 @@ void filespage_init(gui_config_t *cfg) {
 	lv_obj_align(pick_list, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(pick_list, 0, 0);
 	lv_obj_set_style_border_width(pick_list, 0, 0);
-	lv_obj_set_style_radius(pick_list, 0, 0);
+	theme_set_radius(pick_list, 0, 0);
 	lv_obj_set_style_pad_hor(pick_list, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(pick_list, 0, 0);
 	lv_obj_set_style_pad_gap(pick_list, 8, 0);

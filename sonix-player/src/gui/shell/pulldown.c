@@ -222,7 +222,7 @@ void pulldown_attach(lv_obj_t *area, gui_config_t *cfg, const char *hint, const 
 	lv_obj_remove_style_all(pull->disc);
 	lv_obj_add_style(pull->disc, &theme_style_card, 0);
 	lv_obj_set_size(pull->disc, PULL_DISC_SIZE, PULL_DISC_SIZE);
-	lv_obj_set_style_radius(pull->disc, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(pull->disc, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_border_width(pull->disc, 0, 0);
 	lv_obj_set_style_shadow_width(pull->disc, 0, 0);
 	lv_obj_set_clickable(pull->disc, false);

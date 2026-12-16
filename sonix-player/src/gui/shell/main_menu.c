@@ -12,28 +12,75 @@
 #include "src/gui/streaming/streaming.h"
 #include "src/gui/wireless/wireless.h"
 #include "src/gui/shell/switcher.h"
+#include "src/system/core/config.h"
 
 #include "lvgl/lvgl.h"
 
+#define MAIN_MENU_COUNT 6
+
 lv_obj_t *main_menu_screen;
 
-void main_menu_init(gui_config_t *cfg) {
+static lv_obj_t *main_menu_grid;
+static gui_config_t *main_menu_cfg;
+static int icon_theme = ICON_THEME_METRO;
+
+static void fill_entries(grid_entry_t entries[MAIN_MENU_COUNT]) {
+	bool metro = icon_theme == ICON_THEME_METRO;
 	// Music and Audiobooks both open with the card out or at a computer, and
 	// say so on their own page.
-	// White monochrome Metro glyphs (mono_icon): gridpage recolours them
-	// white on the coloured metro tile, and to the theme's text colour off
-	// metro. The multicolour menu_* PNGs remain for the section grids.
-	const grid_entry_t entries[] = {
-		{"music", &icon_menu_metro_music, &music_screen, NULL, true},
-		{"streaming", &icon_menu_metro_streaming, &streaming_screen, NULL, true},
-		{"wireless", &icon_menu_metro_wireless, &wireless_screen, NULL, true},
-		{"audiobooks", &icon_menu_metro_audiobooks, &audiobooks_screen, NULL, true},
+	const grid_entry_t items[MAIN_MENU_COUNT] = {
+		{"music", metro ? &icon_menu_metro_music : &icon_menu_music, &music_screen, NULL, metro, !metro},
+		{"streaming", metro ? &icon_menu_metro_streaming : &icon_menu_streaming, &streaming_screen, NULL, metro,
+		 !metro},
+		{"wireless", metro ? &icon_menu_metro_wireless : &icon_menu_wireless, &wireless_screen, NULL, metro,
+		 !metro},
+		{"audiobooks", metro ? &icon_menu_metro_audiobooks : &icon_menu_audiobooks, &audiobooks_screen, NULL, metro,
+		 !metro},
 		// The door to the More page, which holds the DAC and anything else
 		// that does not fit. The main menu has exactly six tiles, and one of
 		// them has to be able to keep growing.
-		{"more", &icon_menu_metro_more, &morepage_screen, NULL, true},
-		{"settings", &icon_menu_metro_settings, &settings_screen, NULL, true},
+		{"more", metro ? &icon_menu_metro_more : &icon_menu_more, &morepage_screen, NULL, metro, !metro},
+		{"settings", metro ? &icon_menu_metro_settings : &icon_menu_settings, &settings_screen, NULL, metro,
+		 !metro},
 	};
+	for (int i = 0; i < MAIN_MENU_COUNT; i++) {
+		entries[i] = items[i];
+	}
+}
 
-	gridpage_build(main_menu_screen, cfg, entries, (int)(sizeof(entries) / sizeof(entries[0])), 2, 3, false);
+static void rebuild_menu(void) {
+	if (!main_menu_grid || !main_menu_cfg) {
+		return;
+	}
+	grid_entry_t entries[MAIN_MENU_COUNT];
+	fill_entries(entries);
+	gridpage_set_entries(main_menu_grid, main_menu_cfg, entries, MAIN_MENU_COUNT, 2, 3, false);
+}
+
+int main_menu_icon_theme(void) { return icon_theme; }
+
+void main_menu_set_icon_theme(int theme) {
+	if (theme < 0 || theme >= ICON_THEME_COUNT) {
+		return;
+	}
+	bool changed = theme != icon_theme;
+	icon_theme = theme;
+	config_set_int("ui", "icon_theme", theme);
+	config_save();
+	if (changed) {
+		rebuild_menu();
+	}
+}
+
+void main_menu_init(gui_config_t *cfg) {
+	main_menu_cfg = cfg;
+	long saved = config_get_int("ui", "icon_theme", ICON_THEME_METRO);
+	if (saved < 0 || saved >= ICON_THEME_COUNT) {
+		saved = ICON_THEME_METRO;
+	}
+	icon_theme = (int)saved;
+
+	grid_entry_t entries[MAIN_MENU_COUNT];
+	fill_entries(entries);
+	main_menu_grid = gridpage_build(main_menu_screen, cfg, entries, MAIN_MENU_COUNT, 2, 3, false);
 }

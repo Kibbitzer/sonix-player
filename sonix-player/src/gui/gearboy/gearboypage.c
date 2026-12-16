@@ -120,7 +120,7 @@ static lv_obj_t *make_view_choice(lv_obj_t *parent, const char *text, bool color
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_size(btn, LV_SIZE_CONTENT, 56);
 	lv_obj_set_style_pad_hor(btn, 26, 0);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 	lv_obj_add_event_cb(btn, pick_view_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)color);
@@ -251,7 +251,7 @@ void gearboypage_init(gui_config_t *cfg) {
 	lv_obj_align(container, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(container, 0, 0);
 	lv_obj_set_style_border_width(container, 0, 0);
-	lv_obj_set_style_radius(container, 0, 0);
+	theme_set_radius(container, 0, 0);
 	lv_obj_set_style_pad_hor(container, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(container, 0, 0);
 	lv_obj_set_style_pad_gap(container, 12, 0);
@@ -277,7 +277,7 @@ void gearboypage_init(gui_config_t *cfg) {
 	lv_obj_set_flex_grow(list_box, 1);
 	lv_obj_set_style_bg_opa(list_box, 0, 0);
 	lv_obj_set_style_border_width(list_box, 0, 0);
-	lv_obj_set_style_radius(list_box, 0, 0);
+	theme_set_radius(list_box, 0, 0);
 	lv_obj_set_style_pad_all(list_box, 0, 0);
 	lv_obj_set_style_pad_bottom(list_box, cfg->padding, 0);
 	lv_obj_set_style_pad_gap(list_box, 10, 0);

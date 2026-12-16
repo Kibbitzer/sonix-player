@@ -215,7 +215,7 @@ static void back_underlay_build(void) {
 	lv_obj_set_style_bg_color(back_underlay, theme()->screen_bg, 0);
 	lv_obj_set_style_bg_opa(back_underlay, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(back_underlay, 0, 0);
-	lv_obj_set_style_radius(back_underlay, 0, 0);
+	theme_set_radius(back_underlay, 0, 0);
 	lv_obj_set_style_pad_all(back_underlay, 0, 0);
 	lv_obj_set_scrollable(back_underlay, false);
 	lv_obj_set_clickable(back_underlay, false);
@@ -289,7 +289,7 @@ static void back_underlay_build(void) {
 	lv_obj_set_style_bg_color(veil, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(veil, LV_OPA_30, 0);
 	lv_obj_set_style_border_width(veil, 0, 0);
-	lv_obj_set_style_radius(veil, 0, 0);
+	theme_set_radius(veil, 0, 0);
 	lv_obj_set_scrollable(veil, false);
 	lv_obj_set_clickable(veil, false);
 }

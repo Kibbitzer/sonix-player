@@ -244,7 +244,7 @@ static lv_obj_t *veil_create(bool dismissable) {
 	lv_obj_set_style_bg_color(veil, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(veil, LV_OPA_60, 0);
 	lv_obj_set_style_border_width(veil, 0, 0);
-	lv_obj_set_style_radius(veil, 0, 0);
+	theme_set_radius(veil, 0, 0);
 	lv_obj_set_style_shadow_width(veil, 0, 0);
 	lv_obj_set_style_pad_all(veil, 0, 0);
 	lv_obj_set_scrollable(veil, false);
@@ -458,7 +458,7 @@ static void modal_init(gui_config_t *cfg) {
 	lv_obj_set_width(card, cfg->screen_width - 4 * cfg->padding);
 	lv_obj_set_height(card, LV_SIZE_CONTENT);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 16, 0);
+	theme_set_radius(card, 16, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, 26, 0);
@@ -493,8 +493,8 @@ static void modal_init(gui_config_t *cfg) {
 	lv_obj_set_height(modal_bar, 8);
 	lv_bar_set_range(modal_bar, 0, 100);
 	lv_bar_set_value(modal_bar, 0, LV_ANIM_OFF);
-	lv_obj_set_style_radius(modal_bar, 4, 0);
-	lv_obj_set_style_radius(modal_bar, 4, LV_PART_INDICATOR);
+	theme_set_radius(modal_bar, 4, 0);
+	theme_set_radius(modal_bar, 4, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_color(modal_bar, theme()->accent, LV_PART_INDICATOR);
 	lv_obj_set_hidden(modal_bar, true);
 }
@@ -796,7 +796,7 @@ void gui_init(gui_config_t *cfg) {
 	lv_obj_set_width(popup, cfg->screen_width - 4 * cfg->padding);
 	lv_obj_set_height(popup, LV_SIZE_CONTENT);
 	lv_obj_add_style(popup, &theme_style_card, 0);
-	lv_obj_set_style_radius(popup, 16, 0);
+	theme_set_radius(popup, 16, 0);
 	lv_obj_set_style_border_width(popup, 0, 0);
 	lv_obj_set_style_shadow_width(popup, 0, 0);
 	lv_obj_set_style_pad_all(popup, 22, 0);

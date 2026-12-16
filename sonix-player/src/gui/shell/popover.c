@@ -56,7 +56,7 @@ void popover_init(void) {
 	lv_obj_set_style_bg_color(veil, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(veil, LV_OPA_60, 0); // heavy dim: the menu owns the screen
 	lv_obj_set_style_border_width(veil, 0, 0);
-	lv_obj_set_style_radius(veil, 0, 0);
+	theme_set_radius(veil, 0, 0);
 	lv_obj_set_style_pad_all(veil, 0, 0);
 	lv_obj_set_scrollable(veil, false);
 	lv_obj_set_hidden(veil, true);
@@ -66,7 +66,7 @@ void popover_init(void) {
 	lv_obj_set_width(card, POPOVER_WIDTH);
 	lv_obj_set_height(card, LV_SIZE_CONTENT);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, POPOVER_RADIUS, 0);
+	theme_set_radius(card, POPOVER_RADIUS, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, 8, 0);
 	lv_obj_set_style_pad_gap(card, 0, 0);
@@ -106,7 +106,7 @@ void popover_show(lv_obj_t *anchor, const popover_item_t *items, int count) {
 							  LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
 		lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
 		lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-		lv_obj_set_style_radius(row, 10, 0);
+		theme_set_radius(row, 10, 0);
 		lv_obj_set_style_border_width(row, 0, 0);
 		lv_obj_set_style_shadow_width(row, 0, 0);
 		lv_obj_set_style_pad_hor(row, 14, 0);

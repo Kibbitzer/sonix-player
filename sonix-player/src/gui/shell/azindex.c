@@ -271,7 +271,7 @@ azindex_t *azindex_create(lv_obj_t *screen, gui_config_t *cfg, lv_obj_t *list, i
 	lv_obj_align(ix->bar, LV_ALIGN_TOP_RIGHT, -2, content_top + 4);
 	lv_obj_set_style_bg_color(ix->bar, theme()->surface, 0);
 	lv_obj_set_style_bg_opa(ix->bar, LV_OPA_60, 0);
-	lv_obj_set_style_radius(ix->bar, BAR_WIDTH / 2, 0);
+	theme_set_radius(ix->bar, BAR_WIDTH / 2, 0);
 	lv_obj_set_scrollable(ix->bar, false);
 	lv_obj_set_hidden(ix->bar, true);
 	lv_obj_set_flex_flow(ix->bar, LV_FLEX_FLOW_COLUMN);
@@ -304,7 +304,7 @@ azindex_t *azindex_create(lv_obj_t *screen, gui_config_t *cfg, lv_obj_t *list, i
 	lv_obj_align(ix->hint, LV_ALIGN_CENTER, 0, 0);
 	lv_obj_set_style_bg_color(ix->hint, theme()->accent, 0);
 	lv_obj_set_style_bg_opa(ix->hint, LV_OPA_90, 0);
-	lv_obj_set_style_radius(ix->hint, 26, 0);
+	theme_set_radius(ix->hint, 26, 0);
 	lv_obj_set_scrollable(ix->hint, false);
 	lv_obj_set_clickable(ix->hint, false);
 	lv_obj_set_hidden(ix->hint, true);

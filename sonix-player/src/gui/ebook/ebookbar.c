@@ -1,4 +1,5 @@
 #include "src/gui/ebook/ebookbar.h"
+#include "src/gui/shell/theme.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -139,13 +140,13 @@ void ebookbar_create(ebookbar_t *bar, lv_obj_t *parent, int32_t width) {
 	bar->line = lv_obj_create(bar->root);
 	lv_obj_remove_style_all(bar->line);
 	lv_obj_set_size(bar->line, width - 40, BAR_LINE_HEIGHT);
-	lv_obj_set_style_radius(bar->line, BAR_LINE_HEIGHT / 2, 0);
+	theme_set_radius(bar->line, BAR_LINE_HEIGHT / 2, 0);
 	lv_obj_set_scrollable(bar->line, false);
 
 	lv_obj_t *fill = lv_obj_create(bar->line);
 	lv_obj_remove_style_all(fill);
 	lv_obj_set_height(fill, BAR_LINE_HEIGHT);
-	lv_obj_set_style_radius(fill, BAR_LINE_HEIGHT / 2, 0);
+	theme_set_radius(fill, BAR_LINE_HEIGHT / 2, 0);
 	lv_obj_align(fill, LV_ALIGN_LEFT_MID, 0, 0);
 
 	// The line of facts. A row rather than one label because the battery is a
@@ -172,7 +173,7 @@ void ebookbar_create(ebookbar_t *bar, lv_obj_t *parent, int32_t width) {
 
 	bar->charge = lv_obj_create(bar->battery);
 	lv_obj_remove_style_all(bar->charge);
-	lv_obj_set_style_radius(bar->charge, 1, 0);
+	theme_set_radius(bar->charge, 1, 0);
 
 	lv_obj_t *shell = lv_image_create(bar->battery);
 	lv_image_set_src(shell, &icon_battery_small);

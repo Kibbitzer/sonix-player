@@ -79,6 +79,14 @@ int theme_get_mode(void);
 void theme_set_mode(int mode);
 bool theme_is_metro(void);
 
+// Corner radii. Metro is flat: every control corner is square, including
+// controls that are circles in the other themes (LV_RADIUS_CIRCLE -> 0).
+// theme_radius() scales any radius; theme_set_radius() also remembers the
+// unthemed radius so existing objects follow a later theme switch.
+int theme_radius(int radius);
+int theme_circle_radius(void);
+void theme_set_radius(lv_obj_t *obj, int radius, lv_style_selector_t selector);
+
 // Switches between dark and light (metro goes to dark) and repaints the UI.
 void theme_toggle(void);
 

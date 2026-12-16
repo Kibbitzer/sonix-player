@@ -2508,7 +2508,7 @@ static void index_build(panel_t *p, gui_config_t *cfg) {
 	lv_obj_align(p->index_bar, LV_ALIGN_TOP_RIGHT, -2, content_top + 4);
 	lv_obj_set_style_bg_color(p->index_bar, theme()->surface, 0);
 	lv_obj_set_style_bg_opa(p->index_bar, LV_OPA_60, 0);
-	lv_obj_set_style_radius(p->index_bar, INDEX_BAR_WIDTH / 2, 0);
+	theme_set_radius(p->index_bar, INDEX_BAR_WIDTH / 2, 0);
 	lv_obj_set_scrollable(p->index_bar, false);
 	lv_obj_set_hidden(p->index_bar, true);
 	lv_obj_set_flex_flow(p->index_bar, LV_FLEX_FLOW_COLUMN);
@@ -2545,7 +2545,7 @@ static void index_build(panel_t *p, gui_config_t *cfg) {
 	lv_obj_align(p->index_hint, LV_ALIGN_CENTER, 0, 0);
 	lv_obj_set_style_bg_color(p->index_hint, theme()->accent, 0);
 	lv_obj_set_style_bg_opa(p->index_hint, LV_OPA_90, 0);
-	lv_obj_set_style_radius(p->index_hint, 26, 0);
+	theme_set_radius(p->index_hint, 26, 0);
 	lv_obj_set_scrollable(p->index_hint, false);
 	lv_obj_set_clickable(p->index_hint, false);
 	lv_obj_set_hidden(p->index_hint, true);
@@ -2787,7 +2787,7 @@ static void drop_line_show(panel_t *p, int before_index) {
 		lv_obj_set_style_shadow_width(drop_line, 0, 0);
 		lv_obj_set_style_pad_all(drop_line, 0, 0);
 		lv_obj_add_style(drop_line, &theme_style_accent_bg, 0);
-		lv_obj_set_style_radius(drop_line, 2, 0);
+		theme_set_radius(drop_line, 2, 0);
 	} else if (lv_obj_get_parent(drop_line) != p->body) {
 		lv_obj_set_parent(drop_line, p->body);
 	}
@@ -3375,7 +3375,7 @@ static lv_obj_t *play_menu_row(lv_obj_t *parent, const char *text, lv_event_cb_t
 	lv_obj_set_size(row, lv_pct(100), 76);
 	lv_obj_add_style(row, &theme_style_card, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(row, 12, 0);
+	theme_set_radius(row, 12, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_shadow_width(row, 0, 0);
 	lv_obj_set_style_pad_hor(row, 16, 0);
@@ -3411,7 +3411,7 @@ static void play_menu_build(panel_t *p) {
 	lv_obj_center(card);
 	lv_obj_add_style(card, &theme_style_screen, 0);
 	lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(card, 18, 0);
+	theme_set_radius(card, 18, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, 16, 0);
@@ -3634,7 +3634,6 @@ static void init_styles(void) {
 	// The browser's row geometry, verbatim.
 	lv_style_init(&style_row);
 	lv_style_set_border_width(&style_row, 0);
-	lv_style_set_radius(&style_row, ROW_RADIUS);
 	lv_style_set_shadow_width(&style_row, 0);
 	lv_style_set_pad_all(&style_row, ROW_PAD);
 	lv_style_set_pad_column(&style_row, ROW_PAD);
@@ -3693,7 +3692,7 @@ static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_
 	lv_obj_align(p->list, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(p->list, 0, 0);
 	lv_obj_set_style_border_width(p->list, 0, 0);
-	lv_obj_set_style_radius(p->list, 0, 0);
+	theme_set_radius(p->list, 0, 0);
 	lv_obj_set_style_pad_hor(p->list, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(p->list, 0, 0);
 	lv_obj_set_scroll_dir(p->list, LV_DIR_VER);
@@ -3728,7 +3727,7 @@ static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_
 		lv_obj_remove_style_all(p->sel_blur);
 		lv_obj_add_style(p->sel_blur, &theme_style_screen, 0);
 		lv_obj_set_style_bg_opa(p->sel_blur, LV_OPA_40, 0);
-		lv_obj_set_style_radius(p->sel_blur, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(p->sel_blur, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_send_draw_task_events(p->sel_blur, true);
 		lv_obj_add_event_cb(p->sel_blur, sel_blur_round_cb, LV_EVENT_DRAW_TASK_ADDED, NULL);
 		lv_obj_set_style_blur_radius(p->sel_blur, SEL_BLUR_RADIUS, 0);
@@ -3821,7 +3820,7 @@ static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_
 	if (is_tracks) {
 		p->sel_delete_btn = lv_btn_create(p->screen);
 		lv_obj_set_size(p->sel_delete_btn, DELETE_FAB_SIZE, DELETE_FAB_SIZE);
-		lv_obj_set_style_radius(p->sel_delete_btn, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(p->sel_delete_btn, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_bg_color(p->sel_delete_btn, lv_color_make(224, 27, 36), 0); // Adwaita red
 		lv_obj_set_style_bg_color(p->sel_delete_btn, lv_color_make(192, 28, 40), LV_STATE_PRESSED);
 		lv_obj_set_style_bg_opa(p->sel_delete_btn, LV_OPA_COVER, 0);
@@ -3858,6 +3857,7 @@ static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_
 		lv_obj_set_x(row->button, 0);
 		lv_obj_add_style(row->button, &theme_style_card, 0);
 		lv_obj_add_style(row->button, &style_row, 0);
+		theme_set_radius(row->button, ROW_RADIUS, 0);
 		lv_obj_add_style(row->button, &theme_style_card_pressed, LV_STATE_PRESSED);
 		lv_obj_set_hidden(row->button, true);
 		lv_obj_set_event_bubble(row->button, true); // so the player sheet can be dragged in
@@ -3947,7 +3947,7 @@ static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_
 		lv_obj_set_size(row->playmark, PLAYMARK_WIDTH, PLAYMARK_HEIGHT);
 		lv_obj_align(row->playmark, LV_ALIGN_LEFT_MID, PLAYMARK_INSET - ROW_PAD, 0);
 		lv_obj_add_style(row->playmark, &theme_style_accent_bg, 0);
-		lv_obj_set_style_radius(row->playmark, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(row->playmark, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_border_width(row->playmark, 0, 0);
 		lv_obj_set_style_shadow_width(row->playmark, 0, 0);
 		lv_obj_set_style_pad_all(row->playmark, 0, 0);
@@ -4446,7 +4446,7 @@ static lv_obj_t *head_play_button(lv_obj_t *parent, lv_event_cb_t cb, panel_t *p
 	lv_obj_t *button = lv_btn_create(parent);
 	lv_obj_set_size(button, LV_SIZE_CONTENT, HEAD_PLAY_HEIGHT);
 	lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(button, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_border_width(button, 0, 0);
 	lv_obj_set_style_shadow_width(button, 0, 0);
 	lv_obj_set_style_pad_hor(button, HEAD_PLAY_PAD, 0);

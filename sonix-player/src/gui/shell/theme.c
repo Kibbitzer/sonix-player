@@ -204,6 +204,7 @@ static void apply_palette(void) {
 
 	lv_style_set_bg_color(&theme_style_accent_bg, active->accent);
 	lv_style_set_bg_color(&theme_style_slider_track, active->text_secondary);
+	lv_style_set_radius(&theme_style_slider_track, theme_radius(LV_RADIUS_CIRCLE));
 }
 
 void theme_init(void) {
@@ -238,7 +239,7 @@ void theme_init(void) {
 	lv_style_set_bg_opa(&theme_style_accent_bg, LV_OPA_COVER);
 	lv_style_init(&theme_style_slider_track);
 	lv_style_set_bg_opa(&theme_style_slider_track, LV_OPA_40);
-	lv_style_set_radius(&theme_style_slider_track, LV_RADIUS_CIRCLE);
+	lv_style_set_radius(&theme_style_slider_track, theme_radius(LV_RADIUS_CIRCLE));
 
 	// Whatever was chosen last time. Dark is the default for a first boot.
 	// The mode key supersedes the old dark_theme bool, which is still read
@@ -310,6 +311,79 @@ bool theme_is_dark(void) { return active->dark; }
 int theme_get_mode(void) { return theme_mode; }
 
 bool theme_is_metro(void) { return theme_mode == THEME_MODE_METRO; }
+
+int theme_radius(int radius) { return theme_is_metro() ? 0 : radius; }
+
+int theme_circle_radius(void) { return theme_radius(LV_RADIUS_CIRCLE); }
+
+// Objects built with radii, so a theme switch can flatten (metro) or restore
+// (dark/light) every corner that is already on screen. Each entry keeps the
+// unthemed radius; LV_EVENT_DELETE removes entries before LVGL frees an object.
+typedef struct {
+	lv_obj_t *obj;
+	lv_style_selector_t selector;
+	int radius;
+} radius_entry_t;
+
+static radius_entry_t *radius_entries;
+static int radius_entry_count;
+static int radius_entry_capacity;
+
+static void radius_obj_deleted_cb(lv_event_t *e) {
+	lv_obj_t *obj = lv_event_get_target(e);
+	int out = 0;
+	for (int i = 0; i < radius_entry_count; i++) {
+		if (radius_entries[i].obj == obj) {
+			continue;
+		}
+		radius_entries[out++] = radius_entries[i];
+	}
+	radius_entry_count = out;
+}
+
+void theme_set_radius(lv_obj_t *obj, int radius, lv_style_selector_t selector) {
+	if (!obj) {
+		return;
+	}
+	int found = -1;
+	bool has_obj = false;
+	for (int i = 0; i < radius_entry_count; i++) {
+		if (radius_entries[i].obj == obj) {
+			has_obj = true;
+			if (radius_entries[i].selector == selector) {
+				found = i;
+				break;
+			}
+		}
+	}
+	if (found >= 0) {
+		radius_entries[found].radius = radius;
+	} else if (radius != 0) {
+		if (radius_entry_count == radius_entry_capacity) {
+			int wanted = radius_entry_capacity ? radius_entry_capacity * 2 : 128;
+			radius_entry_t *grown = realloc(radius_entries, (size_t)wanted * sizeof(*grown));
+			if (!grown) {
+				lv_obj_set_style_radius(obj, theme_radius(radius), selector);
+				return;
+			}
+			radius_entries = grown;
+			radius_entry_capacity = wanted;
+		}
+		if (!has_obj) {
+			lv_obj_add_event_cb(obj, radius_obj_deleted_cb, LV_EVENT_DELETE, NULL);
+		}
+		radius_entries[radius_entry_count++] =
+			(radius_entry_t){.obj = obj, .selector = selector, .radius = radius};
+	}
+	lv_obj_set_style_radius(obj, theme_radius(radius), selector);
+}
+
+static void refresh_radii(void) {
+	for (int i = 0; i < radius_entry_count; i++) {
+		radius_entry_t *entry = &radius_entries[i];
+		lv_obj_set_style_radius(entry->obj, theme_radius(entry->radius), entry->selector);
+	}
+}
 
 void theme_set_mode(int mode) {
 	if (mode < 0 || mode >= THEME_MODE_COUNT) {
@@ -411,6 +485,8 @@ void theme_notify_screen_shown(lv_obj_t *screen) {
 // page, on screen or not, and cost about as much as one frame in total.
 static void refresh_all(void) {
 	palette_generation++;
+
+	refresh_radii();
 
 	lv_obj_t *screen = lv_screen_active();
 	screen_is_stale(screen);

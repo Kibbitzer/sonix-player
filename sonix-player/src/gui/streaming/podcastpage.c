@@ -288,7 +288,7 @@ static void build_busy_layer(void) {
 	lv_obj_set_style_bg_color(busy_layer, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(busy_layer, LV_OPA_50, 0);
 	lv_obj_set_style_border_width(busy_layer, 0, 0);
-	lv_obj_set_style_radius(busy_layer, 0, 0);
+	theme_set_radius(busy_layer, 0, 0);
 	lv_obj_set_scrollable(busy_layer, false);
 	lv_obj_set_hidden(busy_layer, true);
 	lv_obj_set_flex_flow(busy_layer, LV_FLEX_FLOW_COLUMN);
@@ -488,7 +488,7 @@ static void paint_thumb(lv_obj_t *thumb, int index) {
 	if (index >= 0 && row_has_image[index]) {
 		lv_obj_remove_style(thumb, &theme_style_icon, 0);
 		lv_obj_set_style_image_recolor_opa(thumb, LV_OPA_TRANSP, 0);
-		lv_obj_set_style_radius(thumb, 6, 0);
+		theme_set_radius(thumb, 6, 0);
 		lv_obj_set_style_clip_corner(thumb, true, 0);
 		lv_image_set_src(thumb, &row_images[row_image_source[index]].dsc);
 		return;
@@ -499,7 +499,7 @@ static void paint_thumb(lv_obj_t *thumb, int index) {
 	lv_obj_add_style(thumb, &theme_style_icon, 0);
 	lv_obj_set_style_image_recolor_opa(thumb, LV_OPA_COVER, 0);
 	lv_obj_set_style_clip_corner(thumb, false, 0);
-	lv_obj_set_style_radius(thumb, 0, 0);
+	theme_set_radius(thumb, 0, 0);
 }
 
 // Records that the picture belonging to `owner` is the one for `row`, and draws
@@ -943,7 +943,7 @@ static void build_rows(int width) {
 		lv_obj_set_x(row->button, 0);
 		lv_obj_add_style(row->button, &theme_style_card, 0);
 		lv_obj_add_style(row->button, &theme_style_card_pressed, LV_STATE_PRESSED);
-		lv_obj_set_style_radius(row->button, 12, 0);
+		theme_set_radius(row->button, 12, 0);
 		lv_obj_set_style_border_width(row->button, 0, 0);
 		lv_obj_set_style_shadow_width(row->button, 0, 0);
 		lv_obj_set_style_pad_hor(row->button, 16, 0);
@@ -974,7 +974,7 @@ static void build_rows(int width) {
 		lv_obj_remove_style_all(row->badge);
 		lv_obj_set_ignore_layout(row->badge, true);
 		lv_obj_set_size(row->badge, 24, 24);
-		lv_obj_set_style_radius(row->badge, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(row->badge, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_bg_opa(row->badge, LV_OPA_COVER, 0);
 		lv_obj_set_style_bg_color(row->badge, theme()->screen_bg, 0);
 		lv_obj_set_pos(row->badge, ROW_THUMB - 10, (ROW_HEIGHT + ROW_THUMB) / 2 - 18);
@@ -2271,7 +2271,7 @@ static void dl_build(gui_config_t *cfg) {
 	lv_obj_set_style_bg_color(dl_veil, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(dl_veil, LV_OPA_60, 0);
 	lv_obj_set_style_border_width(dl_veil, 0, 0);
-	lv_obj_set_style_radius(dl_veil, 0, 0);
+	theme_set_radius(dl_veil, 0, 0);
 	lv_obj_set_scrollable(dl_veil, false);
 	lv_obj_set_clickable(dl_veil, true);
 	lv_obj_set_hidden(dl_veil, true);
@@ -2279,7 +2279,7 @@ static void dl_build(gui_config_t *cfg) {
 	lv_obj_t *card = lv_obj_create(dl_veil);
 	lv_obj_set_size(card, cfg->screen_width - 2 * cfg->padding, LV_SIZE_CONTENT);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 16, 0);
+	theme_set_radius(card, 16, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, 20, 0);
@@ -2306,8 +2306,8 @@ static void dl_build(gui_config_t *cfg) {
 	lv_obj_set_style_bg_color(dl_bar, theme()->surface_pressed, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(dl_bar, LV_OPA_COVER, LV_PART_MAIN);
 	lv_obj_set_style_bg_color(dl_bar, theme()->accent, LV_PART_INDICATOR);
-	lv_obj_set_style_radius(dl_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-	lv_obj_set_style_radius(dl_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+	theme_set_radius(dl_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+	theme_set_radius(dl_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
 
 	dl_amount = lv_label_create(card);
 	lv_obj_add_style(dl_amount, &theme_style_text_dim, 0);
@@ -2315,7 +2315,7 @@ static void dl_build(gui_config_t *cfg) {
 
 	lv_obj_t *cancel = lv_btn_create(card);
 	lv_obj_set_size(cancel, lv_pct(100), 56);
-	lv_obj_set_style_radius(cancel, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(cancel, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_shadow_width(cancel, 0, 0);
 	lv_obj_set_style_border_width(cancel, 0, 0);
 	lv_obj_set_style_bg_color(cancel, theme()->surface_pressed, 0);
@@ -2548,7 +2548,7 @@ static void build_offline_banner(lv_obj_t *column, gui_config_t *cfg) {
 	lv_obj_set_height(offline_banner, LV_SIZE_CONTENT);
 	lv_obj_set_style_margin_left(offline_banner, cfg->padding, 0);
 	lv_obj_add_style(offline_banner, &theme_style_card, 0);
-	lv_obj_set_style_radius(offline_banner, 12, 0);
+	theme_set_radius(offline_banner, 12, 0);
 	lv_obj_set_style_border_width(offline_banner, 0, 0);
 	lv_obj_set_style_shadow_width(offline_banner, 0, 0);
 	lv_obj_set_style_pad_all(offline_banner, 12, 0);
@@ -2593,7 +2593,7 @@ static void listen_thumb(listen_row_t *row, bool pictured) {
 	if (pictured) {
 		lv_obj_remove_style(row->thumb, &theme_style_icon, 0);
 		lv_obj_set_style_image_recolor_opa(row->thumb, LV_OPA_TRANSP, 0);
-		lv_obj_set_style_radius(row->thumb, 6, 0);
+		theme_set_radius(row->thumb, 6, 0);
 		lv_obj_set_style_clip_corner(row->thumb, true, 0);
 		lv_image_set_src(row->thumb, &row->image.dsc);
 	} else {
@@ -2852,7 +2852,7 @@ static void build_listen_row(listen_row_t *row, lv_obj_t *parent) {
 	lv_obj_set_size(row->button, lv_pct(100), LISTEN_ROW_HEIGHT);
 	lv_obj_add_style(row->button, &theme_style_card, 0);
 	lv_obj_add_style(row->button, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(row->button, 12, 0);
+	theme_set_radius(row->button, 12, 0);
 	lv_obj_set_style_border_width(row->button, 0, 0);
 	lv_obj_set_style_shadow_width(row->button, 0, 0);
 	lv_obj_set_style_pad_hor(row->button, 14, 0);
@@ -2897,15 +2897,15 @@ static void build_listen_row(listen_row_t *row, lv_obj_t *parent) {
 	lv_obj_set_style_bg_color(row->bar, theme()->surface_pressed, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(row->bar, LV_OPA_COVER, LV_PART_MAIN);
 	lv_obj_set_style_bg_color(row->bar, theme()->accent, LV_PART_INDICATOR);
-	lv_obj_set_style_radius(row->bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-	lv_obj_set_style_radius(row->bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+	theme_set_radius(row->bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+	theme_set_radius(row->bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
 	lv_obj_set_event_bubble(row->bar, true);
 
 	// Bubbling, so a swipe that starts on it still reaches the page.
 	row->action = lv_btn_create(row->button);
 	lv_obj_remove_style_all(row->action);
 	lv_obj_set_size(row->action, 52, 52);
-	lv_obj_set_style_radius(row->action, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(row->action, LV_RADIUS_CIRCLE, 0);
 	lv_obj_add_style(row->action, &theme_style_accent_bg, 0);
 	lv_obj_set_style_bg_opa(row->action, LV_OPA_COVER, 0);
 	lv_obj_set_event_bubble(row->action, true);
@@ -2972,7 +2972,7 @@ static void build_card_empty(lv_obj_t *parent) {
 	lv_obj_t *tree = lv_obj_create(card_empty);
 	lv_obj_set_size(tree, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_add_style(tree, &theme_style_card, 0);
-	lv_obj_set_style_radius(tree, 12, 0);
+	theme_set_radius(tree, 12, 0);
 	lv_obj_set_style_border_width(tree, 0, 0);
 	lv_obj_set_style_shadow_width(tree, 0, 0);
 	lv_obj_set_style_pad_all(tree, 14, 0);
@@ -3042,7 +3042,7 @@ static void build_page(gui_config_t *cfg) {
 	lv_obj_align(column, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(column, 0, 0);
 	lv_obj_set_style_border_width(column, 0, 0);
-	lv_obj_set_style_radius(column, 0, 0);
+	theme_set_radius(column, 0, 0);
 	lv_obj_set_style_pad_all(column, 0, 0);
 	lv_obj_set_style_pad_gap(column, 12, 0);
 	lv_obj_set_scrollable(column, false);
@@ -3074,7 +3074,7 @@ static void build_page(gui_config_t *cfg) {
 	lv_obj_set_flex_grow(list_container, 1);
 	lv_obj_set_style_bg_opa(list_container, 0, 0);
 	lv_obj_set_style_border_width(list_container, 0, 0);
-	lv_obj_set_style_radius(list_container, 0, 0);
+	theme_set_radius(list_container, 0, 0);
 	lv_obj_set_style_pad_hor(list_container, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(list_container, 0, 0);
 	lv_obj_set_scroll_dir(list_container, LV_DIR_VER);
@@ -3212,7 +3212,7 @@ static void build_search_page(gui_config_t *cfg) {
 	lv_obj_set_scrollbar_mode(search_field, LV_SCROLLBAR_MODE_OFF);
 	lv_obj_align(search_field, LV_ALIGN_TOP_LEFT, cfg->padding, top);
 	lv_obj_add_style(search_field, &theme_style_card, 0);
-	lv_obj_set_style_radius(search_field, 12, 0);
+	theme_set_radius(search_field, 12, 0);
 	lv_obj_set_style_border_width(search_field, 0, 0);
 	lv_obj_set_style_shadow_width(search_field, 0, 0);
 	lv_obj_set_style_pad_all(search_field, 14, 0);
@@ -3614,7 +3614,7 @@ static lv_obj_t *make_skip_choice(lv_obj_t *parent, const char *text, int second
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_size(btn, LV_SIZE_CONTENT, 64);
 	lv_obj_set_style_pad_hor(btn, 22, 0);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 	lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, (void *)(intptr_t)seconds);
@@ -3633,7 +3633,7 @@ static lv_obj_t *make_skip_card(lv_obj_t *parent, const char *title) {
 	lv_obj_set_width(card, lv_pct(100));
 	lv_obj_set_height(card, LV_SIZE_CONTENT);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 12, 0);
+	theme_set_radius(card, 12, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, 20, 0);

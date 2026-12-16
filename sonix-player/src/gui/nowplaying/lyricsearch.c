@@ -156,7 +156,7 @@ static void add_row(int index) {
 	lv_obj_set_size(row, lv_pct(100), ROW_HEIGHT);
 	lv_obj_add_style(row, &theme_style_card, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(row, ROW_RADIUS, 0);
+	theme_set_radius(row, ROW_RADIUS, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_shadow_width(row, 0, 0);
 	lv_obj_set_style_pad_hor(row, 16, 0);
@@ -269,7 +269,7 @@ void lyricsearch_init(gui_config_t *cfg) {
 	lv_obj_align(list, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(list, 0, 0);
 	lv_obj_set_style_border_width(list, 0, 0);
-	lv_obj_set_style_radius(list, 0, 0);
+	theme_set_radius(list, 0, 0);
 	lv_obj_set_style_pad_hor(list, cfg->padding, 0);
 	lv_obj_set_style_pad_top(list, 0, 0);
 	lv_obj_set_style_pad_bottom(list, cfg->padding, 0);
@@ -286,7 +286,7 @@ void lyricsearch_init(gui_config_t *cfg) {
 	lv_obj_align(preview, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(preview, 0, 0);
 	lv_obj_set_style_border_width(preview, 0, 0);
-	lv_obj_set_style_radius(preview, 0, 0);
+	theme_set_radius(preview, 0, 0);
 	lv_obj_set_style_pad_hor(preview, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(preview, 0, 0);
 	lv_obj_set_scroll_dir(preview, LV_DIR_VER);
@@ -314,7 +314,7 @@ void lyricsearch_init(gui_config_t *cfg) {
 	lv_obj_add_style(apply, &theme_style_card, 0);
 	lv_obj_add_style(apply, &theme_style_accent_bg, 0);
 	lv_obj_add_style(apply, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(apply, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(apply, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_border_width(apply, 0, 0);
 	lv_obj_set_style_shadow_width(apply, 0, 0);
 	lv_obj_add_event_cb(apply, apply_cb, LV_EVENT_CLICKED, NULL);

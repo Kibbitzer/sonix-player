@@ -939,7 +939,7 @@ static void build_list_page(gui_config_t *cfg) {
 	lv_obj_align(list_view, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(list_view, 0, 0);
 	lv_obj_set_style_border_width(list_view, 0, 0);
-	lv_obj_set_style_radius(list_view, 0, 0);
+	theme_set_radius(list_view, 0, 0);
 	lv_obj_set_style_pad_hor(list_view, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(list_view, 0, 0);
 	lv_obj_set_scroll_dir(list_view, LV_DIR_VER);
@@ -980,7 +980,7 @@ static void build_list_page(gui_config_t *cfg) {
 		lv_obj_set_x(row->button, 0);
 		lv_obj_add_style(row->button, &theme_style_card, 0);
 		lv_obj_add_style(row->button, &theme_style_card_pressed, LV_STATE_PRESSED);
-		lv_obj_set_style_radius(row->button, ROW_RADIUS, 0);
+		theme_set_radius(row->button, ROW_RADIUS, 0);
 		lv_obj_set_style_border_width(row->button, 0, 0);
 		lv_obj_set_style_shadow_width(row->button, 0, 0);
 		lv_obj_set_style_pad_hor(row->button, ROW_PAD_HOR, 0);
@@ -1072,7 +1072,7 @@ static void build_list_page(gui_config_t *cfg) {
 		lv_obj_set_size(row->playmark, PLAYMARK_WIDTH, PLAYMARK_HEIGHT);
 		lv_obj_align(row->playmark, LV_ALIGN_LEFT_MID, PLAYMARK_INSET - ROW_PAD_HOR, 0);
 		lv_obj_add_style(row->playmark, &theme_style_accent_bg, 0);
-		lv_obj_set_style_radius(row->playmark, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(row->playmark, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_border_width(row->playmark, 0, 0);
 		lv_obj_set_style_shadow_width(row->playmark, 0, 0);
 		lv_obj_set_style_pad_all(row->playmark, 0, 0);
@@ -1352,7 +1352,7 @@ static void build_search_page(gui_config_t *cfg) {
 	lv_obj_set_scrollbar_mode(search_field, LV_SCROLLBAR_MODE_OFF);
 	lv_obj_align(search_field, LV_ALIGN_TOP_LEFT, cfg->padding, top);
 	lv_obj_add_style(search_field, &theme_style_card, 0);
-	lv_obj_set_style_radius(search_field, 12, 0);
+	theme_set_radius(search_field, 12, 0);
 	lv_obj_set_style_border_width(search_field, 0, 0);
 	lv_obj_set_style_shadow_width(search_field, 0, 0);
 	lv_obj_set_style_pad_all(search_field, 14, 0);

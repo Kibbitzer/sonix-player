@@ -1493,7 +1493,7 @@ static lv_obj_t *make_circle_button(lv_obj_t *parent, const lv_image_dsc_t *glyp
 	lv_obj_add_event_cb(btn, circle_guard_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(btn, circle_guard_cb, LV_EVENT_LONG_PRESSED, NULL);
 	lv_obj_set_size(btn, CIRCLE_BUTTON_SIZE, CIRCLE_BUTTON_SIZE);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_add_style(btn, &theme_style_switch, 0); // neutral circle that follows the theme
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
@@ -2039,7 +2039,7 @@ static lv_obj_t *make_card(lv_obj_t *parent, int width, int height, int top_y) {
 	lv_obj_set_size(card, width, height);
 	lv_obj_align(card, LV_ALIGN_TOP_MID, 0, top_y);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 20, 0);
+	theme_set_radius(card, 20, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, CARD_PADDING, 0);
@@ -2058,7 +2058,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_pos(veil, 0, 0);
 	lv_obj_set_style_bg_opa(veil, LV_OPA_TRANSP, 0); // see anim_y_cb: it is a tap target, not a dimmer
 	lv_obj_set_style_border_width(veil, 0, 0);
-	lv_obj_set_style_radius(veil, 0, 0);
+	theme_set_radius(veil, 0, 0);
 	lv_obj_set_style_pad_all(veil, 0, 0);
 	lv_obj_set_scrollable(veil, false);
 	lv_obj_set_hidden(veil, true);
@@ -2069,7 +2069,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_size(panel, cfg->screen_width, panel_h);
 	lv_obj_set_pos(panel, 0, -panel_h);
 	lv_obj_add_style(panel, &theme_style_screen, 0);
-	lv_obj_set_style_radius(panel, 0, 0);
+	theme_set_radius(panel, 0, 0);
 	lv_obj_set_style_border_width(panel, 0, 0);
 	lv_obj_set_style_pad_hor(panel, cfg->padding, 0);
 	lv_obj_set_style_pad_top(panel, PANEL_PAD_TOP(cfg), 0);
@@ -2236,12 +2236,12 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_height(brightness_slider, 10);
 	lv_obj_set_flex_grow(brightness_slider, 1);
 	lv_slider_set_range(brightness_slider, BRIGHTNESS_FLOOR, 100);
-	lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+	theme_set_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
 	lv_obj_set_style_bg_color(brightness_slider, theme()->text_secondary, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(brightness_slider, LV_OPA_40, LV_PART_MAIN);
-	lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+	theme_set_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_color(brightness_slider, theme()->accent, LV_PART_INDICATOR);
-	lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+	theme_set_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
 	lv_obj_set_style_bg_color(brightness_slider, lv_color_white(), LV_PART_KNOB);
 	theme_apply_slider_knob(brightness_slider);
 	lv_obj_set_style_pad_all(brightness_slider, 8, LV_PART_KNOB);
@@ -2301,7 +2301,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	expand_pill = lv_obj_create(expand_handle);
 	lv_obj_set_size(expand_pill, 36, 5);
 	lv_obj_center(expand_pill);
-	lv_obj_set_style_radius(expand_pill, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(expand_pill, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_bg_color(expand_pill, theme()->text_primary, 0);
 	lv_obj_set_style_bg_opa(expand_pill, LV_OPA_40, 0);
 	lv_obj_set_style_border_width(expand_pill, 0, 0);
@@ -2320,7 +2320,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	np_cover_box = lv_obj_create(np_card);
 	lv_obj_set_size(np_cover_box, NP_COVER_SIZE, NP_COVER_SIZE);
 	lv_obj_set_style_bg_color(np_cover_box, theme()->cover_bg, 0);
-	lv_obj_set_style_radius(np_cover_box, 4, 0);
+	theme_set_radius(np_cover_box, 4, 0);
 	lv_obj_set_style_clip_corner(np_cover_box, true, 0);
 	lv_obj_set_style_border_width(np_cover_box, 0, 0);
 	lv_obj_set_style_shadow_width(np_cover_box, 0, 0);
@@ -2413,7 +2413,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	// The play disc keeps the neutral circle colour the other round controls use;
 	// the white disc belongs over artwork, not on a card that follows the theme.
 	lv_obj_t *play_btn = make_flat_button(transport_row, NP_PLAY_SIZE, play_cb);
-	lv_obj_set_style_radius(play_btn, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(play_btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_add_style(play_btn, &theme_style_switch, 0);
 	lv_obj_set_style_bg_opa(play_btn, LV_OPA_COVER, 0);
 	np_play_btn = play_btn;

@@ -75,7 +75,7 @@ static lv_obj_t *make_range_pill(lv_obj_t *parent, const char *text, int range) 
 	// Tight, because "-100 +100" is a wide label and all three have to fit
 	// the card without the last one running off its right edge.
 	lv_obj_set_style_pad_hor(btn, 10, 0);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0); // the Adwaita pill, like the clock position
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0); // the Adwaita pill, like the clock position
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 	lv_obj_add_event_cb(btn, range_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)range);
@@ -162,7 +162,7 @@ static bool add_preset_row(const char *name, void *user) {
 	lv_obj_set_size(row, lv_pct(100), 84);
 	lv_obj_add_style(row, &theme_style_card, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(row, 12, 0);
+	theme_set_radius(row, 12, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_shadow_width(row, 0, 0);
 	lv_obj_set_style_pad_hor(row, 16, 0);
@@ -284,7 +284,7 @@ static void build_name_dialog(gui_config_t *cfg) {
 	lv_obj_add_style(name_layer, &theme_style_screen, 0);
 	lv_obj_set_style_bg_opa(name_layer, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(name_layer, 0, 0);
-	lv_obj_set_style_radius(name_layer, 0, 0);
+	theme_set_radius(name_layer, 0, 0);
 	lv_obj_set_style_pad_all(name_layer, 0, 0);
 	lv_obj_set_scrollable(name_layer, false);
 	lv_obj_set_hidden(name_layer, true);
@@ -317,7 +317,7 @@ static void build_name_dialog(gui_config_t *cfg) {
 	lv_obj_set_scrollbar_mode(name_field, LV_SCROLLBAR_MODE_OFF);
 	lv_obj_align(name_field, LV_ALIGN_TOP_LEFT, cfg->padding, cfg->padding + cfg->top_bar_height + 60);
 	lv_obj_add_style(name_field, &theme_style_card, 0);
-	lv_obj_set_style_radius(name_field, 12, 0);
+	theme_set_radius(name_field, 12, 0);
 	lv_obj_set_style_border_width(name_field, 0, 0);
 	lv_obj_set_style_shadow_width(name_field, 0, 0);
 	lv_obj_set_style_pad_all(name_field, 14, 0);
@@ -361,7 +361,7 @@ void msebsettings_init(gui_config_t *cfg) {
 	lv_obj_set_width(card, lv_pct(100));
 	lv_obj_set_height(card, LV_SIZE_CONTENT);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 12, 0);
+	theme_set_radius(card, 12, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, 16, 0);

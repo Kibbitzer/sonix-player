@@ -62,19 +62,23 @@ static const lv_color_t METRO_TILE_COLORS[] = {
 #define METRO_TILE_COLOR_COUNT (sizeof(METRO_TILE_COLORS) / sizeof(METRO_TILE_COLORS[0]))
 
 // What paint_tile() needs to repaint a tile later is its index, whether it
-// is a not-yet-available tile and whether its icon is a monochrome bitmap to
-// recolour (grid_entry_t.mono_icon). The tile button carries no other user
-// data, so all of it rides there: index + 1 in the low bits, the flags in the
-// top bits (0 remaining means "unset", painted by position in the grid).
-#define TILE_UNAVAILABLE_FLAG ((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 1))
-#define TILE_MONO_FLAG ((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 2))
+// is a not-yet-available tile, whether its icon is a monochrome bitmap to
+// recolour (grid_entry_t.mono_icon) and whether its colours must be kept
+// (grid_entry_t.keep_color). The tile button carries no other user data, so
+// all of it rides there: index + 1 in the low bits, the flags in the top bits
+// (0 remaining means "unset", painted by position in the grid).
+#define TILE_FLAG_BIT(bit) ((uintptr_t)1 << (sizeof(uintptr_t) * 8 - (bit)))
+#define TILE_UNAVAILABLE_FLAG TILE_FLAG_BIT(1)
+#define TILE_MONO_FLAG TILE_FLAG_BIT(2)
+#define TILE_KEEP_COLOR_FLAG TILE_FLAG_BIT(3)
+#define TILE_FLAGS_MASK (TILE_UNAVAILABLE_FLAG | TILE_MONO_FLAG | TILE_KEEP_COLOR_FLAG)
 
 // (Re)paints one tile for the theme in force. Colours are set explicitly in
 // both modes -- surface/surface_pressed outside metro, the tile colour
 // (pressed keeps it, so the tile does not flash grey under a finger) inside
 // it -- so the same call walks a tile back from metro to dark/light when the
 // refresh callback runs on a switch.
-static void paint_tile(lv_obj_t *tile, int index, bool unavailable, bool mono_icon) {
+static void paint_tile(lv_obj_t *tile, int index, bool unavailable, bool mono_icon, bool keep_color) {
 	bool metro = theme_is_metro();
 
 	lv_color_t bg = theme()->surface;
@@ -87,7 +91,7 @@ static void paint_tile(lv_obj_t *tile, int index, bool unavailable, bool mono_ic
 		fg = unavailable ? theme()->text_secondary : lv_color_white();
 	}
 
-	lv_obj_set_style_radius(tile, metro ? 0 : TILE_RADIUS, 0);
+	theme_set_radius(tile, TILE_RADIUS, 0);
 	lv_obj_set_style_bg_color(tile, bg, 0);
 	lv_obj_set_style_bg_color(tile, pressed, LV_STATE_PRESSED);
 
@@ -95,9 +99,11 @@ static void paint_tile(lv_obj_t *tile, int index, bool unavailable, bool mono_ic
 	// Outside metro a monochrome bitmap (mono_icon) has no colours to keep, so
 	// it takes the caption's colour instead -- white on the light surface
 	// would vanish; other artwork keeps its own colours (recolour fully off).
+	// keep_color keeps multicolour artwork intact on metro too.
 	lv_obj_t *icon = lv_obj_get_child(tile, TILE_ICON_CHILD);
+	bool recolor = !keep_color && (metro || mono_icon);
 	lv_obj_set_style_image_recolor(icon, metro ? lv_color_white() : fg, 0);
-	lv_obj_set_style_image_recolor_opa(icon, (metro || mono_icon) ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+	lv_obj_set_style_image_recolor_opa(icon, recolor ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
 
 	lv_obj_set_style_text_color(lv_obj_get_child(tile, TILE_LABEL_CHILD), fg, 0);
 }
@@ -122,12 +128,14 @@ static void tiles_refresh_cb(void) {
 			int index = i;
 			bool unavailable = false;
 			bool mono_icon = false;
+			bool keep_color = false;
 			if (mark) {
-				index = (int)(mark & ~(TILE_UNAVAILABLE_FLAG | TILE_MONO_FLAG)) - 1;
+				index = (int)(mark & ~TILE_FLAGS_MASK) - 1;
 				unavailable = (mark & TILE_UNAVAILABLE_FLAG) != 0;
 				mono_icon = (mark & TILE_MONO_FLAG) != 0;
+				keep_color = (mark & TILE_KEEP_COLOR_FLAG) != 0;
 			}
-			paint_tile(tile, index, unavailable, mono_icon);
+			paint_tile(tile, index, unavailable, mono_icon, keep_color);
 		}
 	}
 }
@@ -225,8 +233,11 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int w
 	if (entry->mono_icon) {
 		mark |= TILE_MONO_FLAG;
 	}
+	if (entry->keep_color) {
+		mark |= TILE_KEEP_COLOR_FLAG;
+	}
 	lv_obj_set_user_data(tile, (void *)mark);
-	paint_tile(tile, index, unavailable, entry->mono_icon);
+	paint_tile(tile, index, unavailable, entry->mono_icon, entry->keep_color);
 }
 
 void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t *entries, int count, int columns,
@@ -259,7 +270,7 @@ lv_obj_t *gridpage_build(lv_obj_t *screen, gui_config_t *cfg, const grid_entry_t
 	lv_obj_align(grid, LV_ALIGN_TOP_LEFT, 0, top);
 	lv_obj_set_style_bg_opa(grid, 0, 0);
 	lv_obj_set_style_border_width(grid, 0, 0);
-	lv_obj_set_style_radius(grid, 0, 0);
+	theme_set_radius(grid, 0, 0);
 	lv_obj_set_style_pad_all(grid, cfg->padding, 0);
 	lv_obj_set_style_pad_gap(grid, GRID_GAP, 0);
 	lv_obj_set_scrollable(grid, false);
@@ -383,7 +394,7 @@ lv_obj_t *gridpage_empty_panel(lv_obj_t *screen, gui_config_t *cfg, const lv_ima
 	lv_obj_add_style(button, &theme_style_card_pressed, LV_STATE_PRESSED);
 	lv_obj_set_style_bg_color(button, theme()->accent, 0);
 	lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(button, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_shadow_width(button, 0, 0);
 	lv_obj_add_event_cb(button, scan_cb, LV_EVENT_CLICKED, NULL);
 

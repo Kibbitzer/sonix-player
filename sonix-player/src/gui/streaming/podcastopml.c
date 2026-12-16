@@ -308,7 +308,7 @@ static void make_feed_row(int i) {
 	lv_obj_set_size(f->row, lv_pct(100), FEED_ROW_HEIGHT);
 	lv_obj_add_style(f->row, &theme_style_card, 0);
 	lv_obj_add_style(f->row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(f->row, 12, 0);
+	theme_set_radius(f->row, 12, 0);
 	lv_obj_set_style_border_width(f->row, 0, 0);
 	lv_obj_set_style_shadow_width(f->row, 0, 0);
 	lv_obj_set_style_pad_hor(f->row, 16, 0);
@@ -322,7 +322,7 @@ static void make_feed_row(int i) {
 	f->box = lv_obj_create(f->row);
 	lv_obj_remove_style_all(f->box);
 	lv_obj_set_size(f->box, 30, 30);
-	lv_obj_set_style_radius(f->box, 8, 0);
+	theme_set_radius(f->box, 8, 0);
 	lv_obj_set_style_border_color(f->box, theme()->text_secondary, 0);
 	lv_obj_set_style_border_width(f->box, 2, 0);
 	lv_obj_set_scrollable(f->box, false);
@@ -435,7 +435,7 @@ static lv_obj_t *result_line(const char *name, int count, lv_color_t color, bool
 	lv_obj_t *row = lv_obj_create(result_list);
 	lv_obj_set_size(row, lv_pct(100), 72);
 	lv_obj_add_style(row, &theme_style_card, 0);
-	lv_obj_set_style_radius(row, 12, 0);
+	theme_set_radius(row, 12, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_shadow_width(row, 0, 0);
 	lv_obj_set_style_pad_hor(row, 20, 0);
@@ -563,7 +563,7 @@ static void follow_cb(lv_event_t *e) {
 	}
 	lv_obj_t *open = lv_btn_create(result_list);
 	lv_obj_set_size(open, lv_pct(100), 60);
-	lv_obj_set_style_radius(open, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(open, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_shadow_width(open, 0, 0);
 	lv_obj_set_style_border_width(open, 0, 0);
 	lv_obj_add_style(open, &theme_style_accent_bg, 0);
@@ -605,7 +605,7 @@ static void files_fill(void) {
 		lv_obj_set_size(row, lv_pct(100), FEED_ROW_HEIGHT);
 		lv_obj_add_style(row, &theme_style_card, 0);
 		lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-		lv_obj_set_style_radius(row, 12, 0);
+		theme_set_radius(row, 12, 0);
 		lv_obj_set_style_border_width(row, 0, 0);
 		lv_obj_set_style_shadow_width(row, 0, 0);
 		lv_obj_set_style_pad_hor(row, 16, 0);
@@ -842,7 +842,7 @@ void podcastopml_init(gui_config_t *cfg) {
 	lv_obj_set_size(chip, cfg->screen_width - 2 * cfg->padding, 74);
 	lv_obj_align(chip, LV_ALIGN_TOP_LEFT, cfg->padding, top);
 	lv_obj_add_style(chip, &theme_style_card, 0);
-	lv_obj_set_style_radius(chip, 12, 0);
+	theme_set_radius(chip, 12, 0);
 	lv_obj_set_style_border_width(chip, 0, 0);
 	lv_obj_set_style_shadow_width(chip, 0, 0);
 	lv_obj_set_style_pad_hor(chip, 16, 0);
@@ -886,7 +886,7 @@ void podcastopml_init(gui_config_t *cfg) {
 	follow_btn = lv_btn_create(feeds_screen);
 	lv_obj_set_size(follow_btn, cfg->screen_width - 2 * cfg->padding, 60);
 	lv_obj_align(follow_btn, LV_ALIGN_BOTTOM_MID, 0, -cfg->padding);
-	lv_obj_set_style_radius(follow_btn, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(follow_btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_shadow_width(follow_btn, 0, 0);
 	lv_obj_set_style_border_width(follow_btn, 0, 0);
 	lv_obj_add_style(follow_btn, &theme_style_accent_bg, 0);

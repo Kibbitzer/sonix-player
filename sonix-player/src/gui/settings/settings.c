@@ -242,7 +242,7 @@ static void build_screen_page(gui_config_t *cfg) {
 	lv_obj_set_width(card, lv_pct(100));
 	lv_obj_set_height(card, 140);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 12, 0);
+	theme_set_radius(card, 12, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_hor(card, 20, 0);
@@ -268,14 +268,14 @@ static void build_screen_page(gui_config_t *cfg) {
 	lv_obj_align(brightness_slider, LV_ALIGN_BOTTOM_MID, 0, -14);
 	lv_slider_set_range(brightness_slider, BRIGHTNESS_FLOOR, 100);
 
-	lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+	theme_set_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
 	lv_obj_set_style_bg_color(brightness_slider, theme()->text_secondary, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(brightness_slider, LV_OPA_40, LV_PART_MAIN);
 
-	lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+	theme_set_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_color(brightness_slider, theme()->accent, LV_PART_INDICATOR);
 
-	lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+	theme_set_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
 	lv_obj_set_style_bg_color(brightness_slider, lv_color_white(), LV_PART_KNOB);
 	theme_apply_slider_knob(brightness_slider);
 	lv_obj_set_style_pad_all(brightness_slider, 8, LV_PART_KNOB);
@@ -387,7 +387,7 @@ static lv_obj_t *make_kbtype_pill(lv_obj_t *parent, const char *text, int t9) {
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_size(btn, LV_SIZE_CONTENT, 64);
 	lv_obj_set_style_pad_hor(btn, 22, 0);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0); // the Adwaita pill
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0); // the Adwaita pill
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 	lv_obj_add_event_cb(btn, kbtype_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)t9);
@@ -474,7 +474,7 @@ static void build_keyboard_page(gui_config_t *cfg) {
 	lv_obj_set_width(kb_card, lv_pct(100));
 	lv_obj_set_height(kb_card, LV_SIZE_CONTENT);
 	lv_obj_add_style(kb_card, &theme_style_card, 0);
-	lv_obj_set_style_radius(kb_card, 12, 0);
+	theme_set_radius(kb_card, 12, 0);
 	lv_obj_set_style_border_width(kb_card, 0, 0);
 	lv_obj_set_style_shadow_width(kb_card, 0, 0);
 	lv_obj_set_style_pad_all(kb_card, 16, 0);

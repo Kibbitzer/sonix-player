@@ -178,7 +178,7 @@ void volume_overlay_init(gui_config_t *cfg) {
 	overlay = lv_obj_create(veil);
 	lv_obj_set_size(overlay, OVERLAY_WIDTH, OVERLAY_HEIGHT);
 	lv_obj_align(overlay, LV_ALIGN_TOP_MID, 0, OVERLAY_TOP_Y);
-	lv_obj_set_style_radius(overlay, OVERLAY_RADIUS, 0);
+	theme_set_radius(overlay, OVERLAY_RADIUS, 0);
 	lv_obj_set_style_border_width(overlay, 0, 0);
 	lv_obj_set_style_shadow_width(overlay, 0, 0);
 	lv_obj_set_style_pad_hor(overlay, 22, 0);
@@ -207,11 +207,11 @@ void volume_overlay_init(gui_config_t *cfg) {
 	lv_obj_set_flex_grow(overlay_slider, 1);
 	lv_slider_set_range(overlay_slider, 0, 100);
 
-	lv_obj_set_style_radius(overlay_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-	lv_obj_set_style_radius(overlay_slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+	theme_set_radius(overlay_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+	theme_set_radius(overlay_slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_opa(overlay_slider, LV_OPA_COVER, LV_PART_INDICATOR);
 
-	lv_obj_set_style_radius(overlay_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+	theme_set_radius(overlay_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
 	lv_obj_set_style_bg_color(overlay_slider, lv_color_white(), LV_PART_KNOB);
 	lv_obj_set_style_bg_opa(overlay_slider, LV_OPA_COVER, LV_PART_KNOB);
 	lv_obj_set_style_pad_all(overlay_slider, 7, LV_PART_KNOB);

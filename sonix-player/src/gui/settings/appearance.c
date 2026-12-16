@@ -8,6 +8,7 @@
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/settings/bootlogopage.h"
 #include "src/gui/shell/corners.h"
+#include "src/gui/shell/main_menu.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
@@ -26,7 +27,9 @@ static lv_obj_t *tint_toggle;
 static lv_obj_t *battery_percent_toggle;
 static lv_obj_t *statusbar_always_toggle;
 static lv_obj_t *rounded_corners_toggle;
-static lv_obj_t *text_size_pill[2]; // normal / large
+static lv_obj_t *text_size_pill[FONTS_TEXT_SIZE_COUNT]; // small / normal / large
+static lv_obj_t *font_family_pill[FONTS_FAMILY_COUNT];
+static lv_obj_t *icon_theme_pill[ICON_THEME_COUNT];
 // The status bar draws the battery either way; this setting is only about the
 // number beside it, and is on by default.
 static void battery_percent_cb(lv_event_t *e) {
@@ -58,24 +61,57 @@ static void dynamic_tint_cb(lv_event_t *e) {
 }
 
 static void refresh_text_size_pills(void) {
-	int active = fonts_large_text() ? FONTS_TEXT_LARGE : FONTS_TEXT_NORMAL;
-	for (int i = 0; i < 2; i++) {
+	int active = fonts_text_size();
+	for (int i = 0; i < FONTS_TEXT_SIZE_COUNT; i++) {
 		settingsrow_pill_active(text_size_pill[i], i == active);
 	}
 }
 
-// Applied at once, on every page: see fonts_set_large_text().
+// Applied at once, on every page: see fonts_set_text_size().
 static void text_size_cb(lv_event_t *e) {
 	if (switcher_back_drag_active()) {
 		return;
 	}
 	int size = (int)(intptr_t)lv_event_get_user_data(e);
-	if (!fonts_set_large_text(size == FONTS_TEXT_LARGE)) {
+	if (!fonts_set_text_size(size)) {
 		return;
 	}
 	config_set_int("ui", "text_size", size);
 	config_save();
 	refresh_text_size_pills();
+}
+
+static void refresh_font_family_pills(void) {
+	int active = fonts_family();
+	for (int i = 0; i < FONTS_FAMILY_COUNT; i++) {
+		settingsrow_pill_active(font_family_pill[i], i == active);
+	}
+}
+
+static void font_family_cb(lv_event_t *e) {
+	if (switcher_back_drag_active()) {
+		return;
+	}
+	int family = (int)(intptr_t)lv_event_get_user_data(e);
+	if (!fonts_set_family(family)) {
+		return;
+	}
+	config_set_int("ui", "font_family", family);
+	config_save();
+	refresh_font_family_pills();
+}
+
+static void refresh_icon_theme_pills(void) {
+	int active = main_menu_icon_theme();
+	for (int i = 0; i < ICON_THEME_COUNT; i++) {
+		settingsrow_pill_active(icon_theme_pill[i], i == active);
+	}
+}
+
+static void icon_theme_cb(lv_event_t *e) {
+	int theme = (int)(intptr_t)lv_event_get_user_data(e);
+	main_menu_set_icon_theme(theme);
+	refresh_icon_theme_pills();
 }
 
 // Paints the three choices: the active one is the filled accent button, the
@@ -123,7 +159,7 @@ static void accent_pick_cb(lv_event_t *e) {
 static lv_obj_t *make_accent_circle(lv_obj_t *parent, int index) {
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_size(btn, 48, 48);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_bg_color(btn, theme_accent_preset(index), 0);
 	lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
@@ -160,7 +196,7 @@ static lv_obj_t *make_clock_choice(lv_obj_t *parent, const char *text, int pos) 
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_size(btn, LV_SIZE_CONTENT, 64);
 	lv_obj_set_style_pad_hor(btn, 14, 0);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 	lv_obj_add_event_cb(btn, clock_pos_cb, LV_EVENT_CLICKED, (void *)(intptr_t)pos);
@@ -183,7 +219,7 @@ static lv_obj_t *make_choice(lv_obj_t *parent, const char *text, int mode) {
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_size(btn, LV_SIZE_CONTENT, 64);
 	lv_obj_set_style_pad_hor(btn, 22, 0);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 	lv_obj_add_event_cb(btn, pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)mode);
@@ -204,7 +240,7 @@ void appearance_init(gui_config_t *cfg) {
 	lv_obj_set_width(card, lv_pct(100));
 	lv_obj_set_height(card, LV_SIZE_CONTENT);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 12, 0);
+	theme_set_radius(card, 12, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, 20, 0);
@@ -241,7 +277,7 @@ void appearance_init(gui_config_t *cfg) {
 	lv_obj_set_width(clock_card, lv_pct(100));
 	lv_obj_set_height(clock_card, LV_SIZE_CONTENT);
 	lv_obj_add_style(clock_card, &theme_style_card, 0);
-	lv_obj_set_style_radius(clock_card, 12, 0);
+	theme_set_radius(clock_card, 12, 0);
 	lv_obj_set_style_border_width(clock_card, 0, 0);
 	lv_obj_set_style_shadow_width(clock_card, 0, 0);
 	lv_obj_set_style_pad_all(clock_card, 20, 0);
@@ -279,7 +315,7 @@ void appearance_init(gui_config_t *cfg) {
 	lv_obj_set_width(accent_card, lv_pct(100));
 	lv_obj_set_height(accent_card, LV_SIZE_CONTENT);
 	lv_obj_add_style(accent_card, &theme_style_card, 0);
-	lv_obj_set_style_radius(accent_card, 12, 0);
+	theme_set_radius(accent_card, 12, 0);
 	lv_obj_set_style_border_width(accent_card, 0, 0);
 	lv_obj_set_style_shadow_width(accent_card, 0, 0);
 	lv_obj_set_style_pad_all(accent_card, 20, 0);
@@ -330,10 +366,34 @@ void appearance_init(gui_config_t *cfg) {
 	// clocks and counters. See fonts.c for which sizes grow and by how much.
 	lv_obj_t *text_size_pills;
 	settingsrow_pills(container, "appearance_text_size", &text_size_pills);
+	text_size_pill[FONTS_TEXT_SMALL] =
+		settingsrow_pill(text_size_pills, "appearance_text_small", FONTS_TEXT_SMALL, text_size_cb);
 	text_size_pill[FONTS_TEXT_NORMAL] =
 		settingsrow_pill(text_size_pills, "appearance_text_normal", FONTS_TEXT_NORMAL, text_size_cb);
 	text_size_pill[FONTS_TEXT_LARGE] =
 		settingsrow_pill(text_size_pills, "appearance_text_large", FONTS_TEXT_LARGE, text_size_cb);
+
+	// The interface typeface. Default is the shipped MiSans faces; Inter and
+	// Roboto are bundled open-licence families; Segoe uses optional
+	// user-provided files and falls back to default when absent.
+	lv_obj_t *font_pills;
+	settingsrow_pills(container, "appearance_font_family", &font_pills);
+	font_family_pill[FONTS_FAMILY_DEFAULT] =
+		settingsrow_pill(font_pills, "appearance_font_default", FONTS_FAMILY_DEFAULT, font_family_cb);
+	font_family_pill[FONTS_FAMILY_INTER] =
+		settingsrow_pill(font_pills, "appearance_font_inter", FONTS_FAMILY_INTER, font_family_cb);
+	font_family_pill[FONTS_FAMILY_ROBOTO] =
+		settingsrow_pill(font_pills, "appearance_font_roboto", FONTS_FAMILY_ROBOTO, font_family_cb);
+	font_family_pill[FONTS_FAMILY_SEGOE] =
+		settingsrow_pill(font_pills, "appearance_font_segoe", FONTS_FAMILY_SEGOE, font_family_cb);
+
+	// Main menu artwork: multicolour original PNGs or the Metro glyphs.
+	lv_obj_t *icon_pills;
+	settingsrow_pills(container, "appearance_icon_theme", &icon_pills);
+	icon_theme_pill[ICON_THEME_ORIGINAL] =
+		settingsrow_pill(icon_pills, "appearance_icon_original", ICON_THEME_ORIGINAL, icon_theme_cb);
+	icon_theme_pill[ICON_THEME_METRO] =
+		settingsrow_pill(icon_pills, "appearance_icon_metro", ICON_THEME_METRO, icon_theme_cb);
 
 	// A fifth card, and a plain switch: whether the status
 	// bar prints the charge as a number as well as drawing it.
@@ -365,8 +425,12 @@ void appearance_init(gui_config_t *cfg) {
 	refresh_clock_buttons();
 	refresh_accent_buttons();
 	refresh_text_size_pills();
+	refresh_font_family_pills();
+	refresh_icon_theme_pills();
 	theme_register_refresh(refresh_buttons);
 	theme_register_refresh(refresh_text_size_pills);
+	theme_register_refresh(refresh_font_family_pills);
+	theme_register_refresh(refresh_icon_theme_pills);
 	theme_register_refresh(refresh_clock_buttons);
 	theme_register_refresh(refresh_accent_buttons);
 }

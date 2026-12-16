@@ -30,6 +30,10 @@ typedef struct {
 	// metro it takes the theme's text colour. Tiles without the flag keep
 	// their artwork's own colours off metro, as before.
 	bool mono_icon;
+
+	// Keep the artwork's own colours even on a metro tile. Used by the
+	// original multicolour main-menu icons when that icon style is selected.
+	bool keep_color;
 } grid_entry_t;
 
 // Fills `screen` with a `columns` x `rows` grid of tiles sized from the config.

@@ -131,7 +131,7 @@ static void circle(lv_layer_t *layer, float x, float y, float r, lv_color_t colo
 	lv_draw_rect_dsc_t dsc;
 	lv_draw_rect_dsc_init(&dsc);
 	dsc.bg_color = color;
-	dsc.radius = LV_RADIUS_CIRCLE;
+	dsc.radius = theme_circle_radius();
 	lv_area_t a = {(int32_t)lroundf(x - r), (int32_t)lroundf(y - r), (int32_t)lroundf(x + r), (int32_t)lroundf(y + r)};
 	lv_draw_rect(layer, &dsc, &a);
 }
@@ -402,7 +402,7 @@ static lv_obj_t *plain_row(lv_obj_t *parent) {
 static lv_obj_t *round_button(lv_obj_t *parent, int size, const lv_image_dsc_t *glyph, lv_obj_t **glyph_out) {
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_size(btn, size, size);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 	lv_obj_set_style_pad_all(btn, 0, 0);
@@ -418,7 +418,7 @@ static lv_obj_t *pill_button(lv_obj_t *parent, const char *text, lv_obj_t **labe
 	lv_obj_set_size(btn, LV_SIZE_CONTENT, PILL_H);
 	lv_obj_set_style_min_width(btn, 104, 0);
 	lv_obj_set_style_pad_hor(btn, 24, 0);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 	lv_obj_t *label = lv_label_create(btn);
@@ -520,7 +520,7 @@ void metronomepage_init(gui_config_t *cfg) {
 		lv_obj_remove_style_all(dots[i]);
 		int size = i == 0 ? DOT_FIRST : DOT;
 		lv_obj_set_size(dots[i], size, size);
-		lv_obj_set_style_radius(dots[i], LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(dots[i], LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_bg_opa(dots[i], LV_OPA_40, 0);
 	}
 
@@ -552,9 +552,9 @@ void metronomepage_init(gui_config_t *cfg) {
 	lv_obj_set_style_margin_top(slider, 22, 0);
 	lv_slider_set_range(slider, METRONOME_BPM_MIN, METRONOME_BPM_MAX);
 	lv_obj_add_style(slider, &theme_style_slider_track, LV_PART_MAIN);
-	lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+	theme_set_radius(slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
 	lv_obj_add_style(slider, &theme_style_accent_bg, LV_PART_INDICATOR);
-	lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+	theme_set_radius(slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
 	lv_obj_set_style_bg_color(slider, lv_color_white(), LV_PART_KNOB);
 	lv_obj_set_style_pad_all(slider, 8, LV_PART_KNOB);
 	lv_obj_set_style_shadow_width(slider, 8, LV_PART_KNOB);

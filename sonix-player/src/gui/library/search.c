@@ -509,7 +509,7 @@ static void row_create(row_t *row) {
 	lv_obj_set_size(button, lv_pct(100), SEARCH_ROW_H);
 	lv_obj_add_style(button, &theme_style_card, 0);
 	lv_obj_add_style(button, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(button, 12, 0);
+	theme_set_radius(button, 12, 0);
 	lv_obj_set_style_border_width(button, 0, 0);
 	lv_obj_set_style_shadow_width(button, 0, 0);
 	lv_obj_set_style_pad_hor(button, 16, 0);
@@ -526,7 +526,7 @@ static void row_create(row_t *row) {
 	lv_obj_set_style_image_recolor_opa(row->icon, LV_OPA_COVER, 0);
 	lv_obj_set_size(row->icon, SEARCH_THUMB, SEARCH_THUMB);
 	lv_image_set_inner_align(row->icon, LV_IMAGE_ALIGN_CENTER);
-	lv_obj_set_style_radius(row->icon, 8, 0);
+	theme_set_radius(row->icon, 8, 0);
 	lv_obj_set_style_clip_corner(row->icon, true, 0);
 
 	lv_obj_t *texts = lv_obj_create(button);
@@ -607,7 +607,7 @@ static lv_obj_t *pill_create(category_t cat) {
 	lv_obj_t *btn = lv_btn_create(pills);
 	lv_obj_set_height(btn, SEARCH_PILLS_H);
 	lv_obj_set_flex_grow(btn, 1);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 	lv_obj_set_style_pad_hor(btn, 8, 0);
@@ -842,7 +842,7 @@ void search_init(gui_config_t *cfg) {
 	lv_obj_set_scrollbar_mode(field, LV_SCROLLBAR_MODE_OFF);
 	lv_obj_align(field, LV_ALIGN_TOP_LEFT, cfg->padding, top);
 	lv_obj_add_style(field, &theme_style_card, 0);
-	lv_obj_set_style_radius(field, 12, 0);
+	theme_set_radius(field, 12, 0);
 	lv_obj_set_style_border_width(field, 0, 0);
 	lv_obj_set_style_shadow_width(field, 0, 0);
 	lv_obj_set_style_pad_all(field, 14, 0);
@@ -895,7 +895,7 @@ void search_init(gui_config_t *cfg) {
 	lv_obj_align(results, LV_ALIGN_TOP_LEFT, 0, results_top + SEARCH_PILLS_H + SEARCH_PILLS_GAP);
 	lv_obj_set_style_bg_opa(results, 0, 0);
 	lv_obj_set_style_border_width(results, 0, 0);
-	lv_obj_set_style_radius(results, 0, 0);
+	theme_set_radius(results, 0, 0);
 	lv_obj_set_style_pad_hor(results, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(results, 0, 0);
 	lv_obj_set_style_pad_bottom(results, 12, 0);
@@ -912,7 +912,7 @@ void search_init(gui_config_t *cfg) {
 	lv_obj_set_size(body, lv_pct(100), 0);
 	lv_obj_set_style_bg_opa(body, 0, 0);
 	lv_obj_set_style_border_width(body, 0, 0);
-	lv_obj_set_style_radius(body, 0, 0);
+	theme_set_radius(body, 0, 0);
 	lv_obj_set_style_pad_all(body, 0, 0);
 	lv_obj_set_scrollable(body, false);
 	lv_obj_set_event_bubble(body, true);

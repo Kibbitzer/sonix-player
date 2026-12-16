@@ -872,7 +872,7 @@ static void build_mseb_page(gui_config_t *cfg) {
 		lv_obj_set_width(card, lv_pct(100));
 		lv_obj_set_height(card, 104);
 		lv_obj_add_style(card, &theme_style_card, 0);
-		lv_obj_set_style_radius(card, 12, 0);
+		theme_set_radius(card, 12, 0);
 		lv_obj_set_style_border_width(card, 0, 0);
 		lv_obj_set_style_shadow_width(card, 0, 0);
 		lv_obj_set_style_pad_hor(card, 20, 0);
@@ -904,12 +904,12 @@ static void build_mseb_page(gui_config_t *cfg) {
 		lv_slider_set_mode(slider, LV_SLIDER_MODE_SYMMETRICAL);
 		lv_slider_set_value(slider, mseb_get_value(i), LV_ANIM_OFF);
 
-		lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+		theme_set_radius(slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
 		lv_obj_set_style_bg_color(slider, theme()->text_secondary, LV_PART_MAIN);
 		lv_obj_set_style_bg_opa(slider, LV_OPA_40, LV_PART_MAIN);
-		lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+		theme_set_radius(slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
 		lv_obj_set_style_bg_color(slider, theme()->accent, LV_PART_INDICATOR);
-		lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+		theme_set_radius(slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
 		lv_obj_set_style_bg_color(slider, lv_color_white(), LV_PART_KNOB);
 		theme_apply_slider_knob(slider);
 		lv_obj_set_style_pad_all(slider, 7, LV_PART_KNOB);

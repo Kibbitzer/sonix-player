@@ -64,18 +64,34 @@ extern lv_font_t font_ui_72; // the screensaver's clock, nothing else is this bi
 bool fonts_init(void);
 
 // Settings -> Appearance -> Text size, stored as [ui] text_size and read by
-// fonts_init().
+// fonts_init(). Values are kept stable so existing configs stay valid.
 #define FONTS_TEXT_NORMAL 0
 #define FONTS_TEXT_LARGE 1
+#define FONTS_TEXT_SMALL 2
+#define FONTS_TEXT_SIZE_COUNT 3
 
-// Whether the small sizes are drawn larger (see fonts.c).
-bool fonts_large_text(void);
+// The active text size (FONTS_TEXT_*).
+int fonts_text_size(void);
 
 // Switches the size on the running interface: the objects above are drawn at
 // the other size from the next frame, and every page is measured and laid out
 // again. Does not touch the config. False, changing nothing, when the faces
 // cannot be opened at the new sizes.
-bool fonts_set_large_text(bool large);
+bool fonts_set_text_size(int size);
+
+// Settings -> Appearance -> Font, stored as [ui] font_family and read by
+// fonts_init(). The families use regular/bold files in the font directory:
+// inter.ttf/inter-bold.ttf, roboto.ttf/roboto-bold.ttf and the optional
+// user-provided segoe.ttf/otf (+ segoe-bold.*). A missing family file falls
+// back to the default MiSans faces.
+#define FONTS_FAMILY_DEFAULT 0
+#define FONTS_FAMILY_INTER 1
+#define FONTS_FAMILY_ROBOTO 2
+#define FONTS_FAMILY_SEGOE 3
+#define FONTS_FAMILY_COUNT 4
+
+int fonts_family(void);
+bool fonts_set_family(int family);
 
 // Called after every such switch, for a page that worked something out from a
 // font when it was built and has to work it out again.

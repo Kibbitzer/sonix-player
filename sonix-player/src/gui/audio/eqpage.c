@@ -516,7 +516,7 @@ static lv_obj_t *card_create(lv_obj_t *parent) {
 	lv_obj_t *card = lv_obj_create(parent);
 	lv_obj_set_width(card, lv_pct(100));
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 12, 0);
+	theme_set_radius(card, 12, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_scrollable(card, false);
@@ -578,7 +578,7 @@ static void build_board(lv_obj_t *container) {
 
 		lv_obj_t *k = lv_obj_create(eq.board);
 		lv_obj_remove_style_all(k);
-		lv_obj_set_style_radius(k, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(k, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_bg_opa(k, LV_OPA_COVER, 0);
 		lv_obj_set_style_border_opa(k, LV_OPA_COVER, 0);
 		lv_obj_set_style_shadow_width(k, 8, 0);
@@ -593,7 +593,7 @@ static void build_board(lv_obj_t *container) {
 static lv_obj_t *round_button(lv_obj_t *parent, const char *text, const lv_image_dsc_t *glyph, int step) {
 	lv_obj_t *b = lv_btn_create(parent);
 	lv_obj_set_size(b, 56, 56);
-	lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(b, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_bg_color(b, theme()->surface_pressed, 0);
 	lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(b, 0, 0);

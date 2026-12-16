@@ -860,7 +860,7 @@ void topbar_init(gui_config_t *cfg) {
 	lv_obj_align(top_bar, LV_ALIGN_TOP_MID, 0, 0);
 	lv_obj_add_style(top_bar, &theme_style_panel, 0);
 	lv_obj_set_style_border_width(top_bar, 0, 0);
-	lv_obj_set_style_radius(top_bar, 0, 0);
+	theme_set_radius(top_bar, 0, 0);
 	lv_obj_set_scrollable(top_bar, false);
 	lv_obj_set_clickable(top_bar, true);
 	lv_obj_add_event_cb(top_bar, topbar_drag_cb, LV_EVENT_PRESSED, NULL);
@@ -881,7 +881,7 @@ void topbar_init(gui_config_t *cfg) {
 	lv_obj_align(container_left, LV_ALIGN_LEFT_MID, cfg->padding, 0);
 	lv_obj_set_style_bg_opa(container_left, 0, 0);
 	lv_obj_set_style_border_width(container_left, 0, 0);
-	lv_obj_set_style_radius(container_left, 0, 0);
+	theme_set_radius(container_left, 0, 0);
 	lv_obj_set_style_pad_all(container_left, 0, 0);
 	lv_obj_set_style_pad_gap(container_left, 8, 0);
 	lv_obj_set_scrollable(container_left, false);
@@ -938,7 +938,7 @@ void topbar_init(gui_config_t *cfg) {
 	lv_obj_align(container_right, LV_ALIGN_RIGHT_MID, -cfg->padding, 0);
 	lv_obj_set_style_bg_opa(container_right, 0, 0);
 	lv_obj_set_style_border_width(container_right, 0, 0);
-	lv_obj_set_style_radius(container_right, 0, 0);
+	theme_set_radius(container_right, 0, 0);
 	// The container's default padding would push the battery about ten pixels
 	// further in than the page padding everything else lines up with.
 	lv_obj_set_style_pad_all(container_right, 0, 0);
@@ -990,7 +990,7 @@ void topbar_init(gui_config_t *cfg) {
 	lv_obj_set_style_bg_color(bat_fill, lv_color_make(60, 190, 90), 0);
 	lv_obj_set_style_bg_opa(bat_fill, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(bat_fill, 0, 0);
-	lv_obj_set_style_radius(bat_fill, 1, 0);
+	theme_set_radius(bat_fill, 1, 0);
 	lv_obj_set_style_pad_all(bat_fill, 0, 0);
 	lv_obj_set_scrollable(bat_fill, false);
 

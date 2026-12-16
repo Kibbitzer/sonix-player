@@ -253,7 +253,7 @@ static void build_tiles(void) {
 		lv_obj_remove_style_all(plate);
 		lv_obj_set_size(plate, cover_w, cover_h);
 		lv_obj_add_style(plate, &theme_style_card, 0);
-		lv_obj_set_style_radius(plate, 8, 0);
+		theme_set_radius(plate, 8, 0);
 		lv_obj_set_style_border_width(plate, 0, 0);
 		lv_obj_set_style_shadow_width(plate, 0, 0);
 		lv_obj_set_scrollable(plate, false);

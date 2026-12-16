@@ -328,7 +328,7 @@ static void build_dpad(lv_obj_t *parent) {
 	lv_obj_set_pos(v, DPAD_CX - DPAD_CELL / 2, DPAD_Y0);
 	lv_obj_set_style_bg_color(v, body, 0);
 	lv_obj_set_style_bg_opa(v, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(v, 16, 0);
+	theme_set_radius(v, 16, 0);
 
 	lv_obj_t *h = lv_obj_create(parent);
 	lv_obj_remove_style_all(h);
@@ -336,7 +336,7 @@ static void build_dpad(lv_obj_t *parent) {
 	lv_obj_set_pos(h, DPAD_X0, DPAD_CY - DPAD_CELL / 2);
 	lv_obj_set_style_bg_color(h, body, 0);
 	lv_obj_set_style_bg_opa(h, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(h, 16, 0);
+	theme_set_radius(h, 16, 0);
 
 	// The hub in the middle, as on the real D-pad.
 	const int hub = 38;
@@ -346,7 +346,7 @@ static void build_dpad(lv_obj_t *parent) {
 	lv_obj_set_pos(dot, DPAD_CX - hub / 2, DPAD_CY - hub / 2);
 	lv_obj_set_style_bg_color(dot, lv_color_make(38, 38, 42), 0);
 	lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(dot, LV_RADIUS_CIRCLE, 0);
 }
 
 static void build_button(lv_obj_t *parent, int x, int y, const char *label, uint16_t key) {
@@ -356,7 +356,7 @@ static void build_button(lv_obj_t *parent, int x, int y, const char *label, uint
 	lv_obj_set_pos(o, x, y);
 	lv_obj_set_style_bg_color(o, lv_color_make(150, 32, 74), 0); // the Game Boy button magenta
 	lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(o, LV_RADIUS_CIRCLE, 0);
 
 	// Bold: on a 110-pixel circle a regular weight gets lost, and these are the
 	// only two letters looked at while playing.
@@ -378,7 +378,7 @@ static void build_pill(lv_obj_t *parent, int x, const char *label, uint16_t key)
 	lv_obj_set_pos(o, x, pill_y);
 	lv_obj_set_style_bg_color(o, lv_color_make(58, 58, 62), 0);
 	lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(o, LV_RADIUS_CIRCLE, 0);
 
 	lv_obj_t *text = lv_label_create(o);
 	lv_label_set_text(text, label);
@@ -524,7 +524,7 @@ static lv_obj_t *menu_row(lv_obj_t *parent, const char *text, lv_event_cb_t cb) 
 	lv_obj_set_size(row, lv_pct(100), 76);
 	lv_obj_add_style(row, &theme_style_card, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(row, 12, 0);
+	theme_set_radius(row, 12, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_shadow_width(row, 0, 0);
 	lv_obj_set_style_pad_hor(row, 20, 0);
@@ -557,7 +557,7 @@ static void build_menu(void) {
 	lv_obj_center(card);
 	lv_obj_add_style(card, &theme_style_screen, 0);
 	lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(card, 18, 0);
+	theme_set_radius(card, 18, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, 16, 0);
@@ -583,7 +583,7 @@ static void build_badge(void) {
 	lv_obj_align(badge, LV_ALIGN_TOP_RIGHT, -14, 14);
 	lv_obj_set_style_bg_color(badge, theme()->screen_bg, 0);
 	lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(badge, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_scrollable(badge, false);
 	lv_obj_set_clickable(badge, false);
 	lv_obj_set_hidden(badge, true);

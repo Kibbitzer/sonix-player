@@ -1160,7 +1160,7 @@ static bool track_fill_cb(const char *name, const char *path, const char *artist
 	lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(row, 12, 0);
-	lv_obj_set_style_radius(row, 8, 0);
+	theme_set_radius(row, 8, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
 	lv_obj_set_scrollable(row, false);
 	lv_obj_set_clickable(row, true);
@@ -2074,7 +2074,7 @@ void coverflow_init(gui_config_t *cfg) {
 	back_card = lv_obj_create(back_veil);
 	lv_obj_add_style(back_card, &theme_style_card, 0);
 	lv_obj_set_size(back_card, CF_BACK_W, CF_BACK_H_MIN);
-	lv_obj_set_style_radius(back_card, CF_BACK_RADIUS, 0);
+	theme_set_radius(back_card, CF_BACK_RADIUS, 0);
 	// theme_style_card sets three colours and nothing else, so what LVGL's own
 	// default put on the object -- a two-pixel border, a five-pixel radius, an
 	// outline on focus -- is still there until it is taken off by hand.

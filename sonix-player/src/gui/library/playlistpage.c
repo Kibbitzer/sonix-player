@@ -438,7 +438,7 @@ static lv_obj_t *add_row(const char *name, const char *subtitle, const lv_image_
 	lv_obj_set_size(row, lv_pct(100), ROW_HEIGHT);
 	lv_obj_add_style(row, &theme_style_card, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(row, ROW_RADIUS, 0);
+	theme_set_radius(row, ROW_RADIUS, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_shadow_width(row, 0, 0);
 	lv_obj_set_style_pad_hor(row, 16, 0);
@@ -708,7 +708,7 @@ static void report_add_entry(const import_entry_t *entry) {
 	lv_obj_t *card = lv_obj_create(import_body);
 	lv_obj_set_size(card, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, ROW_RADIUS, 0);
+	theme_set_radius(card, ROW_RADIUS, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_hor(card, 16, 0);
@@ -991,7 +991,7 @@ static void import_add_candidate_row(int index) {
 	lv_obj_set_size(row, lv_pct(100), ROW_HEIGHT);
 	lv_obj_add_style(row, &theme_style_card, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(row, ROW_RADIUS, 0);
+	theme_set_radius(row, ROW_RADIUS, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_shadow_width(row, 0, 0);
 	lv_obj_set_style_pad_hor(row, 16, 0);
@@ -1221,7 +1221,7 @@ static void rebuild_rows(void) {
 	lv_obj_set_size(new_row, lv_pct(100), ROW_HEIGHT);
 	lv_obj_add_style(new_row, &theme_style_card, 0);
 	lv_obj_add_style(new_row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(new_row, ROW_RADIUS, 0);
+	theme_set_radius(new_row, ROW_RADIUS, 0);
 	lv_obj_set_style_border_width(new_row, 0, 0);
 	lv_obj_set_style_shadow_width(new_row, 0, 0);
 	lv_obj_set_style_pad_hor(new_row, 16, 0);
@@ -1373,7 +1373,7 @@ void playlistpage_init(gui_config_t *cfg) {
 	lv_obj_align(list, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(list, 0, 0);
 	lv_obj_set_style_border_width(list, 0, 0);
-	lv_obj_set_style_radius(list, 0, 0);
+	theme_set_radius(list, 0, 0);
 	lv_obj_set_style_pad_hor(list, cfg->padding, 0);
 	lv_obj_set_style_pad_bottom(list, 12, 0);
 	lv_obj_set_style_pad_gap(list, ROW_GAP, 0);
@@ -1398,7 +1398,7 @@ void playlistpage_init(gui_config_t *cfg) {
 	lv_obj_add_style(name_layer, &theme_style_screen, 0);
 	lv_obj_set_style_bg_opa(name_layer, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(name_layer, 0, 0);
-	lv_obj_set_style_radius(name_layer, 0, 0);
+	theme_set_radius(name_layer, 0, 0);
 	lv_obj_set_style_pad_all(name_layer, 0, 0);
 	lv_obj_set_scrollable(name_layer, false);
 	lv_obj_set_hidden(name_layer, true);
@@ -1433,7 +1433,7 @@ void playlistpage_init(gui_config_t *cfg) {
 	lv_obj_set_scrollbar_mode(name_field, LV_SCROLLBAR_MODE_OFF);
 	lv_obj_align(name_field, LV_ALIGN_TOP_LEFT, cfg->padding, cfg->padding + cfg->top_bar_height + 60);
 	lv_obj_add_style(name_field, &theme_style_card, 0);
-	lv_obj_set_style_radius(name_field, 12, 0);
+	theme_set_radius(name_field, 12, 0);
 	lv_obj_set_style_border_width(name_field, 0, 0);
 	lv_obj_set_style_shadow_width(name_field, 0, 0);
 	lv_obj_set_style_pad_all(name_field, 14, 0);
@@ -1465,7 +1465,7 @@ void playlistpage_init(gui_config_t *cfg) {
 	lv_obj_add_style(import_layer, &theme_style_screen, 0);
 	lv_obj_set_style_bg_opa(import_layer, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(import_layer, 0, 0);
-	lv_obj_set_style_radius(import_layer, 0, 0);
+	theme_set_radius(import_layer, 0, 0);
 	lv_obj_set_style_pad_all(import_layer, 0, 0);
 	lv_obj_set_scrollable(import_layer, false);
 	lv_obj_set_hidden(import_layer, true);
@@ -1500,7 +1500,7 @@ void playlistpage_init(gui_config_t *cfg) {
 	lv_obj_set_style_bg_color(import_action, theme()->accent, 0);
 	lv_obj_set_style_border_width(import_action, 0, 0);
 	lv_obj_set_style_shadow_width(import_action, 0, 0);
-	lv_obj_set_style_radius(import_action, 12, 0);
+	theme_set_radius(import_action, 12, 0);
 	lv_obj_add_event_cb(import_action, import_action_cb, LV_EVENT_CLICKED, NULL);
 
 	import_action_label = lv_label_create(import_action);
@@ -1515,7 +1515,7 @@ void playlistpage_init(gui_config_t *cfg) {
 	lv_obj_align(import_body, LV_ALIGN_TOP_LEFT, 0, import_top);
 	lv_obj_set_style_bg_opa(import_body, 0, 0);
 	lv_obj_set_style_border_width(import_body, 0, 0);
-	lv_obj_set_style_radius(import_body, 0, 0);
+	theme_set_radius(import_body, 0, 0);
 	lv_obj_set_style_pad_hor(import_body, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(import_body, 4, 0);
 	lv_obj_set_style_pad_gap(import_body, ROW_GAP, 0);

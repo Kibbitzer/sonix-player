@@ -283,7 +283,7 @@ static void build_rename_layer(gui_config_t *cfg) {
 	lv_obj_add_style(rename_layer, &theme_style_screen, 0);
 	lv_obj_set_style_bg_opa(rename_layer, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(rename_layer, 0, 0);
-	lv_obj_set_style_radius(rename_layer, 0, 0);
+	theme_set_radius(rename_layer, 0, 0);
 	lv_obj_set_style_pad_all(rename_layer, 0, 0);
 	lv_obj_set_scrollable(rename_layer, false);
 	lv_obj_set_hidden(rename_layer, true);
@@ -318,7 +318,7 @@ static void build_rename_layer(gui_config_t *cfg) {
 	lv_obj_set_scrollbar_mode(rename_field, LV_SCROLLBAR_MODE_OFF);
 	lv_obj_align(rename_field, LV_ALIGN_TOP_LEFT, cfg->padding, cfg->padding + cfg->top_bar_height + 60);
 	lv_obj_add_style(rename_field, &theme_style_card, 0);
-	lv_obj_set_style_radius(rename_field, 12, 0);
+	theme_set_radius(rename_field, 12, 0);
 	lv_obj_set_style_border_width(rename_field, 0, 0);
 	lv_obj_set_style_shadow_width(rename_field, 0, 0);
 	lv_obj_set_style_pad_all(rename_field, 14, 0);
@@ -440,7 +440,7 @@ static void add_row(lv_obj_t *parent, const bt_device_t *device, bool paired_sec
 	lv_obj_set_height(row, BT_ROW_H);
 	lv_obj_add_style(row, &theme_style_card, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(row, 12, 0);
+	theme_set_radius(row, 12, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_shadow_width(row, 0, 0);
 	lv_obj_set_style_pad_hor(row, 18, 0);

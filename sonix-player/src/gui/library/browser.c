@@ -1507,7 +1507,6 @@ static void init_list_styles(void) {
 	// palette repaints the list without touching a single row.
 	lv_style_init(&style_list_btn);
 	lv_style_set_border_width(&style_list_btn, 0);
-	lv_style_set_radius(&style_list_btn, LIST_ROW_RADIUS);
 	lv_style_set_shadow_width(&style_list_btn, 0);
 	lv_style_set_pad_all(&style_list_btn, LIST_ROW_PAD);
 	lv_style_set_pad_column(&style_list_btn, 14);
@@ -1524,6 +1523,7 @@ static void build_rows(int width) {
 		lv_obj_set_x(row->button, 0);
 		lv_obj_add_style(row->button, &theme_style_card, 0);
 		lv_obj_add_style(row->button, &style_list_btn, 0);
+		theme_set_radius(row->button, LIST_ROW_RADIUS, 0);
 		lv_obj_add_style(row->button, &theme_style_card_pressed, LV_STATE_PRESSED);
 		lv_obj_set_hidden(row->button, true);
 		lv_obj_set_event_bubble(row->button, true); // so a swipe can start on a row
@@ -1564,7 +1564,7 @@ static void build_rows(int width) {
 		lv_obj_set_size(row->playmark, PLAYMARK_WIDTH, PLAYMARK_HEIGHT);
 		lv_obj_align(row->playmark, LV_ALIGN_LEFT_MID, PLAYMARK_INSET - LIST_ROW_PAD, 0);
 		lv_obj_add_style(row->playmark, &theme_style_accent_bg, 0);
-		lv_obj_set_style_radius(row->playmark, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(row->playmark, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_border_width(row->playmark, 0, 0);
 		lv_obj_set_style_shadow_width(row->playmark, 0, 0);
 		lv_obj_set_style_pad_all(row->playmark, 0, 0);
@@ -1650,7 +1650,7 @@ void browser_init(gui_config_t *cfg) {
 	// The default theme pads containers vertically too, which leaves a dead
 	// strip at the bottom of the list.
 	lv_obj_set_style_pad_ver(screen_container, 0, 0);
-	lv_obj_set_style_radius(screen_container, 0, 0);
+	theme_set_radius(screen_container, 0, 0);
 	lv_obj_set_flex_flow(screen_container, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(screen_container, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_gap(screen_container, cfg->padding, 0);
@@ -1665,7 +1665,7 @@ void browser_init(gui_config_t *cfg) {
 	lv_obj_set_width(file_list, lv_pct(100));
 	lv_obj_set_style_bg_opa(file_list, 0, 0);
 	lv_obj_set_style_border_width(file_list, 0, 0);
-	lv_obj_set_style_radius(file_list, 0, 0);
+	theme_set_radius(file_list, 0, 0);
 	lv_obj_set_style_pad_hor(file_list, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(file_list, 0, 0);
 	lv_obj_set_flex_grow(file_list, 1);

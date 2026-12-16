@@ -280,7 +280,7 @@ void textview_init(gui_config_t *cfg) {
 	lv_obj_align(page, LV_ALIGN_TOP_LEFT, 0, content_top);
 	lv_obj_set_style_bg_opa(page, 0, 0);
 	lv_obj_set_style_border_width(page, 0, 0);
-	lv_obj_set_style_radius(page, 0, 0);
+	theme_set_radius(page, 0, 0);
 	lv_obj_set_style_pad_hor(page, cfg->padding, 0);
 	lv_obj_set_style_pad_top(page, 0, 0);
 	lv_obj_set_style_pad_bottom(page, cfg->padding * 2, 0);

@@ -171,7 +171,7 @@ static void build_panel(gui_config_t *cfg) {
 	lv_obj_align(panel, LV_ALIGN_TOP_LEFT, 0, 0);
 	lv_obj_add_style(panel, &theme_style_screen, 0);
 	lv_obj_set_style_border_width(panel, 0, 0);
-	lv_obj_set_style_radius(panel, 0, 0);
+	theme_set_radius(panel, 0, 0);
 	lv_obj_set_style_pad_all(panel, cfg->padding, 0);
 	lv_obj_set_scrollable(panel, false);
 	lv_obj_set_hidden(panel, true);
@@ -217,7 +217,7 @@ static void build_panel(gui_config_t *cfg) {
 
 	lv_obj_t *confirm = lv_btn_create(panel);
 	lv_obj_set_size(confirm, 228, 64);
-	lv_obj_set_style_radius(confirm, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(confirm, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_bg_color(confirm, theme()->accent, 0);
 	lv_obj_set_style_shadow_width(confirm, 0, 0);
 	lv_obj_set_style_border_width(confirm, 0, 0);

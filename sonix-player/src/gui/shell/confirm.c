@@ -71,7 +71,7 @@ static lv_obj_t *make_button(lv_obj_t *parent, const char *text, bool accent, lv
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_height(btn, BUTTON_H);
 	lv_obj_set_flex_grow(btn, 1);
-	lv_obj_set_style_radius(btn, 12, 0);
+	theme_set_radius(btn, 12, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
@@ -106,7 +106,7 @@ void confirm_init(gui_config_t *cfg) {
 	lv_obj_set_style_bg_color(veil, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(veil, LV_OPA_60, 0);
 	lv_obj_set_style_border_width(veil, 0, 0);
-	lv_obj_set_style_radius(veil, 0, 0);
+	theme_set_radius(veil, 0, 0);
 	lv_obj_set_style_pad_all(veil, 0, 0);
 	lv_obj_set_scrollable(veil, false);
 	lv_obj_set_hidden(veil, true);
@@ -117,7 +117,7 @@ void confirm_init(gui_config_t *cfg) {
 	lv_obj_set_height(card, LV_SIZE_CONTENT);
 	lv_obj_center(card);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 18, 0);
+	theme_set_radius(card, 18, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, 22, 0);

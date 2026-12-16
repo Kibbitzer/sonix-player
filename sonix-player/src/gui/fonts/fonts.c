@@ -43,6 +43,14 @@
 
 static const char *const FONT_DEFAULT_FILES[] = FACE_FILES("default");
 static const char *const FONT_BOLD_FILES[] = FACE_FILES("bold");
+static const char *const FONT_INTER_FILES[] = FACE_FILES("inter");
+static const char *const FONT_INTER_BOLD_FILES[] = FACE_FILES("inter-bold");
+static const char *const FONT_ROBOTO_FILES[] = FACE_FILES("roboto");
+static const char *const FONT_ROBOTO_BOLD_FILES[] = FACE_FILES("roboto-bold");
+// Segoe UI is proprietary and not bundled; a user may add segoe.* and
+// segoe-bold.* to the font directory. Missing files fall back to default.
+static const char *const FONT_SEGOE_FILES[] = FACE_FILES("segoe");
+static const char *const FONT_SEGOE_BOLD_FILES[] = FACE_FILES("segoe-bold");
 
 // The scripts MiSans has no letters for, one face each, chained behind the
 // main face so they only answer for what it lacks. The bold file is optional:
@@ -129,46 +137,90 @@ static const ui_font_t ui_fonts[] = {
 
 static char summary[160] = "";
 
-// Settings -> Appearance -> Text size: Large. The small sizes -- the ones
-// secondary lines, notes, clocks and counters are set in -- are drawn a step
-// or more larger; headings, big numbers and the screensaver's clock stay as
-// they are, since those were never hard to read. The objects keep their
-// names: font_ui_22 is whatever 22 is drawn at, so every page follows without
-// being told.
+// Settings -> Appearance -> Text size. The small sizes -- the ones secondary
+// lines, notes, clocks and counters are set in -- are drawn a step or more
+// larger (Large) or smaller (Small); headings, big numbers and the
+// screensaver's clock stay as they are, since those were never hard to read.
+// The objects keep their names: font_ui_22 is whatever 22 is drawn at, so
+// every page follows without being told.
 typedef struct {
 	int size;
-	int large;
+	int normal_size;
 } text_step_t;
 
 static const text_step_t LARGE_STEPS[] = {
 	{14, 17}, {16, 19}, {18, 21}, {20, 23}, {22, 25}, {24, 26},
 };
+static const text_step_t SMALL_STEPS[] = {
+	{14, 12}, {16, 13}, {18, 15}, {20, 16}, {22, 18}, {24, 20},
+	{26, 21}, {28, 23}, {32, 26},
+};
 
-static bool large_text;
+static int text_size = FONTS_TEXT_NORMAL;
+static int font_family = FONTS_FAMILY_DEFAULT;
 
-static int drawn_size(int size, bool large) {
-	if (!large) {
+static int drawn_size(int size, int mode) {
+	const text_step_t *steps = NULL;
+	size_t count = 0;
+	if (mode == FONTS_TEXT_LARGE) {
+		steps = LARGE_STEPS;
+		count = sizeof(LARGE_STEPS) / sizeof(LARGE_STEPS[0]);
+	} else if (mode == FONTS_TEXT_SMALL) {
+		steps = SMALL_STEPS;
+		count = sizeof(SMALL_STEPS) / sizeof(SMALL_STEPS[0]);
+	} else {
 		return size;
 	}
-	for (size_t i = 0; i < sizeof(LARGE_STEPS) / sizeof(LARGE_STEPS[0]); i++) {
-		if (LARGE_STEPS[i].size == size) {
-			return LARGE_STEPS[i].large;
+	for (size_t i = 0; i < count; i++) {
+		if (steps[i].size == size) {
+			return steps[i].normal_size;
 		}
 	}
 	return size;
 }
 
-bool fonts_large_text(void) { return large_text; }
+int fonts_text_size(void) { return text_size; }
+int fonts_family(void) { return font_family; }
 
-// The two sets of fonts, normal and large, each built the first time it is
-// needed and then kept: switching back and forth copies one set into the
-// objects above and opens nothing. A size the large set does not change is
-// the normal set's font, not a second copy of it.
-static lv_font_t sets[2][UI_FONT_COUNT];
-static bool set_built[2];
+// The three sets of fonts, normal, large and small, each built the first time
+// it is needed and then kept: switching back and forth copies one set into the
+// objects above and opens nothing. A size the chosen set does not change is
+// another built set's font, not a second copy of it.
+static lv_font_t sets[FONTS_TEXT_SIZE_COUNT][UI_FONT_COUNT];
+static bool set_built[FONTS_TEXT_SIZE_COUNT];
 
 static const char *regular_file;
 static const char *bold_file;
+
+static void select_family_files(int family) {
+	const char *const *regular_candidates = FONT_DEFAULT_FILES;
+	const char *const *bold_candidates = FONT_BOLD_FILES;
+	switch (family) {
+	case FONTS_FAMILY_INTER:
+		regular_candidates = FONT_INTER_FILES;
+		bold_candidates = FONT_INTER_BOLD_FILES;
+		break;
+	case FONTS_FAMILY_ROBOTO:
+		regular_candidates = FONT_ROBOTO_FILES;
+		bold_candidates = FONT_ROBOTO_BOLD_FILES;
+		break;
+	case FONTS_FAMILY_SEGOE:
+		regular_candidates = FONT_SEGOE_FILES;
+		bold_candidates = FONT_SEGOE_BOLD_FILES;
+		break;
+	default:
+		break;
+	}
+	regular_file = first_present(regular_candidates);
+	if (regular_file) {
+		bold_file = first_present(bold_candidates);
+	} else {
+		// Family file missing: fall back to the default faces.
+		regular_file = first_present(FONT_DEFAULT_FILES);
+		bold_file = first_present(FONT_BOLD_FILES);
+	}
+	// A missing bold face is NULL, so open_chain() uses the regular face.
+}
 
 static lv_font_t *open_face(const char *path, int size) {
 	if (access(path, R_OK) != 0) {
@@ -303,56 +355,36 @@ static lv_font_t *open_chain(const ui_font_t *ui, int size) {
 	return head;
 }
 
-// Fills sets[large]. The heap fonts FreeType creates are kept on purpose:
+// Fills sets[mode]. The heap fonts FreeType creates are kept on purpose:
 // their dsc is what the copies draw through.
-static bool build_set(bool large) {
-	if (set_built[large]) {
+static bool build_set(int mode) {
+	if (set_built[mode]) {
 		return true;
 	}
 	for (size_t i = 0; i < UI_FONT_COUNT; i++) {
 		const ui_font_t *ui = &ui_fonts[i];
-		int size = drawn_size(ui->size, large);
-		if (size == ui->size && set_built[!large] && drawn_size(ui->size, !large) == size) {
-			sets[large][i] = sets[!large][i];
+		int size = drawn_size(ui->size, mode);
+		int reused = -1;
+		for (int other = 0; other < FONTS_TEXT_SIZE_COUNT && reused < 0; other++) {
+			if (other != mode && set_built[other] && drawn_size(ui->size, other) == size) {
+				reused = other;
+			}
+		}
+		if (reused >= 0) {
+			sets[mode][i] = sets[reused][i];
 			continue;
 		}
 		lv_font_t *head = open_chain(ui, size);
 		if (!head) {
 			return false;
 		}
-		sets[large][i] = *head;
+		sets[mode][i] = *head;
 	}
-	set_built[large] = true;
+	set_built[mode] = true;
 	return true;
 }
 
-bool fonts_init(void) {
-	regular_file = first_present(FONT_DEFAULT_FILES);
-	bold_file = first_present(FONT_BOLD_FILES);
-	for (size_t i = 0; i < SCRIPT_COUNT; i++) {
-		scripts[i].regular = first_present(scripts[i].regular_files);
-		scripts[i].bold = first_present(scripts[i].bold_files);
-	}
-	japanese.regular = first_present(japanese.regular_files);
-	japanese.bold = first_present(japanese.bold_files);
-	japanese_ui = strcmp(lang_current(), FONTS_JAPANESE_LANGUAGE) == 0;
-
-	if (!regular_file) {
-		fprintf(stderr, "fonts: no default.ttf or default.otf in %s or %s\n", FONT_DIR, FONT_DIR_FALLBACK);
-		return false;
-	}
-
-	large_text = config_get_int("ui", "text_size", FONTS_TEXT_NORMAL) == FONTS_TEXT_LARGE;
-	if (!build_set(large_text)) {
-		return false;
-	}
-	// Fill the static objects the interface points at.
-	for (size_t i = 0; i < UI_FONT_COUNT; i++) {
-		*ui_fonts[i].font = sets[large_text][i];
-	}
-
-	// Records the actual file names, so the log shows which container this
-	// firmware ships.
+static void update_summary(void) {
 	int len = snprintf(summary, sizeof(summary), "%s%s%s", basename_of(regular_file), bold_file ? ", " : "",
 					   bold_file ? basename_of(bold_file) : "");
 	const char *sep = ", ";
@@ -366,11 +398,50 @@ bool fonts_init(void) {
 			sep = " + ";
 		}
 	}
+}
+
+bool fonts_init(void) {
+	for (size_t i = 0; i < SCRIPT_COUNT; i++) {
+		scripts[i].regular = first_present(scripts[i].regular_files);
+		scripts[i].bold = first_present(scripts[i].bold_files);
+	}
+	japanese.regular = first_present(japanese.regular_files);
+	japanese.bold = first_present(japanese.bold_files);
+	japanese_ui = strcmp(lang_current(), FONTS_JAPANESE_LANGUAGE) == 0;
+
+	text_size = (int)config_get_int("ui", "text_size", FONTS_TEXT_NORMAL);
+	if (text_size < 0 || text_size >= FONTS_TEXT_SIZE_COUNT) {
+		text_size = FONTS_TEXT_NORMAL;
+	}
+	font_family = (int)config_get_int("ui", "font_family", FONTS_FAMILY_DEFAULT);
+	if (font_family < 0 || font_family >= FONTS_FAMILY_COUNT) {
+		font_family = FONTS_FAMILY_DEFAULT;
+	}
+	select_family_files(font_family);
+
+	if (!regular_file) {
+		fprintf(stderr, "fonts: no default.ttf or default.otf in %s or %s\n", FONT_DIR, FONT_DIR_FALLBACK);
+		return false;
+	}
+
+	if (!build_set(text_size)) {
+		return false;
+	}
+	// Fill the static objects the interface points at.
+	for (size_t i = 0; i < UI_FONT_COUNT; i++) {
+		*ui_fonts[i].font = sets[text_size][i];
+	}
+
+	// Records the actual file names, so the log shows which container this
+	// firmware ships.
+	update_summary();
 
 	char from[256];
 	snprintf(from, sizeof(from), "%.*s", (int)(basename_of(regular_file) - regular_file - 1), regular_file);
-	fprintf(stderr, "fonts: %d sizes from %s (%s)%s\n", (int)UI_FONT_COUNT, from, summary,
-			large_text ? ", large text" : "");
+	const char *size_name = text_size == FONTS_TEXT_LARGE ? "large text"
+							: text_size == FONTS_TEXT_SMALL ? "small text"
+														  : "normal text";
+	fprintf(stderr, "fonts: %d sizes from %s (%s), %s\n", (int)UI_FONT_COUNT, from, summary, size_name);
 	return true;
 }
 
@@ -445,20 +516,12 @@ static void rescale_labels(lv_obj_t *obj, const int32_t *old_line) {
 	}
 }
 
-bool fonts_set_large_text(bool large) {
-	if (large == large_text) {
-		return true;
-	}
-	if (!build_set(large)) {
-		return false;
-	}
-
+static void apply_font_set(void) {
 	int32_t old_line[UI_FONT_COUNT];
 	for (size_t i = 0; i < UI_FONT_COUNT; i++) {
 		old_line[i] = lv_font_get_line_height(ui_fonts[i].font);
-		*ui_fonts[i].font = sets[large][i];
+		*ui_fonts[i].font = sets[text_size][i];
 	}
-	large_text = large;
 
 	// Every screen the display holds, the top and system layers included:
 	// LVGL keeps those in the same list.
@@ -471,7 +534,54 @@ bool fonts_set_large_text(bool large) {
 	for (int i = 0; i < change_callback_count; i++) {
 		change_callbacks[i]();
 	}
-	fprintf(stderr, "fonts: %s text\n", large ? "large" : "normal");
+}
+
+bool fonts_set_text_size(int size) {
+	if (size < 0 || size >= FONTS_TEXT_SIZE_COUNT) {
+		return false;
+	}
+	if (size == text_size) {
+		return true;
+	}
+	if (!build_set(size)) {
+		return false;
+	}
+	text_size = size;
+	apply_font_set();
+	fprintf(stderr, "fonts: %s text\n",
+			size == FONTS_TEXT_LARGE ? "large" : size == FONTS_TEXT_SMALL ? "small" : "normal");
+	return true;
+}
+
+bool fonts_set_family(int family) {
+	if (family < 0 || family >= FONTS_FAMILY_COUNT) {
+		return false;
+	}
+	if (family == font_family) {
+		return true;
+	}
+	int previous_family = font_family;
+	const char *previous_regular = regular_file;
+	const char *previous_bold = bold_file;
+
+	font_family = family;
+	select_family_files(family);
+	for (int i = 0; i < FONTS_TEXT_SIZE_COUNT; i++) {
+		set_built[i] = false;
+	}
+	if (!build_set(text_size)) {
+		font_family = previous_family;
+		regular_file = previous_regular;
+		bold_file = previous_bold;
+		for (int i = 0; i < FONTS_TEXT_SIZE_COUNT; i++) {
+			set_built[i] = false;
+		}
+		build_set(text_size);
+		return false;
+	}
+	apply_font_set();
+	update_summary();
+	fprintf(stderr, "fonts: family %d (%s)\n", family, summary);
 	return true;
 }
 

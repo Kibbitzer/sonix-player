@@ -193,7 +193,7 @@ static void build_busy_layer(void) {
 	lv_obj_set_style_bg_color(busy_layer, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(busy_layer, LV_OPA_50, 0);
 	lv_obj_set_style_border_width(busy_layer, 0, 0);
-	lv_obj_set_style_radius(busy_layer, 0, 0);
+	theme_set_radius(busy_layer, 0, 0);
 	lv_obj_set_scrollable(busy_layer, false);
 	lv_obj_set_hidden(busy_layer, true);
 	lv_obj_set_flex_flow(busy_layer, LV_FLEX_FLOW_COLUMN);
@@ -555,7 +555,7 @@ static void art_poll_cb(lv_timer_t *timer) {
 		// must keep its own colours or it becomes a solid square.
 		lv_obj_remove_style(row_thumbs[row], &theme_style_icon, 0);
 		lv_obj_set_style_image_recolor_opa(row_thumbs[row], LV_OPA_TRANSP, 0);
-		lv_obj_set_style_radius(row_thumbs[row], 6, 0);
+		theme_set_radius(row_thumbs[row], 6, 0);
 		lv_obj_set_style_clip_corner(row_thumbs[row], true, 0);
 		lv_image_set_src(row_thumbs[row], &row_images[row].dsc);
 
@@ -669,7 +669,7 @@ static void art_drop_pictures(void) {
 			lv_obj_add_style(row_thumbs[row], &theme_style_icon, 0);
 			lv_obj_set_style_image_recolor_opa(row_thumbs[row], LV_OPA_COVER, 0);
 			lv_obj_set_style_clip_corner(row_thumbs[row], false, 0);
-			lv_obj_set_style_radius(row_thumbs[row], 0, 0);
+			theme_set_radius(row_thumbs[row], 0, 0);
 		}
 		row_has_image[row] = false;
 		cover_free(&row_images[row]);
@@ -730,7 +730,7 @@ static lv_obj_t *make_row(const char *name, const char *detail, const char *cove
 	lv_obj_set_size(row, lv_pct(100), 88);
 	lv_obj_add_style(row, &theme_style_card, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(row, 12, 0);
+	theme_set_radius(row, 12, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_shadow_width(row, 0, 0);
 	lv_obj_set_style_pad_hor(row, 16, 0);
@@ -2104,7 +2104,7 @@ static void build_search_page(gui_config_t *cfg) {
 	lv_obj_set_scrollbar_mode(search_field, LV_SCROLLBAR_MODE_OFF);
 	lv_obj_align(search_field, LV_ALIGN_TOP_LEFT, cfg->padding, top);
 	lv_obj_add_style(search_field, &theme_style_card, 0);
-	lv_obj_set_style_radius(search_field, 12, 0);
+	theme_set_radius(search_field, 12, 0);
 	lv_obj_set_style_border_width(search_field, 0, 0);
 	lv_obj_set_style_shadow_width(search_field, 0, 0);
 	lv_obj_set_style_pad_all(search_field, 14, 0);
@@ -2137,7 +2137,7 @@ static void build_search_page(gui_config_t *cfg) {
 	for (int i = 0; i < 3; i++) {
 		lv_obj_t *pill = lv_btn_create(search_screen);
 		lv_obj_set_size(pill, 140, 52);
-		lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(pill, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_shadow_width(pill, 0, 0);
 		lv_obj_set_style_border_width(pill, 0, 0);
 		lv_obj_align(pill, LV_ALIGN_TOP_LEFT, cfg->padding + i * 150, top + 78);
@@ -2452,7 +2452,7 @@ static void build_login_page(gui_config_t *cfg) {
 	login_retry = lv_btn_create(box);
 	lv_obj_set_size(login_retry, LV_SIZE_CONTENT, 56);
 	lv_obj_set_style_pad_hor(login_retry, 22, 0);
-	lv_obj_set_style_radius(login_retry, LV_RADIUS_CIRCLE, 0);
+	theme_set_radius(login_retry, LV_RADIUS_CIRCLE, 0);
 	lv_obj_set_style_shadow_width(login_retry, 0, 0);
 	lv_obj_set_style_border_width(login_retry, 0, 0);
 	lv_obj_add_event_cb(login_retry, login_retry_cb, LV_EVENT_CLICKED, NULL);
@@ -2632,7 +2632,7 @@ static void build_settings_page(gui_config_t *cfg) {
 	lv_obj_set_width(card, lv_pct(100));
 	lv_obj_set_height(card, LV_SIZE_CONTENT);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 12, 0);
+	theme_set_radius(card, 12, 0);
 	lv_obj_set_style_border_width(card, 0, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, 20, 0);
@@ -2662,7 +2662,7 @@ static void build_settings_page(gui_config_t *cfg) {
 		lv_obj_t *btn = lv_btn_create(pills);
 		lv_obj_set_size(btn, LV_SIZE_CONTENT, 56);
 		lv_obj_set_style_pad_hor(btn, 22, 0);
-		lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+		theme_set_radius(btn, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_shadow_width(btn, 0, 0);
 		lv_obj_set_style_border_width(btn, 0, 0);
 		lv_obj_add_event_cb(btn, quality_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)QUALITY_VALUES[i]);
