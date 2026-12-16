@@ -1,0 +1,19 @@
+Material Design Icons -- metro-*.svg only
+
+The six main-menu glyphs in this directory
+
+    metro-music.svg          (upstream: music)
+    metro-streaming.svg      (upstream: play-circle)
+    metro-wireless.svg       (upstream: wifi)
+    metro-audiobooks.svg     (upstream: book-open-variant)
+    metro-more.svg           (upstream: dots-horizontal-circle)
+    metro-settings.svg       (upstream: cog)
+
+are taken verbatim from Material Design Icons by Pictogrammers,
+https://github.com/Templarian/MaterialDesign (svg/ directory, 24x24 viewBox).
+
+License: Apache License 2.0 for the icons (see the upstream LICENSE,
+"Pictogrammers Free License" / "Icons: Apache 2.0"):
+https://www.apache.org/licenses/LICENSE-2.0
+
+No other icon in this directory is covered by this notice.

@@ -72,17 +72,19 @@
 #define CARD_TOP_GAP 12 // between the status bar and the first card
 #define CARD_GAP 16	   // between the two cards
 #define CARD_ROW_GAP 12 // between the blocks inside the controls card
-#define NP_COVER_SIZE 160
-#define NP_COVER_GAP 12 // between the now-playing cover and its info column
-#define NP_PLAY_SIZE 56
-#define NP_SKIP_SIZE 48	 // prev/next
-#define NP_SECONDARY_SIZE 40 // repeat/star
-#define NP_TRANSPORT_GAP 6
-#define NP_INFO_GAP 4 // vertical: title / artist / transport
-// R1.2 fit, inner card 410x294 (R1) / 410x254 (R3PII), i.e. outer 450 wide minus
-// 2*CARD_PADDING: W 160+12+238=410 (info was 218, now wider); cover 160 <= 450/2.
-// Main row 48+6+56+6+48=164 <= 238; secondary 40+6+40=86 <= 238.
-// H 2 text lines + 4+4 + (56+6+40) fits 254 with slack, even less HANDLE_ROOM.
+#define NP_COVER_SIZE 152
+#define NP_COVER_GAP 20 // between the now-playing cover and its info column
+#define NP_PLAY_SIZE 52
+#define NP_SKIP_SIZE 44	 // prev/next
+#define NP_SMALL_SIZE 33 // repeat/star, the ends of the single transport row
+#define NP_TRANSPORT_GAP 5
+#define NP_INFO_GAP 10 // vertical: title / artist (transport adds NP_TRANSPORT_PAD_TOP)
+#define NP_TRANSPORT_PAD_TOP 3 // artist -> transport = NP_INFO_GAP + this = 13
+// R2.2 fit, inner card 410x294 (R1) / 410x254 (R3PII), i.e. outer 450 wide minus
+// 2*CARD_PADDING: W 152+20+238=410, so the info column is 238 px wide; cover
+// 152 <= 450/2. One transport row: 33+5+44+5+52+5+44+5+33=226 <= 238.
+// H: 2 text lines (~28 each) + 10 + 13 + 52 = ~131 <= 254 (cover 152 too),
+// with slack, even less HANDLE_ROOM. The info column is centred vertically.
 #define HANDLE_ROOM 24	// added under the slider when the card has a handle
 #define BRIGHT_ROW_H 44
 // The dimmest backlight level on the slider: 0 would put the backlight out.
@@ -250,7 +252,6 @@ static lv_obj_t *np_next_icon;
 static lv_obj_t *np_star_btn;
 static lv_obj_t *np_repeat_btn;
 static lv_obj_t *np_star_icon;
-static lv_obj_t *np_secondary; // repeat+star row, hidden when both are hidden (books)
 static lv_obj_t *np_cover_box;
 static lv_obj_t *np_cover;
 static cover_image_t np_cover_image;
@@ -461,10 +462,6 @@ static void refresh_now_playing_card(void) {
 			lv_obj_set_hidden(np_star_btn, false);
 		}
 	}
-	if (np_secondary) {
-		lv_obj_set_hidden(np_secondary, book); // both of its buttons are gone on a book
-	}
-
 	// Accent glyph on a disc that is white under the dark theme and the quiet
 	// dark circle under the light one, where white would vanish into the card.
 	lv_obj_set_style_image_recolor(np_play_icon, theme()->accent, 0);
@@ -2371,22 +2368,23 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_text_align(np_artist, LV_TEXT_ALIGN_LEFT, 0);
 	scrolltext_apply(np_artist);
 
-	// np_transport wraps both button rows, so the card-click guard (taps at
-	// or below its top are the buttons') covers repeat/star too.
+	// np_transport wraps the single button row, so the card-click guard
+	// (taps at or below its top are the buttons') covers every button.
 	lv_obj_t *transport = lv_obj_create(np_info);
 	np_transport = transport;
 	lv_obj_set_size(transport, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_opa(transport, 0, 0);
 	lv_obj_set_style_border_width(transport, 0, 0);
 	lv_obj_set_style_pad_all(transport, 0, 0);
+	lv_obj_set_style_pad_top(transport, NP_TRANSPORT_PAD_TOP, 0);
 	lv_obj_set_scrollable(transport, false);
 	lv_obj_set_event_bubble(transport, true);
 	lv_obj_set_flex_flow(transport, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(transport, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_row(transport, NP_TRANSPORT_GAP, 0);
 
-	// Sized for the column: 48+56+48 plus gaps in 238. Repeat and star would
-	// not fit this row, so they take the short row under it.
+	// One row for all five buttons (repeat, prev, play, next, star):
+	// 33+44+52+44+33 plus 4 gaps of 5 = 226, inside the 238 px column.
 	lv_obj_t *transport_row = lv_obj_create(transport);
 	lv_obj_set_size(transport_row, lv_pct(100), NP_PLAY_SIZE);
 	lv_obj_set_style_bg_opa(transport_row, 0, 0);
@@ -2398,9 +2396,13 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_flex_align(transport_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(transport_row, NP_TRANSPORT_GAP, 0);
 
+	lv_obj_t *repeat_btn = make_flat_button(transport_row, NP_SMALL_SIZE, repeat_cb);
+	np_repeat_btn = repeat_btn;
+	np_repeat_icon = lv_image_create(repeat_btn);
+	lv_obj_center(np_repeat_icon);
+
 	lv_obj_t *prev_btn = make_flat_button(transport_row, NP_SKIP_SIZE, prev_cb);
 	np_prev_btn = prev_btn;
-	np_star_icon = NULL; // really created further down, once the star button exists
 	lv_obj_t *prev_icon = lv_image_create(prev_btn);
 	np_prev_icon = prev_icon;
 	lv_image_set_src(prev_icon, &icon_skip_back_large);
@@ -2432,26 +2434,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_image_recolor_opa(next_icon, LV_OPA_COVER, 0);
 	lv_obj_center(next_icon);
 
-	// Repeat/shuffle and the star, under the transport: the short row the
-	// refresh hides whole when both are gone (a book).
-	lv_obj_t *secondary = lv_obj_create(transport);
-	np_secondary = secondary;
-	lv_obj_set_size(secondary, lv_pct(100), NP_SECONDARY_SIZE);
-	lv_obj_set_style_bg_opa(secondary, 0, 0);
-	lv_obj_set_style_border_width(secondary, 0, 0);
-	lv_obj_set_style_pad_all(secondary, 0, 0);
-	lv_obj_set_scrollable(secondary, false);
-	lv_obj_set_event_bubble(secondary, true);
-	lv_obj_set_flex_flow(secondary, LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(secondary, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_column(secondary, NP_TRANSPORT_GAP, 0);
-
-	lv_obj_t *repeat_btn = make_flat_button(secondary, NP_SECONDARY_SIZE, repeat_cb);
-	np_repeat_btn = repeat_btn;
-	np_repeat_icon = lv_image_create(repeat_btn);
-	lv_obj_center(np_repeat_icon);
-
-	lv_obj_t *star_btn = make_flat_button(secondary, NP_SECONDARY_SIZE, star_cb);
+	lv_obj_t *star_btn = make_flat_button(transport_row, NP_SMALL_SIZE, star_cb);
 	np_star_btn = star_btn;
 	np_star_icon = lv_image_create(star_btn);
 	lv_obj_center(np_star_icon);

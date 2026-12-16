@@ -383,11 +383,13 @@ ICONS = [
     # The heart that jumps out when the coffee QR code is closed. 160 px
     # because the animation grows it to 1:1 and no further.
     ("heart.svg", "heart", 160),
-    # Main-menu tiles only (R1.1): white monochrome Metro glyphs at main-menu
-    # size, recoloured by gridpage (white on the coloured tile in metro, the
-    # theme's text colour outside it; entries flagged mono_icon there).
-    # Separate names from the multicolour menu_* PNGs in COLOR_ICONS below,
-    # which the section grids still use untouched.
+    # Main-menu tiles only (R1.1/R2.1): white monochrome Metro glyphs at
+    # main-menu size, recoloured by gridpage (white on the coloured tile in
+    # metro, the theme's text colour outside it; entries flagged mono_icon
+    # there). The SVGs are Material Design Icons (Pictogrammers, Apache-2.0;
+    # see assets/icons/LICENSE-mdi.txt), not hand-drawn. Separate names from
+    # the multicolour menu_* PNGs in COLOR_ICONS below, which the section
+    # grids still use untouched.
     ("metro-music.svg", "menu_metro_music", 128),
     ("metro-streaming.svg", "menu_metro_streaming", 128),
     ("metro-wireless.svg", "menu_metro_wireless", 128),
