@@ -46,8 +46,15 @@ static void action_cb(lv_event_t *e) {
 }
 
 // The two children add_tile() puts on every tile, in the order it makes them.
+// Child 0 is the icon's container, which stretches over the space above the
+// caption and centres the image in it; child 1 is the caption itself.
 #define TILE_ICON_CHILD 0
 #define TILE_LABEL_CHILD 1
+
+static lv_obj_t *tile_icon(lv_obj_t *tile) {
+	lv_obj_t *box = lv_obj_get_child(tile, TILE_ICON_CHILD);
+	return box ? lv_obj_get_child(box, 0) : NULL;
+}
 
 // Metro tile colours, applied by position within the grid. Flat fills only:
 // no texture, shadow or gradient, which is what keeps a tile cheap to draw.
@@ -102,7 +109,7 @@ static void paint_tile(lv_obj_t *tile, int index, bool unavailable, bool mono_ic
 	// it takes the caption's colour instead -- white on the light surface
 	// would vanish; other artwork keeps its own colours (recolour fully off).
 	// keep_color keeps multicolour artwork intact on metro too.
-	lv_obj_t *icon = lv_obj_get_child(tile, TILE_ICON_CHILD);
+	lv_obj_t *icon = tile_icon(tile);
 	bool recolor = !keep_color && (metro || mono_icon);
 	lv_obj_set_style_image_recolor(icon, metro ? lv_color_white() : fg, 0);
 	lv_obj_set_style_image_recolor_opa(icon, recolor ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -229,7 +236,7 @@ void gridpage_refresh_icon_style(void) {
 			bool mono_icon = false;
 			bool keep_color = false;
 			const lv_image_dsc_t *icon = entry_icon(entry, &mono_icon, &keep_color);
-			lv_image_set_src(lv_obj_get_child(tile, TILE_ICON_CHILD), icon);
+			lv_image_set_src(tile_icon(tile), icon);
 			bool unavailable = !entry->target && !entry->action;
 			lv_obj_set_user_data(tile, (void *)tile_mark(i, unavailable, mono_icon, keep_color));
 			paint_tile(tile, i, unavailable, mono_icon, keep_color);
@@ -246,7 +253,7 @@ void gridpage_set_tile(lv_obj_t *grid, int index, const lv_image_dsc_t *icon, co
 		return;
 	}
 	if (icon) {
-		lv_image_set_src(lv_obj_get_child(tile, TILE_ICON_CHILD), icon);
+		lv_image_set_src(tile_icon(tile), icon);
 	}
 	if (label) {
 		lv_label_set_text(lv_obj_get_child(tile, TILE_LABEL_CHILD), tr(label));
@@ -265,10 +272,23 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int w
 	// page has to be draggable, not just the gaps between the tiles.
 	lv_obj_set_event_bubble(tile, true);
 
+	// Column layout: the icon container grows over all the space above the
+	// caption, so the caption always sits at the bottom of the tile whatever
+	// the icon's size and however many lines the label wraps to.
 	lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 	lv_obj_set_style_pad_gap(tile, 8, 0);
 	lv_obj_set_scrollable(tile, false);
+
+	// The icon container has no style of its own: it only carries the artwork
+	// and centres it in the space left above the caption. Not clickable, so a
+	// tap on the picture still reaches the tile button.
+	lv_obj_t *icon_box = lv_obj_create(tile);
+	lv_obj_remove_style_all(icon_box);
+	lv_obj_set_width(icon_box, lv_pct(100));
+	lv_obj_set_flex_grow(icon_box, 1);
+	lv_obj_set_clickable(icon_box, false);
+	lv_obj_set_scrollable(icon_box, false);
 
 	// Tile artwork keeps its own colours off metro, so unlike the interface
 	// glyphs it is not run through the theme's recolour -- unless the entry
@@ -277,18 +297,19 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int w
 	bool mono_icon = false;
 	bool keep_color = false;
 	const lv_image_dsc_t *source = entry_icon(entry, &mono_icon, &keep_color);
-	lv_obj_t *icon = lv_image_create(tile);
+	lv_obj_t *icon = lv_image_create(icon_box);
 	lv_image_set_src(icon, source);
+	lv_obj_center(icon);
 
 	// The caption wraps rather than running out of the tile: a translated label
-	// such as "Album-Interpreten" does not fit on one line. Centred, because a
-	// tile is read as a block under its picture.
+	// such as "Album-Interpreten" does not fit on one line. Anchored to the
+	// tile's bottom-left, independent of the artwork.
 	lv_obj_t *label = lv_label_create(tile);
 	lv_label_set_text(label, tr(entry->label));
 	lv_obj_add_style(label, &theme_style_text, 0);
 	lv_obj_set_style_text_font(label, &font_ui_24_bold, 0);
 	lv_obj_set_width(label, lv_pct(100));
-	lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
 
 	bool unavailable = !entry->target && !entry->action;
 	if (entry->target) {
