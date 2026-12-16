@@ -111,6 +111,16 @@ bool coverloader_take_player_id(uint64_t *id, bool *finished);
 // job, and a newer request replaces one not yet started.
 void coverloader_prefetch_player(const char *path, int cover_w, int cover_h);
 
+// The neighbour a swipe is heading to (next or previous track): its cover
+// and blurred backdrop, asked for once when a horizontal drag engages and
+// collected while the finger is still down, so the incoming sleeve and its
+// backdrop can ride in beside the outgoing one. Its own job, like the
+// player's: behind the player's own artwork in priority, ahead of every
+// list thumbnail, newest request wins and a release abandons the rest.
+void coverloader_request_player_neighbour(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h);
+bool coverloader_take_player_neighbour(cover_image_t *cover, cover_image_t *backdrop, bool *finished);
+void coverloader_release_player_neighbour(void);
+
 // ---------------------------------------------------------------------------
 // The screensaver's photograph -- the full-screen picture and the blurred block
 // over its lower part.
