@@ -1216,10 +1216,13 @@ bool cover_page_tone(const cover_image_t *cover, int light_from, uint32_t *tone,
 // Same bins, same weighting, no extra pass over a decoded buffer and nothing
 // allocated. The winning colour then goes through cover_accent_normalize(),
 // the shared contrast helper: saturation raised to >= ~0.55 and WCAG relative
-// luminance moved to ~0.179 while the hue stays put. A sleeve with too little
-// colour in it -- grey, monochrome, or a few coloured specks on a grey ground
-// -- has no accent: false, and *accent left 0, so the caller keeps the
-// theme's own.
+// luminance moved to ~0.179 while the hue stays put. Achromatic ground
+// does not vote against the colour there is: a near-black or near-white
+// sleeve with a coloured detail takes that detail's family, because every
+// proportion below is of the coloured samples, not of all samples. Only a
+// sleeve with too few coloured samples in absolute terms -- grey,
+// monochrome, black or white through and through -- has no accent: false,
+// and *accent left 0, so the caller keeps the theme's own.
 //
 // The methods follow Google's Material 3 / Material You dynamic-colour
 // scheme generation (m3.material.io/styles/color/system; the
@@ -1231,14 +1234,16 @@ bool cover_page_tone(const cover_image_t *cover, int light_from, uint32_t *tone,
 //   Dominant: the family with the most pixels, saturation aside -- the
 //     largest colour cluster a quantizer would report for the image.
 //   Content: MCU's Score.score() (typescript/score/score.ts in
-//     material-color-utilities): proportion of the image in the hue family
-//     (excited over its neighbouring bins, as MCU excites a hue over
-//     +-15 degrees) weighted 0.7, plus (chroma - 48) weighted 0.1 below the
-//     target chroma and 0.3 above it -- with the family's HSV saturation
+//     material-color-utilities): proportion of the coloured samples in the
+//     hue family (excited over its neighbouring bins, as MCU excites a hue
+//     over +-15 degrees) weighted 0.7, plus (chroma - 48) weighted 0.1 below
+//     the target chroma and 0.3 above it -- with the family's HSV saturation
 //     standing in for HCT chroma. SchemeContent/SchemeFidelity likewise keep
 //     the source hue and chroma and place a tonal value; here
 //     cover_accent_normalize() places luminance at the contrast optimum.
-#define COVER_ACCENT_MIN_SHARE 8 // family/colour must be at least 1/8 of sampled pixels
+#define COVER_ACCENT_MIN_SHARE 8	   // family must be at least 1/8 of the coloured samples
+#define COVER_ACCENT_MIN_COLOURED 16 // absolute floor: fewer coloured samples than this is noise
+#define COVER_ACCENT_MIN_DIV 256	   // and coloured must reach 1/256 of all samples (anti-noise)
 
 // -- Shared accent contrast (R5.3) ------------------------------------------
 //
@@ -1406,7 +1411,11 @@ uint32_t cover_accent_foreground(uint32_t rgb) {
 	return on_black >= on_white ? 0x000000u : 0xFFFFFFu;
 }
 
-bool cover_page_accent(const cover_image_t *cover, uint32_t *accent) {
+// The extraction under one method, snapshotted by the caller: the accent
+// and the method stamped beside it (cover_image_t.accent_method, the
+// cover_colours key) must be the same snapshot, never two reads of the
+// setting that could disagree across a change made on the other thread.
+static bool cover_page_accent_for(const cover_image_t *cover, cover_accent_method_t method, uint32_t *accent) {
 	if (!accent) {
 		return false;
 	}
@@ -1452,8 +1461,13 @@ bool cover_page_accent(const cover_image_t *cover, uint32_t *accent) {
 			bin->count++;
 		}
 	}
-	if (!samples || coloured * COVER_ACCENT_MIN_SHARE < samples) {
-		return false; // grey sleeve, specks aside
+	// Too little colour to name a family: none at all (grey, black or white
+	// through and through), below the absolute floor, or below a whisper of
+	// all samples. Achromatic samples otherwise stay out of every proportion
+	// below -- they say nothing about which colour the sleeve has.
+	if (!coloured || coloured < COVER_ACCENT_MIN_COLOURED ||
+		coloured * COVER_ACCENT_MIN_DIV < samples) {
+		return false;
 	}
 
 	// The winning family, centred on each bin as in cover_page_tone(). What
@@ -1464,7 +1478,6 @@ bool cover_page_accent(const cover_image_t *cover, uint32_t *accent) {
 	uint64_t best_score = 0;
 	unsigned best_count = 0;
 	float best_mcu = -1000000.0f; // any family wins once, however poor its score
-	cover_accent_method_t method = cover_accent_method_get();
 	for (int i = 0; i < TONE_BINS; i++) {
 		uint64_t score = 0;
 		unsigned count = 0;
@@ -1496,7 +1509,7 @@ bool cover_page_accent(const cover_image_t *cover, uint32_t *accent) {
 				}
 			}
 			float chroma_weight = sat_pct < 48.0f ? 0.1f : 0.3f;
-			float mcu = (float)count / (float)samples * 100.0f * 0.7f +
+			float mcu = (float)count / (float)coloured * 100.0f * 0.7f +
 						(sat_pct - 48.0f) * chroma_weight;
 			better = mcu > best_mcu || (mcu == best_mcu && count > best_count);
 			if (better) {
@@ -1524,8 +1537,8 @@ bool cover_page_accent(const cover_image_t *cover, uint32_t *accent) {
 		weight += bin->weight;
 		count += bin->count;
 	}
-	if (!weight || count * COVER_ACCENT_MIN_SHARE < samples) {
-		return false;
+	if (!weight || count * COVER_ACCENT_MIN_SHARE < coloured) {
+		return false; // the winning family is a sliver even of the colour there is
 	}
 	unsigned r = (unsigned)(ar / weight), g = (unsigned)(ag / weight), b = (unsigned)(ab / weight);
 	unsigned hi = r > g ? (r > b ? r : b) : (g > b ? g : b);
@@ -1542,6 +1555,10 @@ bool cover_page_accent(const cover_image_t *cover, uint32_t *accent) {
 	return true;
 }
 
+bool cover_page_accent(const cover_image_t *cover, uint32_t *accent) {
+	return cover_page_accent_for(cover, cover_accent_method_get(), accent);
+}
+
 uint32_t cover_accent_of(const cover_image_t *cover) {
 	if (!cover) {
 		return 0;
@@ -1556,7 +1573,7 @@ uint32_t cover_accent_of(const cover_image_t *cover) {
 	// exactly as the loader thread fills them in (cover_tone_attach()).
 	uint32_t accent = 0;
 	cover_image_t *img = (cover_image_t *)cover;
-	if (cover_page_accent(cover, &accent)) {
+	if (cover_page_accent_for(cover, method, &accent)) {
 		img->accent = accent;
 		img->has_accent = true;
 	} else {
@@ -3218,21 +3235,26 @@ static void player_cover_store(uint64_t id, int w, int h, const cover_image_t *i
 // 4: the accent method is selectable and luminance is normalised to ~0.179
 // (maximum mutual contrast), and the method is part of the key below, so a
 // row holds the accent of one method only.
-#define COVER_TONE_EPOCH 4
+// 5: proportions are of the coloured samples, so achromatic sleeves no
+// longer miss an accent their coloured detail carries (and vice versa rows
+// that held has_accent=false for them must miss once).
+#define COVER_TONE_EPOCH 5
 #define COVER_TONE_MAX_ROWS 20000
 #define COVER_TONE_PRUNE_EVERY 256
 
-static void cover_tone_key(char *out, size_t out_size, uint64_t id) {
+static void cover_tone_key(char *out, size_t out_size, uint64_t id, cover_accent_method_t method) {
 	// The accent method in the key: the stored accent is only valid for the
 	// method it was extracted with, so each method keeps its own row (the
-	// tone beside it is simply worked out again with it).
-	snprintf(out, out_size, "%016llx|%d|%d|%d", (unsigned long long)id, COVER_PAGE_LIGHT_FROM,
-			 COVER_TONE_EPOCH, (int)cover_accent_method_get());
+	// tone beside it is simply worked out again with it). Taken as a
+	// parameter so the stamp beside the row is the snapshot the key used.
+	snprintf(out, out_size, "%016llx|%d|%d|%d", (unsigned long long)id, COVER_PAGE_LIGHT_FROM, COVER_TONE_EPOCH,
+			 (int)method);
 }
 
 static bool cover_tone_load(uint64_t id, cover_image_t *img) {
+	cover_accent_method_t method = cover_accent_method_get();
 	char key[64];
-	cover_tone_key(key, sizeof(key), id);
+	cover_tone_key(key, sizeof(key), id, method);
 	bool hit = false;
 	pthread_mutex_lock(&thumb_db_lock);
 	sqlite3_stmt *stmt = NULL;
@@ -3247,7 +3269,7 @@ static bool cover_tone_load(uint64_t id, cover_image_t *img) {
 			img->has_tone = true;
 			img->accent = (uint32_t)sqlite3_column_int64(stmt, 3);
 			img->has_accent = sqlite3_column_int(stmt, 4) != 0;
-			img->accent_method = (uint8_t)cover_accent_method_get(); // the key's method
+			img->accent_method = (uint8_t)method; // the key's method, snapshotted above
 			hit = true;
 		}
 		sqlite3_finalize(stmt);
@@ -3259,7 +3281,7 @@ static bool cover_tone_load(uint64_t id, cover_image_t *img) {
 static void cover_tone_store(uint64_t id, const cover_image_t *img) {
 	static unsigned stores;
 	char key[64];
-	cover_tone_key(key, sizeof(key), id);
+	cover_tone_key(key, sizeof(key), id, (cover_accent_method_t)img->accent_method);
 	pthread_mutex_lock(&thumb_db_lock);
 	sqlite3_stmt *stmt = NULL;
 	if (thumb_db && sqlite3_prepare_v2(thumb_db,
@@ -3294,10 +3316,11 @@ static void cover_tone_store(uint64_t id, const cover_image_t *img) {
 // picture and written down. An id of 0 is a picture the id does not describe,
 // whose colour is worked out and not kept.
 static void cover_tone_attach(uint64_t id, cover_image_t *img) {
+	cover_accent_method_t method = cover_accent_method_get(); // one snapshot for extraction + stamp
 	img->has_tone = false;
 	img->has_accent = false;
 	img->accent = 0;
-	img->accent_method = (uint8_t)cover_accent_method_get();
+	img->accent_method = (uint8_t)method;
 	if (!img->pixels) {
 		return;
 	}
@@ -3317,11 +3340,11 @@ static void cover_tone_attach(uint64_t id, cover_image_t *img) {
 	// The accent alongside, worked out here on the loader thread with the tone
 	// it is kept beside -- never later, on the interface thread, per frame.
 	uint32_t accent = 0;
-	if (cover_page_accent(img, &accent)) {
+	if (cover_page_accent_for(img, method, &accent)) {
 		img->accent = accent;
 		img->has_accent = true;
 	}
-	img->accent_method = (uint8_t)cover_accent_method_get();
+	img->accent_method = (uint8_t)method;
 	if (id) {
 		cover_tone_store(id, img);
 	}
