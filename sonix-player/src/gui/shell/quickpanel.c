@@ -78,13 +78,14 @@
 #define NP_SKIP_SIZE 44	 // prev/next
 #define NP_SMALL_SIZE 33 // repeat/star, the ends of the single transport row
 #define NP_TRANSPORT_GAP 5
-#define NP_INFO_GAP 10 // vertical: title / artist (transport adds NP_TRANSPORT_PAD_TOP)
-#define NP_TRANSPORT_PAD_TOP 3 // artist -> transport = NP_INFO_GAP + this = 13
+#define NP_INFO_GAP 10		   // vertical: title / artist
+#define NP_TRANSPORT_PAD_TOP 10 // cover/text block -> the controls under it
+// Card column: cover and text block above, full-width controls row below.
 // R2.2 fit, inner card 410x294 (R1) / 410x254 (R3PII), i.e. outer 450 wide minus
-// 2*CARD_PADDING: W 152+20+238=410, so the info column is 238 px wide; cover
-// 152 <= 450/2. One transport row: 33+5+44+5+52+5+44+5+33=226 <= 238.
-// H: 2 text lines (~28 each) + 10 + 13 + 52 = ~131 <= 254 (cover 152 too),
-// with slack, even less HANDLE_ROOM. The info column is centred vertically.
+// 2*CARD_PADDING: W 152+20+238=410 for the top block, so the info column is
+// 238 px wide; controls row 33+5+44+5+52+5+44+5+33=226 <= 410, centred.
+// H: cover block 152 + 10 + controls 52 = 214 <= 230 (254 minus HANDLE_ROOM 24).
+// Two text lines fit beside the cover even at Large text size.
 #define HANDLE_ROOM 24	// added under the slider when the card has a handle
 #define BRIGHT_ROW_H 44
 // The dimmest backlight level on the slider: 0 would put the backlight out.
@@ -379,7 +380,7 @@ static void refresh_now_playing_card(void) {
 
 	// A live stream cannot be paused, so on a radio the button becomes the stop
 	// the player also shows.
-	const lv_image_dsc_t *glyph = state.status == AUDIO_STATUS_PLAYING ? &icon_pause_large : &icon_play_large;
+	const lv_image_dsc_t *glyph = state.status == AUDIO_STATUS_PLAYING ? &icon_pause : &icon_play;
 	if (state.live && state.status == AUDIO_STATUS_PLAYING) {
 		glyph = &icon_stop;
 	}
@@ -1994,11 +1995,12 @@ static lv_obj_t *make_flat_button(lv_obj_t *parent, int size, lv_event_cb_t cb) 
 	return btn;
 }
 
-// The now-playing card above its buttons -- the title, the artist and the space
-// over them -- is the way to the player: the sheet goes away and the player
-// comes up, as from the Music page. A tap only: a press that moved the sheet is
-// not one, as for the sheet's other tap targets. Taps on the row of buttons are
-// the buttons' own, and those between them, bubbled up from the row, are nobody's.
+// The now-playing card above its buttons -- the cover, the title, the artist
+// and the space around them -- is the way to the player: the sheet goes away
+// and the player comes up, as from the Music page. A tap only: a press that
+// moved the sheet is not one, as for the sheet's other tap targets. Taps on the
+// full-width strip of buttons under the cover block are the buttons' own, and
+// those between them, bubbled up from the row, are nobody's.
 static void np_card_clicked_cb(lv_event_t *e) {
 	if (press_dragged) {
 		return;
@@ -2013,7 +2015,7 @@ static void np_card_clicked_cb(lv_event_t *e) {
 		lv_indev_get_point(indev, &p);
 		lv_obj_get_coords(np_transport, &row);
 		if (p.x >= row.x1 && p.x <= row.x2 && p.y >= row.y1 && p.y <= row.y2) {
-			return; // on the transport itself: the cover and empty card open Now Playing
+			return; // on the transport itself: the cover/text block opens Now Playing
 		}
 	}
 
@@ -2308,16 +2310,29 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_shadow_width(expand_pill, 0, 0);
 	lv_obj_set_clickable(expand_pill, false);
 
-	// --- Second card: cover on the left, what is playing on the right. ---
+	// --- Second card: cover + text block on top, controls strip below. ---
 	np_card = make_card(panel, card_w, card_h, top_inset + card_h + CARD_GAP);
-	lv_obj_set_flex_flow(np_card, LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(np_card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_column(np_card, NP_COVER_GAP, 0);
+	lv_obj_set_flex_flow(np_card, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(np_card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_row(np_card, NP_TRANSPORT_PAD_TOP, 0);
 	lv_obj_add_event_cb(np_card, np_card_clicked_cb, LV_EVENT_CLICKED, NULL);
+
+	// The top block: cover on the left, title and artist on the right.
+	lv_obj_t *np_top = lv_obj_create(np_card);
+	lv_obj_set_size(np_top, lv_pct(100), NP_COVER_SIZE);
+	lv_obj_set_style_bg_opa(np_top, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(np_top, 0, 0);
+	lv_obj_set_style_pad_all(np_top, 0, 0);
+	lv_obj_set_style_pad_column(np_top, NP_COVER_GAP, 0);
+	lv_obj_set_scrollable(np_top, false);
+	lv_obj_set_clickable(np_top, false);
+	lv_obj_set_event_bubble(np_top, true);
+	lv_obj_set_flex_flow(np_top, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(np_top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
 	// The cover: a fixed square whose background is the no-artwork fallback.
 	// Takes no press itself, so a tap on it bubbles to the card (Now Playing).
-	np_cover_box = lv_obj_create(np_card);
+	np_cover_box = lv_obj_create(np_top);
 	lv_obj_set_size(np_cover_box, NP_COVER_SIZE, NP_COVER_SIZE);
 	lv_obj_set_style_bg_color(np_cover_box, theme()->cover_bg, 0);
 	theme_set_radius(np_cover_box, 4, 0);
@@ -2333,9 +2348,9 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_clickable(np_cover, false);
 	lv_obj_set_hidden(np_cover, true);
 
-	// The info column beside it: the card's inner width minus the cover and
-	// the gap (238 px on the R1's 450 px card, was 218 before R1.2).
-	lv_obj_t *np_info = lv_obj_create(np_card);
+	// The info column beside the cover: the card's inner width minus the cover
+	// and the gap (238 px on the R1's 450 px card), inside the cover block.
+	lv_obj_t *np_info = lv_obj_create(np_top);
 	lv_obj_set_size(np_info, card_w - 2 * CARD_PADDING - NP_COVER_SIZE - NP_COVER_GAP, lv_pct(100));
 	lv_obj_set_style_bg_opa(np_info, LV_OPA_TRANSP, 0);
 	lv_obj_set_style_border_width(np_info, 0, 0);
@@ -2368,23 +2383,23 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_text_align(np_artist, LV_TEXT_ALIGN_LEFT, 0);
 	scrolltext_apply(np_artist);
 
-	// np_transport wraps the single button row, so the card-click guard
-	// (taps at or below its top are the buttons') covers every button.
-	lv_obj_t *transport = lv_obj_create(np_info);
+	// np_transport wraps the single button row under the cover/text block, so
+	// the card-click guard (taps at or below its top are the buttons') covers
+	// the whole bottom strip of the card.
+	lv_obj_t *transport = lv_obj_create(np_card);
 	np_transport = transport;
 	lv_obj_set_size(transport, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_opa(transport, 0, 0);
 	lv_obj_set_style_border_width(transport, 0, 0);
 	lv_obj_set_style_pad_all(transport, 0, 0);
-	lv_obj_set_style_pad_top(transport, NP_TRANSPORT_PAD_TOP, 0);
 	lv_obj_set_scrollable(transport, false);
 	lv_obj_set_event_bubble(transport, true);
 	lv_obj_set_flex_flow(transport, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(transport, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_row(transport, NP_TRANSPORT_GAP, 0);
 
-	// One row for all five buttons (repeat, prev, play, next, star):
-	// 33+44+52+44+33 plus 4 gaps of 5 = 226, inside the 238 px column.
+	// One full-width row for all five buttons (repeat, prev, play, next,
+	// star): 33+44+52+44+33 plus 4 gaps of 5 = 226, centred in the 410 px strip.
 	lv_obj_t *transport_row = lv_obj_create(transport);
 	lv_obj_set_size(transport_row, lv_pct(100), NP_PLAY_SIZE);
 	lv_obj_set_style_bg_opa(transport_row, 0, 0);
