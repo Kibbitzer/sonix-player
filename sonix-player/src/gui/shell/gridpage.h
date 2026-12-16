@@ -24,6 +24,12 @@ typedef struct {
 	// Checked only when `target` is NULL; entries that set neither are the
 	// dimmed not-yet-available tiles.
 	void (*action)(void);
+
+	// The icon is a white monochrome bitmap with no colours of its own (the
+	// main-menu Metro glyphs): on a metro tile it is recoloured white, off
+	// metro it takes the theme's text colour. Tiles without the flag keep
+	// their artwork's own colours off metro, as before.
+	bool mono_icon;
 } grid_entry_t;
 
 // Fills `screen` with a `columns` x `rows` grid of tiles sized from the config.

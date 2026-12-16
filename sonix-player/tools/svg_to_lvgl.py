@@ -16,7 +16,7 @@ Two kinds of icon come out of this:
     draw time via `lv_obj_set_style_image_recolor()`, so the same bitmap serves
     an active and an inactive button.
   * PNGs are emitted with their own colours intact, for artwork that is not a
-    single-colour glyph -- the main menu tiles.
+    single-colour glyph -- the section tiles.
 """
 
 import os
@@ -383,6 +383,17 @@ ICONS = [
     # The heart that jumps out when the coffee QR code is closed. 160 px
     # because the animation grows it to 1:1 and no further.
     ("heart.svg", "heart", 160),
+    # Main-menu tiles only (R1.1): white monochrome Metro glyphs at main-menu
+    # size, recoloured by gridpage (white on the coloured tile in metro, the
+    # theme's text colour outside it; entries flagged mono_icon there).
+    # Separate names from the multicolour menu_* PNGs in COLOR_ICONS below,
+    # which the section grids still use untouched.
+    ("metro-music.svg", "menu_metro_music", 128),
+    ("metro-streaming.svg", "menu_metro_streaming", 128),
+    ("metro-wireless.svg", "menu_metro_wireless", 128),
+    ("metro-audiobooks.svg", "menu_metro_audiobooks", 128),
+    ("metro-more.svg", "menu_metro_more", 128),
+    ("metro-settings.svg", "menu_metro_settings", 128),
 ]
 
 # Main menu and section tiles, which keep their own colours and are therefore

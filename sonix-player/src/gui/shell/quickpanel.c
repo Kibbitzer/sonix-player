@@ -72,8 +72,17 @@
 #define CARD_TOP_GAP 12 // between the status bar and the first card
 #define CARD_GAP 16	   // between the two cards
 #define CARD_ROW_GAP 12 // between the blocks inside the controls card
-#define NP_COVER_SIZE 176
-#define NP_COVER_GAP 16 // between the now-playing cover and its info column
+#define NP_COVER_SIZE 160
+#define NP_COVER_GAP 12 // between the now-playing cover and its info column
+#define NP_PLAY_SIZE 56
+#define NP_SKIP_SIZE 48	 // prev/next
+#define NP_SECONDARY_SIZE 40 // repeat/star
+#define NP_TRANSPORT_GAP 6
+#define NP_INFO_GAP 4 // vertical: title / artist / transport
+// R1.2 fit, inner card 410x294 (R1) / 410x254 (R3PII), i.e. outer 450 wide minus
+// 2*CARD_PADDING: W 160+12+238=410 (info was 218, now wider); cover 160 <= 450/2.
+// Main row 48+6+56+6+48=164 <= 238; secondary 40+6+40=86 <= 238.
+// H 2 text lines + 4+4 + (56+6+40) fits 254 with slack, even less HANDLE_ROOM.
 #define HANDLE_ROOM 24	// added under the slider when the card has a handle
 #define BRIGHT_ROW_H 44
 // The dimmest backlight level on the slider: 0 would put the backlight out.
@@ -2328,7 +2337,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_hidden(np_cover, true);
 
 	// The info column beside it: the card's inner width minus the cover and
-	// the gap (218 px on the R1's 450 px card).
+	// the gap (238 px on the R1's 450 px card, was 218 before R1.2).
 	lv_obj_t *np_info = lv_obj_create(np_card);
 	lv_obj_set_size(np_info, card_w - 2 * CARD_PADDING - NP_COVER_SIZE - NP_COVER_GAP, lv_pct(100));
 	lv_obj_set_style_bg_opa(np_info, LV_OPA_TRANSP, 0);
@@ -2339,7 +2348,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_event_bubble(np_info, true);
 	lv_obj_set_flex_flow(np_info, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(np_info, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_row(np_info, 6, 0);
+	lv_obj_set_style_pad_row(np_info, NP_INFO_GAP, 0);
 
 	// Title and artist scroll when too long, the same treatment as the
 	// player's now-playing lines. Each is exactly one line of its own font
@@ -2348,9 +2357,9 @@ void quickpanel_init(gui_config_t *cfg) {
 	// soon as the text size was Large.
 	np_title = lv_label_create(np_info);
 	lv_obj_set_width(np_title, lv_pct(100));
-	lv_obj_set_height(np_title, lv_font_get_line_height(&font_ui_26));
+	lv_obj_set_height(np_title, lv_font_get_line_height(&font_ui_22));
 	lv_obj_add_style(np_title, &theme_style_text, 0);
-	lv_obj_set_style_text_font(np_title, &font_ui_26, 0);
+	lv_obj_set_style_text_font(np_title, &font_ui_22, 0);
 	lv_obj_set_style_text_align(np_title, LV_TEXT_ALIGN_LEFT, 0);
 	scrolltext_apply(np_title);
 
@@ -2374,12 +2383,12 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_event_bubble(transport, true);
 	lv_obj_set_flex_flow(transport, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(transport, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_row(transport, 4, 0);
+	lv_obj_set_style_pad_row(transport, NP_TRANSPORT_GAP, 0);
 
-	// Sized for the column: 60+72+60 plus gaps in 218. Repeat and star would
+	// Sized for the column: 48+56+48 plus gaps in 238. Repeat and star would
 	// not fit this row, so they take the short row under it.
 	lv_obj_t *transport_row = lv_obj_create(transport);
-	lv_obj_set_size(transport_row, lv_pct(100), 72);
+	lv_obj_set_size(transport_row, lv_pct(100), NP_PLAY_SIZE);
 	lv_obj_set_style_bg_opa(transport_row, 0, 0);
 	lv_obj_set_style_border_width(transport_row, 0, 0);
 	lv_obj_set_style_pad_all(transport_row, 0, 0);
@@ -2387,9 +2396,9 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_event_bubble(transport_row, true);
 	lv_obj_set_flex_flow(transport_row, LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(transport_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_column(transport_row, 8, 0);
+	lv_obj_set_style_pad_column(transport_row, NP_TRANSPORT_GAP, 0);
 
-	lv_obj_t *prev_btn = make_flat_button(transport_row, 60, prev_cb);
+	lv_obj_t *prev_btn = make_flat_button(transport_row, NP_SKIP_SIZE, prev_cb);
 	np_prev_btn = prev_btn;
 	np_star_icon = NULL; // really created further down, once the star button exists
 	lv_obj_t *prev_icon = lv_image_create(prev_btn);
@@ -2401,7 +2410,7 @@ void quickpanel_init(gui_config_t *cfg) {
 
 	// The play disc keeps the neutral circle colour the other round controls use;
 	// the white disc belongs over artwork, not on a card that follows the theme.
-	lv_obj_t *play_btn = make_flat_button(transport_row, 72, play_cb);
+	lv_obj_t *play_btn = make_flat_button(transport_row, NP_PLAY_SIZE, play_cb);
 	lv_obj_set_style_radius(play_btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_add_style(play_btn, &theme_style_switch, 0);
 	lv_obj_set_style_bg_opa(play_btn, LV_OPA_COVER, 0);
@@ -2410,7 +2419,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_add_style(np_play_icon, &theme_style_icon, 0);
 	lv_obj_center(np_play_icon);
 
-	lv_obj_t *next_btn = make_flat_button(transport_row, 60, next_cb);
+	lv_obj_t *next_btn = make_flat_button(transport_row, NP_SKIP_SIZE, next_cb);
 	np_next_btn = next_btn;
 	lv_obj_t *next_icon = lv_image_create(next_btn);
 	// The look of the three while a station connects; see the refresh.
@@ -2427,7 +2436,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	// refresh hides whole when both are gone (a book).
 	lv_obj_t *secondary = lv_obj_create(transport);
 	np_secondary = secondary;
-	lv_obj_set_size(secondary, lv_pct(100), 48);
+	lv_obj_set_size(secondary, lv_pct(100), NP_SECONDARY_SIZE);
 	lv_obj_set_style_bg_opa(secondary, 0, 0);
 	lv_obj_set_style_border_width(secondary, 0, 0);
 	lv_obj_set_style_pad_all(secondary, 0, 0);
@@ -2435,14 +2444,14 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_event_bubble(secondary, true);
 	lv_obj_set_flex_flow(secondary, LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(secondary, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_column(secondary, 8, 0);
+	lv_obj_set_style_pad_column(secondary, NP_TRANSPORT_GAP, 0);
 
-	lv_obj_t *repeat_btn = make_flat_button(secondary, 48, repeat_cb);
+	lv_obj_t *repeat_btn = make_flat_button(secondary, NP_SECONDARY_SIZE, repeat_cb);
 	np_repeat_btn = repeat_btn;
 	np_repeat_icon = lv_image_create(repeat_btn);
 	lv_obj_center(np_repeat_icon);
 
-	lv_obj_t *star_btn = make_flat_button(secondary, 48, star_cb);
+	lv_obj_t *star_btn = make_flat_button(secondary, NP_SECONDARY_SIZE, star_cb);
 	np_star_btn = star_btn;
 	np_star_icon = lv_image_create(star_btn);
 	lv_obj_center(np_star_icon);

@@ -61,18 +61,20 @@ static const lv_color_t METRO_TILE_COLORS[] = {
 };
 #define METRO_TILE_COLOR_COUNT (sizeof(METRO_TILE_COLORS) / sizeof(METRO_TILE_COLORS[0]))
 
-// What paint_tile() needs to repaint a tile later is its index and whether it
-// is a not-yet-available tile. The tile button carries no other user data, so
-// both ride there: index + 1 in the low bits, the flag in the top bit (0
-// remaining means "unset", painted by position in the grid).
+// What paint_tile() needs to repaint a tile later is its index, whether it
+// is a not-yet-available tile and whether its icon is a monochrome bitmap to
+// recolour (grid_entry_t.mono_icon). The tile button carries no other user
+// data, so all of it rides there: index + 1 in the low bits, the flags in the
+// top bits (0 remaining means "unset", painted by position in the grid).
 #define TILE_UNAVAILABLE_FLAG ((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 1))
+#define TILE_MONO_FLAG ((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 2))
 
 // (Re)paints one tile for the theme in force. Colours are set explicitly in
 // both modes -- surface/surface_pressed outside metro, the tile colour
 // (pressed keeps it, so the tile does not flash grey under a finger) inside
 // it -- so the same call walks a tile back from metro to dark/light when the
 // refresh callback runs on a switch.
-static void paint_tile(lv_obj_t *tile, int index, bool unavailable) {
+static void paint_tile(lv_obj_t *tile, int index, bool unavailable, bool mono_icon) {
 	bool metro = theme_is_metro();
 
 	lv_color_t bg = theme()->surface;
@@ -89,11 +91,13 @@ static void paint_tile(lv_obj_t *tile, int index, bool unavailable) {
 	lv_obj_set_style_bg_color(tile, bg, 0);
 	lv_obj_set_style_bg_color(tile, pressed, LV_STATE_PRESSED);
 
-	// The glyph is recoloured white on metro so it reads on any tile colour;
-	// outside metro the artwork keeps its own colours (recolour fully off).
+	// The glyph is recoloured white on metro so it reads on any tile colour.
+	// Outside metro a monochrome bitmap (mono_icon) has no colours to keep, so
+	// it takes the caption's colour instead -- white on the light surface
+	// would vanish; other artwork keeps its own colours (recolour fully off).
 	lv_obj_t *icon = lv_obj_get_child(tile, TILE_ICON_CHILD);
-	lv_obj_set_style_image_recolor(icon, lv_color_white(), 0);
-	lv_obj_set_style_image_recolor_opa(icon, metro ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+	lv_obj_set_style_image_recolor(icon, metro ? lv_color_white() : fg, 0);
+	lv_obj_set_style_image_recolor_opa(icon, (metro || mono_icon) ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
 
 	lv_obj_set_style_text_color(lv_obj_get_child(tile, TILE_LABEL_CHILD), fg, 0);
 }
@@ -117,11 +121,13 @@ static void tiles_refresh_cb(void) {
 			uintptr_t mark = (uintptr_t)lv_obj_get_user_data(tile);
 			int index = i;
 			bool unavailable = false;
+			bool mono_icon = false;
 			if (mark) {
-				index = (int)(mark & ~TILE_UNAVAILABLE_FLAG) - 1;
+				index = (int)(mark & ~(TILE_UNAVAILABLE_FLAG | TILE_MONO_FLAG)) - 1;
 				unavailable = (mark & TILE_UNAVAILABLE_FLAG) != 0;
+				mono_icon = (mark & TILE_MONO_FLAG) != 0;
 			}
-			paint_tile(tile, index, unavailable);
+			paint_tile(tile, index, unavailable, mono_icon);
 		}
 	}
 }
@@ -184,8 +190,10 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int w
 	lv_obj_set_style_pad_gap(tile, 8, 0);
 	lv_obj_set_scrollable(tile, false);
 
-	// The tile artwork keeps its own colours, so unlike the interface glyphs it
-	// is not run through the theme's recolour.
+	// Tile artwork keeps its own colours off metro, so unlike the interface
+	// glyphs it is not run through the theme's recolour -- unless the entry
+	// is flagged mono_icon, in which case paint_tile() recolours it (see
+	// grid_entry_t.mono_icon).
 	lv_obj_t *icon = lv_image_create(tile);
 	lv_image_set_src(icon, entry->icon);
 
@@ -214,8 +222,11 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int w
 	if (unavailable) {
 		mark |= TILE_UNAVAILABLE_FLAG;
 	}
+	if (entry->mono_icon) {
+		mark |= TILE_MONO_FLAG;
+	}
 	lv_obj_set_user_data(tile, (void *)mark);
-	paint_tile(tile, index, unavailable);
+	paint_tile(tile, index, unavailable, entry->mono_icon);
 }
 
 void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t *entries, int count, int columns,
