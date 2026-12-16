@@ -3443,6 +3443,237 @@ static void cover_highlight_sync(void) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Cover slide on a gesture track change (R5.2)
+//
+// Only the artwork layer moves and fades: cover_img, or Studio's own sleeve.
+// The panel, its letters and the controls stay put. A drag follows the finger
+// with resistance and snaps back below the commit threshold; a committed
+// swipe slides the old sleeve out in the swipe direction and the new one in
+// from the opposite side when apply_cover_result() lands it.
+// ---------------------------------------------------------------------------
+#define COVER_FX_DRAG_RESIST_NUM 35
+#define COVER_FX_DRAG_RESIST_DEN 100
+#define COVER_FX_DRAG_MAX 60
+#define COVER_FX_DRAG_MIN_OPA 190
+#define COVER_FX_DRAG_MIN_SCALE 240
+#define COVER_FX_SNAP_MS 150
+#define COVER_FX_OUT_MS 170
+#define COVER_FX_OUT_PX 110
+#define COVER_FX_IN_MS 200
+#define COVER_FX_IN_PX 100
+#define COVER_FX_IN_OPA LV_OPA_20
+#define COVER_FX_FADE_MS 160
+
+typedef struct {
+	lv_obj_t *obj;
+	int32_t from_x, to_x;
+	int32_t from_opa, to_opa;
+	int32_t from_scale, to_scale;
+	unsigned epoch;
+	bool active;
+} cover_fx_anim_t;
+
+static cover_fx_anim_t cover_fx_anim;
+static bool cover_fx_pending;
+static int cover_fx_pending_dir; // +1 next, -1 previous
+static bool cover_fx_expect_refresh;
+static unsigned cover_fx_epoch;
+static unsigned cover_refresh_seq; // bumped at every refresh_cover()
+
+static bool cover_fx_allowed(void) { return !lyrics_now && lyrics_progress == 0; }
+
+static lv_obj_t *cover_fx_art(void) {
+	if (layout_studio_now) {
+		return studio_cover;
+	}
+	return cover_img;
+}
+
+static lv_obj_t *cover_fx_placeholder(void) {
+	if (layout_studio_now) {
+		return studio_empty;
+	}
+	return cover_placeholder_icon;
+}
+
+static void cover_fx_reset_obj(lv_obj_t *obj) {
+	if (!obj) {
+		return;
+	}
+	lv_obj_remove_local_style_prop(obj, LV_STYLE_TRANSLATE_X, 0);
+	lv_obj_remove_local_style_prop(obj, LV_STYLE_OPA, 0);
+	lv_obj_remove_local_style_prop(obj, LV_STYLE_TRANSFORM_SCALE_X, 0);
+	lv_obj_remove_local_style_prop(obj, LV_STYLE_TRANSFORM_SCALE_Y, 0);
+}
+
+static void cover_fx_reset_all(void) {
+	cover_fx_reset_obj(cover_img);
+	cover_fx_reset_obj(studio_cover);
+	cover_fx_reset_obj(studio_empty);
+	cover_fx_reset_obj(cover_placeholder_icon);
+}
+
+static void cover_fx_apply(lv_obj_t *obj, int32_t x, int32_t opa, int32_t scale) {
+	if (!obj) {
+		return;
+	}
+	lv_obj_set_style_translate_x(obj, x, 0);
+	lv_obj_set_style_opa(obj, (lv_opa_t)opa, 0);
+	lv_obj_set_style_transform_scale_x(obj, scale, 0);
+	lv_obj_set_style_transform_scale_y(obj, scale, 0);
+}
+
+static void cover_fx_exec(void *var, int32_t v) {
+	cover_fx_anim_t *fx = (cover_fx_anim_t *)var;
+	if (!fx->obj || fx->epoch != cover_fx_epoch) {
+		return;
+	}
+	int32_t x = fx->from_x + (fx->to_x - fx->from_x) * v / 1000;
+	int32_t opa = fx->from_opa + (fx->to_opa - fx->from_opa) * v / 1000;
+	int32_t scale = fx->from_scale + (fx->to_scale - fx->from_scale) * v / 1000;
+	cover_fx_apply(fx->obj, x, opa, scale);
+}
+
+static void cover_fx_done(lv_anim_t *a) {
+	(void)a;
+	cover_fx_anim_t *fx = &cover_fx_anim;
+	fx->active = false;
+	if (!fx->obj || fx->epoch != cover_fx_epoch) {
+		return;
+	}
+	cover_fx_reset_obj(fx->obj);
+	fx->obj = NULL;
+}
+
+static void cover_fx_anim_cancel(void) {
+	lv_anim_delete(&cover_fx_anim, cover_fx_exec);
+	cover_fx_anim.active = false;
+	cover_fx_anim.obj = NULL;
+}
+
+static void cover_fx_start(lv_obj_t *obj, int32_t to_x, int32_t to_opa, int32_t to_scale, uint32_t ms) {
+	if (!obj) {
+		return;
+	}
+	cover_fx_anim_cancel();
+	cover_fx_anim.obj = obj;
+	cover_fx_anim.from_x = lv_obj_get_style_translate_x(obj, 0);
+	cover_fx_anim.from_opa = lv_obj_get_style_opa(obj, 0);
+	cover_fx_anim.from_scale = lv_obj_get_style_transform_scale_x(obj, 0);
+	cover_fx_anim.to_x = to_x;
+	cover_fx_anim.to_opa = to_opa;
+	cover_fx_anim.to_scale = to_scale;
+	cover_fx_anim.epoch = cover_fx_epoch;
+	cover_fx_anim.active = true;
+
+	lv_anim_t a;
+	lv_anim_init(&a);
+	lv_anim_set_var(&a, &cover_fx_anim);
+	lv_anim_set_exec_cb(&a, cover_fx_exec);
+	lv_anim_set_values(&a, 0, 1000);
+	lv_anim_set_duration(&a, ms);
+	lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+	lv_anim_set_completed_cb(&a, cover_fx_done);
+	lv_anim_start(&a);
+}
+
+static void cover_fx_cancel_pending(void) {
+	cover_fx_anim_cancel();
+	cover_fx_pending = false;
+	cover_fx_expect_refresh = false;
+	cover_fx_epoch++;
+	if (cover_fx_allowed()) {
+		cover_fx_reset_all();
+	}
+}
+
+static bool cover_fx_commit(int dir) {
+	if (!player_swipe_gestures() || !cover_fx_allowed() || !cover_img) {
+		return false;
+	}
+	cover_fx_cancel_pending();
+	cover_fx_pending = true;
+	cover_fx_pending_dir = dir;
+	cover_fx_expect_refresh = true;
+	if (current_cover.pixels) {
+		lv_obj_t *art = cover_fx_art();
+		if (art) {
+			cover_fx_start(art, -dir * COVER_FX_OUT_PX, LV_OPA_TRANSP, COVER_FX_DRAG_MIN_SCALE + 6,
+						   COVER_FX_OUT_MS);
+		}
+	}
+	return true;
+}
+
+static void cover_fx_drag(int dx) {
+	if (!player_swipe_gestures() || !cover_fx_allowed() || !current_cover.pixels) {
+		return;
+	}
+	lv_obj_t *art = cover_fx_art();
+	if (!art) {
+		return;
+	}
+	if (cover_fx_pending || cover_fx_anim.active) {
+		cover_fx_cancel_pending();
+	}
+	int32_t x = (int32_t)dx * COVER_FX_DRAG_RESIST_NUM / COVER_FX_DRAG_RESIST_DEN;
+	if (x > COVER_FX_DRAG_MAX) {
+		x = COVER_FX_DRAG_MAX;
+	} else if (x < -COVER_FX_DRAG_MAX) {
+		x = -COVER_FX_DRAG_MAX;
+	}
+	int32_t ax = x < 0 ? -x : x;
+	int32_t opa = LV_OPA_COVER - ax * (LV_OPA_COVER - COVER_FX_DRAG_MIN_OPA) / COVER_FX_DRAG_MAX;
+	int32_t scale = LV_SCALE_NONE - ax * (LV_SCALE_NONE - COVER_FX_DRAG_MIN_SCALE) / COVER_FX_DRAG_MAX;
+	cover_fx_apply(art, x, opa, scale);
+}
+
+static void cover_fx_snapback(void) {
+	if (!cover_fx_allowed() || !current_cover.pixels) {
+		return;
+	}
+	lv_obj_t *art = cover_fx_art();
+	if (!art) {
+		return;
+	}
+	if (lv_obj_get_style_translate_x(art, 0) == 0 && lv_obj_get_style_opa(art, 0) == LV_OPA_COVER &&
+		lv_obj_get_style_transform_scale_x(art, 0) == LV_SCALE_NONE) {
+		return;
+	}
+	cover_fx_start(art, 0, LV_OPA_COVER, LV_SCALE_NONE, COVER_FX_SNAP_MS);
+}
+
+static void cover_fx_land(bool has_cover) {
+	if (!cover_fx_pending) {
+		return;
+	}
+	int dir = cover_fx_pending_dir;
+	cover_fx_pending = false;
+	cover_fx_expect_refresh = false;
+	cover_fx_anim_cancel();
+	cover_fx_epoch++;
+	if (!cover_fx_allowed()) {
+		return;
+	}
+	cover_fx_reset_all();
+	if (has_cover) {
+		lv_obj_t *art = cover_fx_art();
+		if (!art) {
+			return;
+		}
+		cover_fx_apply(art, dir * COVER_FX_IN_PX, COVER_FX_IN_OPA, COVER_FX_DRAG_MIN_SCALE);
+		cover_fx_start(art, 0, LV_OPA_COVER, LV_SCALE_NONE, COVER_FX_IN_MS);
+	} else {
+		lv_obj_t *ph = cover_fx_placeholder();
+		if (!ph) {
+			return;
+		}
+		lv_obj_set_style_opa(ph, LV_OPA_TRANSP, 0);
+		cover_fx_start(ph, 0, LV_OPA_COVER, LV_SCALE_NONE, COVER_FX_FADE_MS);
+	}
+}
+
 // Throws away what is on screen and asks for the artwork of `filepath`. The
 // half of refresh_cover() that runs once it is known that the picture really is
 // changing.
@@ -3517,6 +3748,9 @@ static void reload_cover(const char *filepath) {
 		cover_poll_start();
 	} else {
 		cover_request_outstanding = false;
+		if (cover_fx_pending) {
+			cover_fx_land(false);
+		}
 	}
 }
 
@@ -3535,6 +3769,15 @@ static void reload_cover(const char *filepath) {
 static void refresh_cover(const char *filepath) {
 	if (!cover_img)
 		return;
+
+	cover_refresh_seq++;
+	if (cover_fx_pending) {
+		if (cover_fx_expect_refresh) {
+			cover_fx_expect_refresh = false;
+		} else {
+			cover_fx_cancel_pending(); // a later track change: drop the stale swipe
+		}
+	}
 
 	snprintf(cover_shown_path, sizeof(cover_shown_path), "%s", filepath ? filepath : "");
 
@@ -3574,6 +3817,9 @@ static void apply_cover_id_result(void) {
 	// The same picture: the cover, the backdrop, the sleeve colour and the
 	// chrome all stay exactly as they are. This is the whole point.
 	if (id != 0 && id == cover_shown_id) {
+		if (cover_fx_pending) {
+			cover_fx_land(true); // same sleeve: bring it back in from the other side
+		}
 		return;
 	}
 
@@ -3669,6 +3915,9 @@ static void apply_cover_result(void) {
 	// rather than asked on a timer.
 	if (layout_studio_now) {
 		studio_refresh_cover();
+	}
+	if (cover_fx_pending) {
+		cover_fx_land(has_cover);
 	}
 	// No artwork: the placeholder is already showing.
 
@@ -5536,10 +5785,15 @@ static void player_swipe_step(int dir) {
 	if (!btn || lv_obj_has_state(btn, LV_STATE_DISABLED) || lv_obj_is_hidden(btn)) {
 		return;
 	}
+	unsigned seq = cover_refresh_seq;
+	bool fx = cover_fx_commit(dir);
 	if (dir < 0) {
 		player_screen_prev();
 	} else {
 		player_screen_next();
+	}
+	if (fx && cover_refresh_seq == seq) {
+		cover_fx_cancel_pending(); // no track changed (end of queue, seek instead)
 	}
 }
 
@@ -5618,6 +5872,9 @@ static void player_swipe_cb(lv_event_t *e) {
 			}
 			last_tick = now;
 		}
+		if (horiz) {
+			cover_fx_drag(dx);
+		}
 		last_x = p.x;
 		last_y = p.y;
 		return;
@@ -5645,6 +5902,8 @@ static void player_swipe_cb(lv_event_t *e) {
 				bool flung = (dx < 0 && vx <= -PLAYER_SWIPE_FLING) || (dx > 0 && vx >= PLAYER_SWIPE_FLING);
 				if (far || flung) {
 					player_swipe_step(dx < 0 ? 1 : -1);
+				} else {
+					cover_fx_snapback();
 				}
 			} else if (dy > 0) {
 				bool far = dy >= PLAYER_SWIPE_COMMIT_PX;
@@ -5653,6 +5912,8 @@ static void player_swipe_cb(lv_event_t *e) {
 					player_sheet_close_down();
 				}
 			}
+		} else if (horiz) {
+			cover_fx_snapback();
 		}
 		lv_async_call(swipe_committed_clear_cb, NULL);
 	}
