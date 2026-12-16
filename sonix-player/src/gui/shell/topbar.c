@@ -140,12 +140,58 @@ static lv_style_t tint_icon_style;
 // Up over the player's artwork (topbar_set_over_artwork): white on the
 // picture, whatever the theme or the page underneath says.
 static bool over_art;
+static bool over_art_blur; // over_art_backdrop() argument, kept for a theme switch
+
+static void tint_apply(void);
+static void over_art_backdrop(bool blur);
+
+// Metro's status bar is pure black in every state: no tint, no blur over
+// artwork, no transparency. The white type and glyphs Metro already uses stay.
+static void topbar_apply_metro_black(void) {
+	if (!top_bar || !theme_is_metro()) {
+		return;
+	}
+	lv_obj_set_style_bg_color(top_bar, lv_color_black(), 0);
+	lv_obj_set_style_bg_opa(top_bar, LV_OPA_COVER, 0);
+	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BLUR_RADIUS, 0);
+	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BLUR_BACKDROP, 0);
+	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BLUR_QUALITY, 0);
+}
+
+// Re-puts the bar's background for the theme now in force. Entering Metro goes
+// through tint_apply() so a tint in force takes white ink on the black; leaving
+// it drops the local black override and puts back whichever look (tint,
+// over-artwork backdrop, or the panel) the bar had underneath.
+static void topbar_reapply_bar_bg(void) {
+	if (!top_bar) {
+		return;
+	}
+	if (theme_is_metro()) {
+		topbar_apply_metro_black();
+		tint_apply();
+		return;
+	}
+	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BG_COLOR, 0);
+	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BG_OPA, 0);
+	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BLUR_RADIUS, 0);
+	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BLUR_BACKDROP, 0);
+	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BLUR_QUALITY, 0);
+	if (over_art) {
+		over_art_backdrop(over_art_blur);
+	} else {
+		tint_active = true; // force tint_apply() to repaint from scratch
+		tint_apply();
+	}
+}
 
 static lv_color_t shell_color(bool known) {
 	if (over_art) {
 		return known ? lv_color_white() : lv_color_make(200, 200, 200);
 	}
 	if (tint_active) {
+		if (theme_is_metro()) {
+			return known ? lv_color_white() : lv_color_make(200, 200, 200);
+		}
 		return known ? tint_ink : lv_color_mix(tint_ink, tint_bg, 140);
 	}
 	return known ? theme()->text_primary : theme()->text_secondary;
@@ -755,6 +801,7 @@ void topbar_set_clock_position(int pos) {
 static void topbar_refresh_theme(void) {
 	last_battery_percent = -2;
 	last_battery_charging = -1;
+	topbar_reapply_bar_bg();
 	if (jack_timer) {
 		lv_timer_ready(jack_timer);
 	}
@@ -1078,6 +1125,8 @@ void topbar_init(gui_config_t *cfg) {
 	// off; only what is inside it gives presses up.
 	topbar_clear_child_presses(top_bar);
 
+	topbar_apply_metro_black(); // pure black from the start when Metro is the theme
+
 	// The battery shell is recoloured by hand rather than by a style, so it needs
 	// a repaint when the palette changes.
 	theme_register_refresh(topbar_refresh_theme);
@@ -1099,18 +1148,22 @@ void topbar_set_battery_percent(bool shown) {
 // Puts the bar in the tint or back in the theme, for the page now shown.
 static void tint_apply(void) {
 	if (!top_bar || over_art) {
+		topbar_apply_metro_black();
 		return; // the artwork's look holds for as long as the player is up
 	}
 	bool active = tint_screen && tint_page == tint_screen && !tint_held;
 	if (active == tint_active && !active) {
+		topbar_apply_metro_black();
 		return;
 	}
 	tint_active = active;
 
 	if (active) {
+		// On Metro's pure-black bar the tint's own ink could be lost; white stays.
+		lv_color_t ink = theme_is_metro() ? lv_color_white() : tint_ink;
 		lv_obj_set_style_bg_color(top_bar, tint_bg, 0);
-		lv_style_set_text_color(&tint_text_style, tint_ink);
-		lv_style_set_image_recolor(&tint_icon_style, tint_ink);
+		lv_style_set_text_color(&tint_text_style, ink);
+		lv_style_set_image_recolor(&tint_icon_style, ink);
 		lv_style_set_image_recolor_opa(&tint_icon_style, LV_OPA_COVER);
 	} else {
 		lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BG_COLOR, 0);
@@ -1125,10 +1178,19 @@ static void tint_apply(void) {
 	// poll paints the whole indicator again.
 	lv_obj_set_style_image_recolor(bat_shell, shell_color(last_battery_percent >= 0), 0);
 	last_battery_percent = -2;
+
+	topbar_apply_metro_black(); // over the tint just put on, or its removal
 }
 
 // The blur and the dimming behind the bar, or neither.
 static void over_art_backdrop(bool blur) {
+	if (!top_bar) {
+		return;
+	}
+	if (theme_is_metro()) {
+		topbar_apply_metro_black();
+		return;
+	}
 	if (blur) {
 		lv_obj_set_style_bg_color(top_bar, lv_color_black(), 0);
 		lv_obj_set_style_bg_opa(top_bar, OVER_ART_DIM_OPA, 0);
@@ -1149,6 +1211,7 @@ void topbar_set_over_artwork(bool on, bool blur) {
 	}
 	if (on) {
 		over_art = true;
+		over_art_blur = blur;
 		over_art_backdrop(blur);
 		lv_style_set_text_color(&tint_text_style, lv_color_white());
 		lv_style_set_image_recolor(&tint_icon_style, lv_color_white());
@@ -1157,6 +1220,7 @@ void topbar_set_over_artwork(bool on, bool blur) {
 		lv_obj_report_style_change(&tint_icon_style);
 	} else if (over_art) {
 		over_art = false;
+		over_art_blur = false;
 		over_art_backdrop(false);
 		lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BG_OPA, 0);
 		// Whatever the page underneath wants, from scratch: the tint's styles
