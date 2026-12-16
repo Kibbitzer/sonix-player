@@ -1,5 +1,6 @@
 #include "theme.h"
 
+#include "src/gui/nowplaying/cover.h"
 #include "src/system/device/bootlogo.h"
 #include "src/system/core/config.h"
 
@@ -618,6 +619,9 @@ void theme_set_cover_accent_enabled(bool on) {
 // setting is off the colour is only remembered, so switching it on applies
 // the sleeve already up instead of waiting for the next track.
 void theme_set_cover_accent(uint32_t rgb) {
+	// Shared contrast helper: a dark/dull handover is normalised, and a truly
+	// grey one becomes 0 so the active theme falls back to its own accent.
+	rgb = cover_accent_normalize(rgb);
 	if (rgb && cover_accent_valid && cover_accent_rgb == rgb) {
 		return;
 	}

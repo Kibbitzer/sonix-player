@@ -1,6 +1,7 @@
 #include "cover.h"
 
 #include <dirent.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1141,15 +1142,184 @@ bool cover_page_tone(const cover_image_t *cover, int light_from, uint32_t *tone,
 // already votes with) instead of by darkness or lightness -- because an
 // accent has to be the colour the sleeve IS, turned up, not the darkest or
 // lightest thing in it. Same bins, same weighting, no extra pass over a
-// decoded buffer and nothing allocated. Luma is then clamped into the band
-// where a fill reads on both the dark and the light palette (brightened
-// towards white, which keeps the hue, or darkened by a plain ratio, which
-// cannot clip). A sleeve with too little colour in it -- grey, monochrome,
+// decoded buffer and nothing allocated. The winning colour then goes through
+// cover_accent_normalize(), the shared contrast helper: saturation raised to
+// >= ~0.55 and WCAG relative luminance moved into the usable band while the
+// hue stays put. A sleeve with too little colour in it -- grey, monochrome,
 // or a few coloured specks on a grey ground -- has no accent: false, and
 // *accent left 0, so the caller keeps the theme's own.
-#define COVER_ACCENT_LUMA_LO 90
-#define COVER_ACCENT_LUMA_HI 190
 #define COVER_ACCENT_MIN_SHARE 8 // family/colour must be at least 1/8 of sampled pixels
+
+// -- Shared accent contrast (R5.3) ------------------------------------------
+//
+// The dynamic accent paths (cover accent, theme cover override, player
+// chrome/alt mark, quickpanel/global highlight) all pass through the helpers
+// below. Luminance is WCAG relative luminance in linear sRGB, not Rec. 601:
+// the band is the one that keeps an accent readable on both black and the
+// dark/light/Metro surfaces, and the foreground picks black/white by contrast.
+
+#define ACCENT_GREY_SAT 0.08f	   // below this a colour is truly grey: no accent
+#define ACCENT_MIN_SAT 0.56f	   // >= ~0.55 HSV saturation after 8-bit rounding
+#define ACCENT_LUM_FLOOR 0.12f	   // absolute dark bound before moving to the target
+#define ACCENT_LUM_CEIL 0.35f	   // absolute light bound before moving to the target
+#define ACCENT_LUM_TARGET_LO 0.20f // usable band: controls >=3:1 on theme surfaces
+#define ACCENT_LUM_TARGET_HI 0.24f
+#define ACCENT_LUM_TARGET_MID 0.21f
+
+static float accent_channel_linear(unsigned c) {
+	float v = (float)c / 255.0f;
+	return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+}
+
+float cover_relative_luminance(uint32_t rgb) {
+	unsigned r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
+	return 0.2126f * accent_channel_linear(r) + 0.7152f * accent_channel_linear(g) +
+		   0.0722f * accent_channel_linear(b);
+}
+
+float cover_contrast_ratio(uint32_t a, uint32_t b) {
+	float la = cover_relative_luminance(a);
+	float lb = cover_relative_luminance(b);
+	float hi = la > lb ? la : lb;
+	float lo = la > lb ? lb : la;
+	return (hi + 0.05f) / (lo + 0.05f);
+}
+
+static unsigned accent_unit_byte(float v) {
+	int n = (int)(v * 255.0f + 0.5f);
+	if (n < 0) {
+		n = 0;
+	} else if (n > 255) {
+		n = 255;
+	}
+	return (unsigned)n;
+}
+
+static void accent_rgb_to_hsv(unsigned r, unsigned g, unsigned b, float *h, float *s, float *v) {
+	float rf = (float)r / 255.0f, gf = (float)g / 255.0f, bf = (float)b / 255.0f;
+	float hi = rf > gf ? (rf > bf ? rf : bf) : (gf > bf ? gf : bf);
+	float lo = rf < gf ? (rf < bf ? rf : bf) : (gf < bf ? gf : bf);
+	float d = hi - lo;
+	*v = hi;
+	*s = hi > 0.0f ? d / hi : 0.0f;
+	if (d <= 0.0f) {
+		*h = 0.0f;
+	} else if (hi == rf) {
+		*h = 60.0f * ((gf - bf) / d);
+	} else if (hi == gf) {
+		*h = 120.0f + 60.0f * ((bf - rf) / d);
+	} else {
+		*h = 240.0f + 60.0f * ((rf - gf) / d);
+	}
+	if (*h < 0.0f) {
+		*h += 360.0f;
+	} else if (*h >= 360.0f) {
+		*h -= 360.0f;
+	}
+}
+
+static void accent_hsv_to_rgb(float h, float s, float v, unsigned *r, unsigned *g, unsigned *b) {
+	float hp = h / 60.0f;
+	int sector = (int)hp;
+	float f = hp - (float)sector;
+	float p = v * (1.0f - s);
+	float q = v * (1.0f - s * f);
+	float t = v * (1.0f - s * (1.0f - f));
+	float rf, gf, bf;
+	switch (sector % 6) {
+	case 0:
+		rf = v; gf = t; bf = p;
+		break;
+	case 1:
+		rf = q; gf = v; bf = p;
+		break;
+	case 2:
+		rf = p; gf = v; bf = t;
+		break;
+	case 3:
+		rf = p; gf = q; bf = v;
+		break;
+	case 4:
+		rf = t; gf = p; bf = v;
+		break;
+	default:
+		rf = v; gf = p; bf = q;
+		break;
+	}
+	*r = accent_unit_byte(rf);
+	*g = accent_unit_byte(gf);
+	*b = accent_unit_byte(bf);
+}
+
+static uint32_t accent_pack(unsigned r, unsigned g, unsigned b) {
+	return ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF);
+}
+
+uint32_t cover_accent_normalize(uint32_t rgb) {
+	unsigned r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
+	float h, s, v;
+	accent_rgb_to_hsv(r, g, b, &h, &s, &v);
+	if (v <= 0.0f || s < ACCENT_GREY_SAT) {
+		return 0; // truly grey: caller keeps the theme accent
+	}
+	if (s < ACCENT_MIN_SAT) {
+		s = ACCENT_MIN_SAT;
+	}
+	unsigned cr, cg, cb;
+	accent_hsv_to_rgb(h, s, v, &cr, &cg, &cb);
+	uint32_t cur = accent_pack(cr, cg, cb);
+	float y = cover_relative_luminance(cur);
+	if (y >= ACCENT_LUM_TARGET_LO && y <= ACCENT_LUM_TARGET_HI) {
+		return cur;
+	}
+
+	float target;
+	if (y < ACCENT_LUM_TARGET_LO) {
+		target = ACCENT_LUM_TARGET_LO;
+	} else {
+		target = ACCENT_LUM_TARGET_HI;
+	}
+	if (y < ACCENT_LUM_FLOOR || y > ACCENT_LUM_CEIL) {
+		target = ACCENT_LUM_TARGET_MID;
+	}
+
+	// A high-saturation dark hue (pure blue) cannot reach the band at full
+	// value; give saturation back down to the floor, which lifts luminance
+	// without moving the hue.
+	accent_hsv_to_rgb(h, s, 1.0f, &cr, &cg, &cb);
+	float y_hi = cover_relative_luminance(accent_pack(cr, cg, cb));
+	if (y_hi < target) {
+		s = ACCENT_MIN_SAT;
+		accent_hsv_to_rgb(h, s, 1.0f, &cr, &cg, &cb);
+		y_hi = cover_relative_luminance(accent_pack(cr, cg, cb));
+		if (y_hi < target) {
+			uint32_t capped = accent_pack(cr, cg, cb);
+			return capped ? capped : 0;
+		}
+	}
+
+	// Brightness moves with V at fixed hue/saturation; binary search it.
+	float lo = 0.0f, hi = 1.0f;
+	for (int i = 0; i < 24; i++) {
+		float mid = (lo + hi) * 0.5f;
+		accent_hsv_to_rgb(h, s, mid, &cr, &cg, &cb);
+		if (cover_relative_luminance(accent_pack(cr, cg, cb)) < target) {
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+	accent_hsv_to_rgb(h, s, (lo + hi) * 0.5f, &cr, &cg, &cb);
+	uint32_t out = accent_pack(cr, cg, cb);
+	return out ? out : 0;
+}
+
+uint32_t cover_accent_foreground(uint32_t rgb) {
+	float y = cover_relative_luminance(rgb);
+	float on_black = (y + 0.05f) / 0.05f;
+	float on_white = 1.05f / (y + 0.05f);
+	return on_black >= on_white ? 0x000000u : 0xFFFFFFu;
+}
 
 bool cover_page_accent(const cover_image_t *cover, uint32_t *accent) {
 	if (!accent) {
@@ -1231,20 +1401,9 @@ bool cover_page_accent(const cover_image_t *cover, uint32_t *accent) {
 		return false; // the family averaged out to a wash
 	}
 
-	int luma = tone_luma(r, g, b);
-	if (luma > COVER_ACCENT_LUMA_HI) {
-		r = r * COVER_ACCENT_LUMA_HI / (unsigned)luma;
-		g = g * COVER_ACCENT_LUMA_HI / (unsigned)luma;
-		b = b * COVER_ACCENT_LUMA_HI / (unsigned)luma;
-	} else if (luma < COVER_ACCENT_LUMA_LO && luma < 255) {
-		int step = (COVER_ACCENT_LUMA_LO - luma) * 255 / (255 - luma);
-		r += (255 - r) * (unsigned)step / 255;
-		g += (255 - g) * (unsigned)step / 255;
-		b += (255 - b) * (unsigned)step / 255;
-	}
-	uint32_t packed = (r << 16) | (g << 8) | b;
+	uint32_t packed = cover_accent_normalize((r << 16) | (g << 8) | b);
 	if (!packed) {
-		return false;
+		return false; // metrically grey after all: keep the theme accent
 	}
 	*accent = packed;
 	return true;
@@ -2912,10 +3071,10 @@ static void player_cover_store(uint64_t id, int w, int h, const cover_image_t *i
 // out changes makes every stored row a miss.
 // ---------------------------------------------------------------------------
 
-// 2: the derived accent (cover_page_accent) is kept beside the tone, so rows
-// from epoch 1 -- which have no accent column value worth reading -- miss
-// once and are worked out again with one.
-#define COVER_TONE_EPOCH 2
+// 3: cover_page_accent() now normalises accents with the shared WCAG contrast
+// helper (vivid, luminance band 0.20-0.24), so rows from earlier epochs hold
+// dark/dull accents and must miss once.
+#define COVER_TONE_EPOCH 3
 #define COVER_TONE_MAX_ROWS 20000
 #define COVER_TONE_PRUNE_EVERY 256
 

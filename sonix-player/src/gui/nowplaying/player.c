@@ -1165,8 +1165,25 @@ static lv_color_t tone_shaped(int sat, int want) {
 // What the pills and the disc are filled with, and what the waveform is drawn
 // in. Cover Flow throws the same hue under the record in the middle, which is
 // what makes the two pages look like they belong to the same player.
+static uint32_t tone_pack(lv_color_t c) {
+	return ((uint32_t)c.red << 16) | ((uint32_t)c.green << 8) | c.blue;
+}
+
+static lv_color_t tone_unpack(uint32_t rgb) {
+	return lv_color_make((uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb);
+}
+
 static lv_color_t alt_surface(void) { return tone_shaped(ALT_SURFACE_SAT, ALT_SURFACE_LUMA); }
-static lv_color_t alt_mark(void) { return tone_shaped(ALT_MARK_SAT, ALT_MARK_LUMA); }
+static lv_color_t alt_mark(void) {
+	// Shared contrast helper: vivid and in the usable luminance band, or the
+	// theme accent when the sleeve gave none (grey TONE_MONO).
+	lv_color_t shaped = tone_shaped(ALT_MARK_SAT, ALT_MARK_LUMA);
+	uint32_t fit = cover_accent_normalize(tone_pack(shaped));
+	if (!fit) {
+		fit = cover_accent_normalize(tone_pack(theme()->accent));
+	}
+	return fit ? tone_unpack(fit) : shaped;
+}
 
 // The accent the transport, the progress bar and the sung line wear: the
 // sleeve's colour in the Waveform arrangement (always), and the theme's accent
@@ -1183,8 +1200,8 @@ static lv_color_t chrome_accent(void) {
 // The type on that surface. Worked out rather than fixed so that a change to
 // ALT_SURFACE_LUMA cannot quietly leave the title unreadable.
 static lv_color_t alt_ink(void) {
-	lv_color_t s = alt_surface();
-	return luma_of(s.red, s.green, s.blue) > 140 ? lv_color_hex(0x1A1A1A) : lv_color_white();
+	uint32_t s = tone_pack(alt_surface());
+	return cover_accent_foreground(s) == 0x000000u ? lv_color_hex(0x000000) : lv_color_white();
 }
 
 // The progress slider dressed for the layout in force. Metro layout: a white
@@ -3889,7 +3906,7 @@ static void apply_cover_result(void) {
 		} else if (!cover_page_tone(&current_cover, COVER_PAGE_LIGHT_FROM, &tone, &luma, &light)) {
 			tone = 0;
 		}
-		album_tone = tone ? cover_tone_stretched(tone) : 0;
+		album_tone = tone ? cover_accent_normalize(cover_tone_stretched(tone)) : 0;
 		cover_highlight_sync(); // the landed sleeve's accent, for the global highlight
 		paint_alt_tint();
 

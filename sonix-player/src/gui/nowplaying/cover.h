@@ -170,11 +170,28 @@ uint32_t cover_tone_stretched(uint32_t tone);
 // none: no picture, or a grey/monochrome one with no family saturated and
 // common enough to stand for an accent. cover_page_accent() works it out
 // from the pixels (the same hue bins cover_page_tone() uses, scored by
-// saturation x occurrence, with luma clamped to where an accent reads);
+// saturation x occurrence, then cover_accent_normalize() for contrast);
 // images loaded on the loader thread carry it already (see cover_image_t),
 // so cover_accent_of() is free -- the player asks it after a cover lands.
 bool cover_page_accent(const cover_image_t *cover, uint32_t *accent);
 uint32_t cover_accent_of(const cover_image_t *cover);
+
+// Shared contrast helpers for every dynamic accent path. Relative luminance is
+// WCAG's linear-sRGB one (0.2126R + 0.7152G + 0.0722B) and contrast is the WCAG
+// ratio, 1..21.
+float cover_relative_luminance(uint32_t rgb);
+float cover_contrast_ratio(uint32_t a, uint32_t b);
+
+// Puts a derived colour in usable accent shape: HSV saturation at least ~0.55
+// (raising chroma around the same hue), relative luminance normalised into the
+// band that reads on both black and white/theme surfaces with hue kept, and a
+// packed result. A truly grey input has no accent to give: returns 0 so callers
+// fall back to the theme accent.
+uint32_t cover_accent_normalize(uint32_t rgb);
+
+// Black (0x000000) or white (0xFFFFFF), whichever has the greater WCAG contrast
+// with the accent -- for glyphs/text drawn on top of it.
+uint32_t cover_accent_foreground(uint32_t rgb);
 
 // A square picture of `size` made from the player's own cover of `filepath`
 // (player_w x player_h, the size the now-playing page draws it at). The player's

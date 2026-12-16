@@ -12,6 +12,7 @@
 #include "src/gui/settings/musicsettings.h"
 #include "src/gui/audio/peqpage.h"
 #include "src/gui/library/audiobooks.h"
+#include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/main_menu.h"
@@ -1546,10 +1547,14 @@ static void circle_button_set_on(lv_obj_t *btn, bool on) {
 	lv_obj_t *icon = lv_obj_get_child(btn, 0);
 
 	if (on) {
-		lv_obj_set_style_bg_color(btn, theme()->accent, 0);
+		lv_color_t accent = theme()->accent;
+		uint32_t rgb = ((uint32_t)accent.red << 16) | ((uint32_t)accent.green << 8) | accent.blue;
+		uint32_t fg = cover_accent_foreground(rgb);
+		lv_obj_set_style_bg_color(btn, accent, 0);
 		lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
 		if (icon) {
-			lv_obj_set_style_image_recolor(icon, lv_color_white(), 0);
+			lv_obj_set_style_image_recolor(
+				icon, lv_color_make((uint8_t)(fg >> 16), (uint8_t)(fg >> 8), (uint8_t)fg), 0);
 		}
 	} else {
 		lv_obj_remove_local_style_prop(btn, LV_STYLE_BG_COLOR, 0);
