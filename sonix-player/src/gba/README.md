@@ -1,16 +1,22 @@
 # GBA core
 
-Placeholder for the Game Boy Advance core and its C facade. No upstream
-emulator code sits here yet. `src/gb/` is Gearboy and is not touched by this
+Game Boy Advance core (gpSP, vendored under `core/`) and its C facade
+(`gbacore.h`/`gbacore.cpp`). `src/gb/` is Gearboy and is not touched by this
 directory.
 
 ## Goal and provenance
 
-The planned core is **gpSP**, the libretro fork maintained by notaz and
-davidgfnet:
+The core is **gpSP**, the libretro fork maintained by notaz and davidgfnet,
+pinned at:
 
-- Upstream: <https://github.com/libretro/gpsp> (verify the exact repository and
-  commit when importing)
+- Upstream: <https://github.com/libretro/gpsp>
+- Commit: `6d362f608b1ea758062c8a0720f921946229ecf6`
+- Licence: GPL-2.0-or-later — file headers (`common.h:5-8`, `main.h:5-8`,
+  `mips/mips_emit.h`) grant "version 2 of the License, or (at your option)
+  any later version"; the repository `COPYING` (in `core/LICENSE`, verbatim)
+  is the GPL-2.0 text and GitHub detects the repo as SPDX `GPL-2.0`. That
+  grant combines with the player's GPL-3.0.
+- Per-file audit, exclusions and local additions: [PATCHES.md](PATCHES.md).
 - Why: it has a dynamic recompiler for MIPS32, little-endian, and runs on MIPS
   handhelds. The target X1600 is MIPS32r2 little-endian (o32); a pure
   interpreter is not expected to hold 59.73 fps with the player running.
@@ -20,40 +26,39 @@ davidgfnet:
 - No ROMs, no BIOS images, no saves in this repository. BIOS uses HLE; an
   optional user-supplied BIOS file is never committed.
 
-The table below is the intended layout. Nothing under `core/` exists yet.
+Layout as imported:
 
 | path | what | licence |
 |---|---|---|
-| `core/` | gpSP sources, kept isolated from `src/gb/` | **VERIFICAR** (see below) |
-| `core/LICENSE` | upstream licence text, verbatim | **VERIFICAR** |
+| `core/` | gpSP core sources, verbatim, isolated from `src/gb/` | GPL-2.0-or-later (see PATCHES.md audit) |
+| `core/LICENSE` | upstream `COPYING` (GPL-2.0 text), verbatim | GPL-2.0 |
+| `local/`, `gpsp_config.h` | project-authored shims: minimal libretro types, stdio filestream decls, numeric `gpsp_config.h` replacement | as the rest of the project |
+| `gpsp_glue.cpp` | project-authored globals/stubs the core links against (see PATCHES.md) | as the rest of the project |
 | `gbacore.h` / `gbacore.cpp` | C facade seen by `src/system/gba/` | as the rest of the project |
 
-## Licence warning — VERIFICAR before vendoring
+The core stays isolated with its own licence file and must not be mixed with
+`src/gb/` (symbol collisions and bit-exact GB/GBC behaviour).
 
-gpSP is GPL, but the exact grant must be checked in the headers of the chosen
-fork and commit:
+## Import state (G0)
 
-- GPL-2.0-only is **incompatible** with the player's GPL-3.0 licence.
-- GPL-2.0-or-later or GPL-3.0-or-later can be combined with GPL-3.0.
-
-Do not copy any upstream source here until the licence is verified and the
-compatible path is recorded in this file and in `core/LICENSE`. The core must
-stay isolated with its own licence file and must not be mixed with `src/gb/`
-(symbol collisions and bit-exact GB/GBC behaviour).
-
-## Import steps (later, G0)
-
-1. Resolve the licence **VERIFICAR** above; record upstream URL and commit hash
-   in this README.
-2. Copy only the core sources into `src/gba/core/` unmodified; record any local
-   patch in `PATCHES.md`, not by editing vendored files silently.
-3. Exclude libretro frontend, video/audio drivers and menu code.
-4. Add a separate C++ source list/rule or extend the existing `%.opp` rule for
-   `src/gba/core/` with `-O3 -march=mips32r2 -fno-exceptions -fno-rtti`, then
-   add `build_target/gba/%` to the target hot-object patterns.
-5. Wire the real core behind the facade in `gbacore.cpp`; keep `src/system/gba/`
-   as the only caller of `gbacore.h`.
-6. Confirm `make host` and `make target`; measure RSS and frame time on R1.
+1. Licence resolved: GPL-2.0-or-later headers + `COPYING` at the pinned
+   commit (above); compatible with the player's GPL-3.0.
+2. Only core sources copied into `core/`, unmodified. No vendored file carries
+   a local patch; local additions are listed in `PATCHES.md`.
+3. Excluded: libretro frontend (`libretro/` incl. libretro-common), upstream
+   `gpsp_config.h` (no licence header; replaced by local `gpsp_config.h`),
+   `bios_data.S` + `bios/` (BIOS blob; the core boots the game directly and
+   HLE-handles SWIs), and the x86/ARM/ARM64 dynarecs (only `mips/` is kept).
+4. Build: separate core source lists in the Makefile. Host: interpreter at
+   `-O3`. Target: `-O3 -march=mips32r2 -fno-exceptions -fno-rtti` via
+   `build_target/gba/%`, plus the MIPS dynarec (`cpu_threaded.c`,
+   `mips/mips_stub.S`, `-DMIPS_ARCH -DHAVE_DYNAREC -DMMAP_JIT_CACHE`).
+5. The facade in `gbacore.cpp` drives the real core (init, ROM load, one
+   frame, audio drain at 32768 Hz, save-states); `src/system/gba/` remains
+   its only caller.
+6. Still pending: `make target` on the Rockbox toolchain (**VERIFICAR**),
+   W^X/`cacheflush` and dynarec behaviour on device, and RSS/frame time on
+   R1 (>=55-60 fps is a device measurement, not yet taken).
 
 ## Pending TODOs / VERIFICAR
 

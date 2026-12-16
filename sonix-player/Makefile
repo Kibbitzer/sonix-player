@@ -135,8 +135,8 @@ $(TARGET_HOT_PATTERNS): TARGET_OPT = $(TARGET_HOT_OPT)
 #   -Wno-attributes                 Gearboy declares InvalidOPCode() noinline
 #       first and inline afterwards. Upstream code, left alone on purpose (see
 #       src/gb/README.md).
-GB_CFLAGS = -DGEARBOY_DISABLE_DISASSEMBLER -fno-exceptions -fno-rtti -Wno-attributes \
-			-Isrc/gb/core -Isrc/gb/miniz -Isrc/gba
+GB_CFLAGS = -DGEARBOY_DISABLE_DISASSEMBLER -fno-exceptions -fno-rtti -Wno-attributes -DINLINE=inline \
+			-Isrc/gb/core -Isrc/gb/miniz -Isrc/gba -Isrc/gba/core -Isrc/gba/local
 HOST_CXXFLAGS = $(HOST_CFLAGS) $(GB_CFLAGS)
 TARGET_CXXFLAGS = $(TARGET_CFLAGS) $(GB_CFLAGS)
 
@@ -213,7 +213,7 @@ AUDIO_LIBS = $(OPUSFILE_LIB) $(OPUS_LIB) $(OGG_LIB) $(WAVPACK_LIB)
 
 # Source files. src/gb holds a .c as well (the miniz shell) alongside the C++
 # core, so both searches reach into it.
-APP_SRCS := $(shell find src -name '*.c')
+APP_SRCS := $(shell find src -path src/gba/core -prune -o -name '*.c' -print)
 LVGL_SRCS = $(shell find $(LVGL_DIR)/src -type f -name '*.c')
 
 # The C++ here is the Game Boy core under src/gb/core plus its facade, and the
@@ -221,13 +221,36 @@ LVGL_SRCS = $(shell find $(LVGL_DIR)/src -type f -name '*.c')
 # because it takes different flags, and the link goes through the C++ compiler
 # so that libstdc++ comes along.
 APP_CXX_SRCS := $(shell find src/gb src/gba -name '*.cpp')
+
+# The Game Boy Advance core: gpSP vendored under src/gba/core (see
+# src/gba/README.md). Only the core sources are listed, never the upstream
+# libretro frontend or the BIOS blob. The interpreter runs on the host; the
+# MIPS dynarec (cpu_threaded.c + mips_stub.S) is target-only. Local shims for
+# the libretro types and file API live in src/gba/local (see PATCHES.md).
+GBA_CORE_C_SRCS := main.c gba_memory.c savestate.c input.c sound.c cheats.c \
+				   memmap.c serial.c gbp.c rfu.c serial_proto.c gba_cc_lut.c
+GBA_CORE_CXX_SRCS := cpu.cc video.cc
+GBA_CORE_DEFS = -DHAVE_STRINGS_H -DHAVE_STDINT_H -DHAVE_INTTYPES_H -D__LIBRETRO__ \
+				-DINLINE=inline -DFRONTEND_SUPPORTS_RGB565 -DHAVE_POSIX_MEMALIGN \
+				-Wno-unused-but-set-variable \
+				-Isrc/gba/core -Isrc/gba/local -Isrc/gba
+GBA_CORE_TARGET_DEFS = $(GBA_CORE_DEFS) -DMIPS_ARCH -DHAVE_DYNAREC -DMMAP_JIT_CACHE
+GBA_CORE_HOST_OBJS = $(GBA_CORE_C_SRCS:%.c=build_host/gba/core/%.o) \
+					 $(GBA_CORE_CXX_SRCS:%.cc=build_host/gba/core/%.opp)
+GBA_CORE_TARGET_OBJS = $(GBA_CORE_C_SRCS:%.c=build_target/gba/core/%.o) \
+					   build_target/gba/core/cpu_threaded.o \
+					   build_target/gba/core/mips/mips_stub.o \
+					   $(GBA_CORE_CXX_SRCS:%.cc=build_target/gba/core/%.opp)
+
 HOST_LD = $(CXX)
 TARGET_LD = $(CROSS_CXX)
 
 # Object files
 HOST_OBJS = $(APP_SRCS:src/%.c=build_host/%.o) $(APP_CXX_SRCS:src/%.cpp=build_host/%.opp) \
+			$(GBA_CORE_HOST_OBJS) \
 			$(LVGL_SRCS:$(LVGL_DIR)/%.c=build_host/lvgl/%.o)
 TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=build_target/%.opp) \
+			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
 .PHONY: all host target clean compile_commands.json
@@ -269,6 +292,14 @@ build_host/%.o: src/%.c
 build_host/%.opp: src/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(HOST_CXXFLAGS) -c $< -o $@
+
+build_host/gba/core/%.o: src/gba/core/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) $(GBA_CORE_DEFS) -c $< -o $@
+
+build_host/gba/core/%.opp: src/gba/core/%.cc
+	@mkdir -p $(dir $@)
+	$(CXX) $(HOST_CXXFLAGS) $(GBA_CORE_DEFS) -fno-exceptions -fno-rtti -c $< -o $@
 
 build_host/lvgl/%.o: $(LVGL_DIR)/%.c
 	@mkdir -p $(dir $@)
@@ -374,7 +405,7 @@ check-abi:
 # included. Rewritten only when they differ, so a change of flags rebuilds
 # everything and nothing else does.
 TARGET_FLAGS_STAMP = build_target/.flags
-TARGET_FLAGS_LINE = $(TARGET_CFLAGS) | $(TARGET_CXXFLAGS) | $(TARGET_DEFAULT_OPT) $(TARGET_HOT_OPT) $(TARGET_HOT_PATTERNS)
+TARGET_FLAGS_LINE = $(TARGET_CFLAGS) | $(TARGET_CXXFLAGS) | $(GBA_CORE_TARGET_DEFS) | $(TARGET_DEFAULT_OPT) $(TARGET_HOT_OPT) $(TARGET_HOT_PATTERNS)
 $(TARGET_FLAGS_STAMP): FORCE
 	@mkdir -p $(dir $@)
 	@echo '$(TARGET_FLAGS_LINE)' | cmp -s - $@ || \
@@ -388,6 +419,18 @@ build_target/%.o: src/%.c $(TARGET_FLAGS_STAMP)
 build_target/%.opp: src/%.cpp $(TARGET_FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	$(CROSS_CXX) $(TARGET_CXXFLAGS) $(TARGET_OPT) -c $< -o $@
+
+build_target/gba/core/%.o: src/gba/core/%.c $(TARGET_FLAGS_STAMP)
+	@mkdir -p $(dir $@)
+	$(CROSS_CC) $(TARGET_CFLAGS) $(GBA_CORE_TARGET_DEFS) $(TARGET_OPT) -c $< -o $@
+
+build_target/gba/core/%.opp: src/gba/core/%.cc $(TARGET_FLAGS_STAMP)
+	@mkdir -p $(dir $@)
+	$(CROSS_CXX) $(TARGET_CXXFLAGS) $(GBA_CORE_TARGET_DEFS) -fno-exceptions -fno-rtti $(TARGET_OPT) -c $< -o $@
+
+build_target/gba/core/mips/mips_stub.o: src/gba/core/mips/mips_stub.S $(TARGET_FLAGS_STAMP)
+	@mkdir -p $(dir $@)
+	$(CROSS_CC) $(TARGET_CFLAGS) $(GBA_CORE_TARGET_DEFS) -c $< -o $@
 
 build_target/lvgl/%.o: $(LVGL_DIR)/%.c $(TARGET_FLAGS_STAMP)
 	@mkdir -p $(dir $@)
