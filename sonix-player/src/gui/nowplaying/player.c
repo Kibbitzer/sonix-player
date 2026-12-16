@@ -3439,6 +3439,30 @@ static void prefetch_next_cover(void) {
 	coverloader_prefetch_player(next, w, h);
 }
 
+// The sleeve's colour the alternative layout and the waveform are drawn in:
+// the sleeve's accent under the method in force (cover_accent_of(), the same
+// extraction the global highlight and the Cover Flow glow wear) when it has
+// one, so the method setting moves this too; a grey sleeve has none and
+// keeps the page tone stretched, which normalises to 0 and lets
+// tone_shaped() fall back to the theme accent. Reworked here rather than
+// cached with the picture because the method can change under it.
+static void album_tone_recompute(void) {
+	uint32_t accent = current_cover.pixels ? cover_accent_of(&current_cover) : 0;
+	if (accent) {
+		album_tone = accent;
+		return;
+	}
+	uint32_t tone = 0;
+	int luma = 0;
+	bool light = false;
+	if (current_cover.has_tone) {
+		tone = current_cover.tone;
+	} else if (current_cover.pixels && !cover_page_tone(&current_cover, COVER_PAGE_LIGHT_FROM, &tone, &luma, &light)) {
+		tone = 0;
+	}
+	album_tone = tone ? cover_accent_normalize(cover_tone_stretched(tone)) : 0;
+}
+
 // Hands the sleeve's derived accent to the theme (or takes it away), for the
 // global highlight. Called only where the cover itself changes --
 // apply_cover_result() when one lands, reload_cover() when it goes -- and
@@ -3917,19 +3941,10 @@ static void apply_cover_result(void) {
 		set_over_cover(true);
 
 		// And the sleeve's own colour, which is what the alternative layout is
-		// drawn in: the one an album's page is painted in (cover_page_tone),
-		// so the record looks the same colour on both. Kept with the picture by
-		// the loader, so a cover seen before is not worked out again, and taken
-		// to full strength here for marks drawn over a dark backdrop.
-		uint32_t tone = 0;
-		int luma = 0;
-		bool light = false;
-		if (current_cover.has_tone) {
-			tone = current_cover.tone;
-		} else if (!cover_page_tone(&current_cover, COVER_PAGE_LIGHT_FROM, &tone, &luma, &light)) {
-			tone = 0;
-		}
-		album_tone = tone ? cover_accent_normalize(cover_tone_stretched(tone)) : 0;
+		// drawn in: its accent under the method in force, falling back to the
+		// colour an album's page is painted in (cover_page_tone) on a grey
+		// sleeve. See album_tone_recompute().
+		album_tone_recompute();
 		cover_highlight_sync(); // the landed sleeve's accent, for the global highlight
 		paint_alt_tint();
 
@@ -5218,6 +5233,22 @@ void player_cover_accent_set(bool on) {
 	config_save();
 	theme_set_cover_accent_enabled(on);
 	paint_transport_tint();
+}
+
+// How the sleeve's accent is extracted (cover_accent_method_t in cover.h).
+// Persisted by cover.c; applied here at once: the accent cached with the
+// sleeve on screen is reworked under the new method (cover_accent_of()
+// reworks one whose method no longer matches), the theme is handed the new
+// colour -- which refreshes the slider, the control centre and every other
+// accent wearer -- and the alternative/waveform tint is repainted from it.
+void player_cover_accent_method_set(cover_accent_method_t method) {
+	if (method == cover_accent_method_get()) {
+		return;
+	}
+	cover_accent_method_set(method);
+	album_tone_recompute();
+	cover_highlight_sync();
+	paint_alt_tint();
 }
 
 bool player_swipe_gestures(void) { return swipe_gestures; }

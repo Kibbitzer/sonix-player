@@ -79,6 +79,11 @@ void player_refresh_backdrop(void);
 bool player_cover_accent(void);
 void player_cover_accent_set(bool on);
 
+// How the sleeve's accent is extracted (cover_accent_method_t in cover.h;
+// the getter is cover_accent_method_get()). Applies at once -- accent
+// wearers repaint, no restart or track change needed.
+void player_cover_accent_method_set(cover_accent_method_t method);
+
 // Swipe navigation on the player: left/right changes track, down closes the
 // sheet, and a tap on the cover toggles the lyrics page. Off by default so
 // the cover's original swipe behaviour (left opens lyrics, right closes the
