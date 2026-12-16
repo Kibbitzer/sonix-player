@@ -11,6 +11,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/main_menu.h"
 #include "src/gui/library/medialist.h"
 #include "src/gui/library/playlistpage.h"
 #include "src/gui/settings/musicsettings.h"
@@ -51,6 +52,15 @@ static const char *sd_root;
 static lv_obj_t *toggle;
 static lv_obj_t *glyph;
 static lv_obj_t *status_label;
+
+static void apply_glyph(void) {
+	if (!glyph) {
+		return;
+	}
+	bool metro = main_menu_icon_theme() == ICON_THEME_METRO;
+	lv_image_set_src(glyph, metro ? &icon_metro_sonixlink_page : &icon_sonixlink_page);
+	lv_obj_set_style_image_recolor_opa(glyph, metro ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+}
 // Shown while neither link is up: Wi-Fi and Bluetooth side by side, each
 // leading to its own page.
 static lv_obj_t *links_row;
@@ -925,8 +935,10 @@ void sonixlink_page_init(gui_config_t *cfg) {
 	settingsrow_toggle(container, "sonixlink", &toggle, toggle_changed_cb);
 
 	glyph = lv_image_create(container);
-	lv_image_set_src(glyph, &icon_sonixlink_page);
+	lv_obj_add_style(glyph, &theme_style_icon, 0);
+	apply_glyph();
 	lv_obj_set_style_margin_top(glyph, 40, 0);
+	main_menu_register_icon_refresh(apply_glyph);
 
 	status_label = lv_label_create(container);
 	lv_obj_set_width(status_label, lv_pct(100));

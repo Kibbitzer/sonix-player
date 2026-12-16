@@ -17,6 +17,12 @@ extern lv_obj_t *main_menu_screen;
 int main_menu_icon_theme(void);
 void main_menu_set_icon_theme(int theme);
 
+// Non-grid pictures that also switch between the multicolour PNGs and the
+// Metro glyphs (the DAC, SonixLink and receiver page stand-ins) register here
+// to be repainted when the setting changes.
+typedef void (*icon_theme_refresh_cb_t)(void);
+void main_menu_register_icon_refresh(icon_theme_refresh_cb_t cb);
+
 void main_menu_init(gui_config_t *cfg);
 
 #endif

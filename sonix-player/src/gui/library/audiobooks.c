@@ -1066,10 +1066,14 @@ static void section_loaded_cb(lv_event_t *e) {
 
 static void build_section_page(gui_config_t *cfg) {
 	const grid_entry_t entries[] = {
-		{"audiobook_library", &icon_menu_audiobook_library, NULL, open_library},
-		{"audiobook_series", &icon_menu_audiobook_series, NULL, open_series},
-		{"audiobook_authors", &icon_menu_audiobook_author, NULL, open_authors},
-		{"audiobook_continue", &icon_menu_audiobook_continue, NULL, open_continue},
+		{"audiobook_library", &icon_menu_audiobook_library, NULL, open_library, false, false,
+		 &icon_menu_metro_audiobook_library},
+		{"audiobook_series", &icon_menu_audiobook_series, NULL, open_series, false, false,
+		 &icon_menu_metro_audiobook_series},
+		{"audiobook_authors", &icon_menu_audiobook_author, NULL, open_authors, false, false,
+		 &icon_menu_metro_audiobook_author},
+		{"audiobook_continue", &icon_menu_audiobook_continue, NULL, open_continue, false, false,
+		 &icon_menu_metro_audiobook_continue},
 	};
 	// The Music page's grid of two by three, so the tiles are the same size.
 	section_grid =

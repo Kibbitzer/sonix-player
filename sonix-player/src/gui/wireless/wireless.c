@@ -16,12 +16,16 @@ lv_obj_t *wireless_screen;
 
 void wireless_init(gui_config_t *cfg) {
 	const grid_entry_t entries[] = {
-		{"wi_fi", &icon_menu_wifi_settings, &wifisettings_screen, NULL},
-		{"bluetooth", &icon_menu_bluetooth, &btsettings_screen, NULL},
-		{"airplay", &icon_menu_airplay, &airplay_screen, NULL},
-		{"transfer", &icon_menu_wifi_transfer, &wifitransfer_screen, NULL},
-		{"sonixlink", &icon_menu_sonixlink, &sonixlink_screen, NULL},
-		{"dlna", &icon_menu_dlna, &dlna_screen, NULL},
+		{"wi_fi", &icon_menu_wifi_settings, &wifisettings_screen, NULL, false, false,
+		 &icon_menu_metro_wifi_settings},
+		{"bluetooth", &icon_menu_bluetooth, &btsettings_screen, NULL, false, false,
+		 &icon_menu_metro_bluetooth},
+		{"airplay", &icon_menu_airplay, &airplay_screen, NULL, false, false, &icon_menu_metro_airplay},
+		{"transfer", &icon_menu_wifi_transfer, &wifitransfer_screen, NULL, false, false,
+		 &icon_menu_metro_wifi_transfer},
+		{"sonixlink", &icon_menu_sonixlink, &sonixlink_screen, NULL, false, false,
+		 &icon_menu_metro_sonixlink},
+		{"dlna", &icon_menu_dlna, &dlna_screen, NULL, false, false, &icon_menu_metro_dlna},
 	};
 
 	// Two columns and three rows' worth of tile, like the Music section, so a

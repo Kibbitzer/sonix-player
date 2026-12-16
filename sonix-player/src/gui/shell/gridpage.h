@@ -34,6 +34,11 @@ typedef struct {
 	// Keep the artwork's own colours even on a metro tile. Used by the
 	// original multicolour main-menu icons when that icon style is selected.
 	bool keep_color;
+
+	// White monochrome Metro counterpart for this tile's multicolour PNG,
+	// selected by the Main menu icons setting. NULL keeps `icon` in both
+	// styles.
+	const lv_image_dsc_t *metro_icon;
 } grid_entry_t;
 
 // Fills `screen` with a `columns` x `rows` grid of tiles sized from the config.
@@ -44,6 +49,10 @@ typedef struct {
 // Repaints one tile in place: its picture and its caption, so a page whose
 // tiles change does not have to build its grid again.
 void gridpage_set_tile(lv_obj_t *grid, int index, const lv_image_dsc_t *icon, const char *label);
+
+// Re-selects every tile's artwork and recolour flags after the Main menu icons
+// setting changes, without rebuilding any grid.
+void gridpage_refresh_icon_style(void);
 
 lv_obj_t *gridpage_build(lv_obj_t *screen, gui_config_t *cfg, const grid_entry_t *entries, int count, int columns, int rows,
 					bool clear_corner_buttons);

@@ -5,6 +5,7 @@
 #include "src/gui/shell/confirm.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/main_menu.h"
 #include "src/gui/shell/pagetimer.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
@@ -31,6 +32,15 @@ static void refresh_charge_glyph(void) {
 	// A lightning bolt when the cable is allowed to charge, the struck-through
 	// one when it is not.
 	lv_image_set_src(charge_glyph, usbdac_charging_enabled() ? &icon_zap : &icon_zap_off);
+}
+
+static void apply_big_icon(void) {
+	if (!big_icon) {
+		return;
+	}
+	bool metro = main_menu_icon_theme() == ICON_THEME_METRO;
+	lv_image_set_src(big_icon, metro ? &icon_metro_dac_page : &icon_dac_page);
+	lv_obj_set_style_image_recolor_opa(big_icon, metro ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
 }
 
 static void refresh(void) {
@@ -243,8 +253,10 @@ void dacpage_init(gui_config_t *cfg) {
 	// and an object positioned by alignment leaves the flow and is measured as
 	// taking no space, so it would overlap the row above and steal its presses.
 	big_icon = lv_image_create(container);
-	lv_image_set_src(big_icon, &icon_dac_page);
+	lv_obj_add_style(big_icon, &theme_style_icon, 0);
+	apply_big_icon();
 	lv_obj_set_style_margin_top(big_icon, 40, 0);
+	main_menu_register_icon_refresh(apply_big_icon);
 
 	format_label = lv_label_create(container);
 	lv_obj_set_width(format_label, lv_pct(100));

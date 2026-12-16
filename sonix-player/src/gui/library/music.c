@@ -11,6 +11,7 @@
 #include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/main_menu.h"
 #include "src/gui/shell/pulldown.h"
 #include "src/gui/library/medialist.h"
 #include "src/gui/settings/musicsettings.h"
@@ -62,18 +63,32 @@ static const struct {
 	const char *id; // its name in the config, never translated
 	grid_entry_t entry;
 } TILES[MUSIC_TILE_COUNT] = {
-	[MUSIC_TILE_ALL] = {"all", {"music_all_tracks", &icon_menu_all, NULL, open_all_tracks}},
-	[MUSIC_TILE_ALBUMS] = {"albums", {"albums", &icon_menu_album, NULL, open_albums}},
-	[MUSIC_TILE_ARTISTS] = {"artists", {"artists", &icon_menu_artist, NULL, open_artists}},
+	[MUSIC_TILE_ALL] = {"all",
+						{"music_all_tracks", &icon_menu_all, NULL, open_all_tracks, false, false, &icon_menu_metro_all}},
+	[MUSIC_TILE_ALBUMS] = {"albums",
+						   {"albums", &icon_menu_album, NULL, open_albums, false, false, &icon_menu_metro_album}},
+	[MUSIC_TILE_ARTISTS] = {"artists",
+							{"artists", &icon_menu_artist, NULL, open_artists, false, false,
+							 &icon_menu_metro_artist}},
 	[MUSIC_TILE_ALBUM_ARTISTS] = {"album_artists",
-								  {"music_album_artists", &icon_menu_album_artist, NULL, open_album_artists}},
-	[MUSIC_TILE_GENRES] = {"genres", {"music_genres", &icon_menu_genre, NULL, open_genres}},
-	[MUSIC_TILE_YEARS] = {"years", {"music_year", &icon_menu_year, NULL, open_years}},
-	[MUSIC_TILE_FAVOURITES] = {"favourites", {"favourites", &icon_menu_favourites, NULL, open_favourites}},
+								  {"music_album_artists", &icon_menu_album_artist, NULL, open_album_artists, false,
+								   false, &icon_menu_metro_album_artist}},
+	[MUSIC_TILE_GENRES] = {"genres",
+						   {"music_genres", &icon_menu_genre, NULL, open_genres, false, false, &icon_menu_metro_genre}},
+	[MUSIC_TILE_YEARS] = {"years",
+						  {"music_year", &icon_menu_year, NULL, open_years, false, false, &icon_menu_metro_year}},
+	[MUSIC_TILE_FAVOURITES] = {"favourites",
+							   {"favourites", &icon_menu_favourites, NULL, open_favourites, false, false,
+								&icon_menu_metro_favourites}},
 	[MUSIC_TILE_MOST_PLAYED] = {"most_played",
-								{"music_most_played", &icon_menu_most_played, NULL, open_most_played}},
-	[MUSIC_TILE_PLAYLISTS] = {"playlists", {"playlists", &icon_menu_playlist, NULL, open_playlists}},
-	[MUSIC_TILE_BROWSE] = {"browse", {"music_browse", &icon_menu_explorer, NULL, open_browse}},
+								{"music_most_played", &icon_menu_most_played, NULL, open_most_played, false, false,
+								 &icon_menu_metro_most_played}},
+	[MUSIC_TILE_PLAYLISTS] = {"playlists",
+							  {"playlists", &icon_menu_playlist, NULL, open_playlists, false, false,
+							   &icon_menu_metro_playlist}},
+	[MUSIC_TILE_BROWSE] = {"browse",
+						   {"music_browse", &icon_menu_explorer, NULL, open_browse, false, false,
+							&icon_menu_metro_explorer}},
 };
 
 static music_tile_t in_use[MUSIC_TILE_COUNT];
@@ -237,7 +252,14 @@ const char *music_tile_tag(music_tile_t tile) {
 }
 
 const lv_image_dsc_t *music_tile_icon(music_tile_t tile) {
-	return tile >= 0 && tile < MUSIC_TILE_COUNT ? TILES[tile].entry.icon : NULL;
+	if (tile < 0 || tile >= MUSIC_TILE_COUNT) {
+		return NULL;
+	}
+	const grid_entry_t *entry = &TILES[tile].entry;
+	if (entry->metro_icon && main_menu_icon_theme() == ICON_THEME_METRO) {
+		return entry->metro_icon;
+	}
+	return entry->icon;
 }
 
 void music_rebuild_tiles(void) {

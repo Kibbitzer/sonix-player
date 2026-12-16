@@ -4,6 +4,7 @@
 
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/main_menu.h"
 #include "src/gui/library/music.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
@@ -107,6 +108,7 @@ static void refresh(void) {
 		lv_obj_set_y(entries[row_count].row, others_top() + i * ROW_PITCH);
 	}
 
+	bool metro = main_menu_icon_theme() == ICON_THEME_METRO;
 	for (int i = 0; i < MUSIC_TILE_COUNT; i++) {
 		if (i >= row_count) {
 			lv_obj_set_hidden(entries[i].row, true);
@@ -114,6 +116,8 @@ static void refresh(void) {
 		}
 		lv_obj_set_hidden(entries[i].row, false);
 		lv_image_set_src(entries[i].icon, music_tile_icon(row_button[i]));
+		lv_obj_set_style_image_recolor(entries[i].icon, theme()->text_primary, 0);
+		lv_obj_set_style_image_recolor_opa(entries[i].icon, metro ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
 		lv_label_set_text(entries[i].name, tr(music_tile_tag(row_button[i])));
 	}
 
@@ -398,4 +402,5 @@ void musictiles_init(gui_config_t *cfg) {
 	switcher_attach_back_gesture(musictiles_screen);
 
 	refresh();
+	main_menu_register_icon_refresh(refresh);
 }

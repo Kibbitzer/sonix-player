@@ -396,6 +396,46 @@ ICONS = [
     ("metro-audiobooks.svg", "menu_metro_audiobooks", 80),
     ("metro-more.svg", "menu_metro_more", 80),
     ("metro-settings.svg", "menu_metro_settings", 80),
+    # The same Metro glyphs for every section grid tile. 96 px is enough for a
+    # tile while keeping the generated file from growing by multi-megabyte
+    # bitmaps; the Multicolour PNGs stay in COLOR_ICONS for Original style.
+    # Branded services use simple monochrome glyphs where no clean mark exists:
+    # Tidal waves, Qobuz a circled Q, AirPlay cast, SonixLink cast-audio.
+    ("metro-all.svg", "menu_metro_all", 96),
+    ("metro-album.svg", "menu_metro_album", 96),
+    ("metro-artist.svg", "menu_metro_artist", 96),
+    ("metro-album-artist.svg", "menu_metro_album_artist", 96),
+    ("metro-genre.svg", "menu_metro_genre", 96),
+    ("metro-year.svg", "menu_metro_year", 96),
+    ("metro-favourites.svg", "menu_metro_favourites", 96),
+    ("metro-most-played.svg", "menu_metro_most_played", 96),
+    ("metro-explorer.svg", "menu_metro_explorer", 96),
+    ("metro-playlist.svg", "menu_metro_playlist", 96),
+    ("metro-wifi-settings.svg", "menu_metro_wifi_settings", 96),
+    ("metro-bluetooth.svg", "menu_metro_bluetooth", 96),
+    ("metro-airplay.svg", "menu_metro_airplay", 96),
+    ("metro-wifi-transfer.svg", "menu_metro_wifi_transfer", 96),
+    ("metro-sonixlink.svg", "menu_metro_sonixlink", 96),
+    ("metro-dlna.svg", "menu_metro_dlna", 96),
+    ("metro-tidal.svg", "menu_metro_tidal", 96),
+    ("metro-qobuz.svg", "menu_metro_qobuz", 96),
+    ("metro-radio.svg", "menu_metro_radio", 96),
+    ("metro-podcast.svg", "menu_metro_podcast", 96),
+    ("metro-audiobook-library.svg", "menu_metro_audiobook_library", 96),
+    ("metro-audiobook-series.svg", "menu_metro_audiobook_series", 96),
+    ("metro-audiobook-author.svg", "menu_metro_audiobook_author", 96),
+    ("metro-audiobook-continue.svg", "menu_metro_audiobook_continue", 96),
+    ("metro-dac.svg", "menu_metro_dac", 96),
+    ("metro-gearboy.svg", "menu_metro_gearboy", 96),
+    ("metro-flappy-bird.svg", "menu_metro_flappy_bird", 96),
+    ("metro-books.svg", "menu_metro_books", 96),
+    ("metro-file-explorer.svg", "menu_metro_file_explorer", 96),
+    ("metro-metronome.svg", "menu_metro_metronome", 96),
+    # The three full-page stand-in pictures, at 160 px and recoloured like the
+    # other page glyphs in Metro style.
+    ("metro-dac.svg", "metro_dac_page", 160),
+    ("metro-sonixlink.svg", "metro_sonixlink_page", 160),
+    ("metro-bluetooth-audio.svg", "metro_bluetooth_receiver_page", 160),
 ]
 
 # Main menu and section tiles, which keep their own colours and are therefore

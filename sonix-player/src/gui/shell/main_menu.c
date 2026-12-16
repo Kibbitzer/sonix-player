@@ -1,6 +1,8 @@
 #include "main_menu.h"
 
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "src/gui/library/audiobooks.h"
 #include "src/gui/shell/gridpage.h"
@@ -57,6 +59,28 @@ static void rebuild_menu(void) {
 	gridpage_set_entries(main_menu_grid, main_menu_cfg, entries, MAIN_MENU_COUNT, 2, 3, false);
 }
 
+static icon_theme_refresh_cb_t *icon_refresh_cbs;
+static int icon_refresh_cb_count;
+static int icon_refresh_cb_capacity;
+
+void main_menu_register_icon_refresh(icon_theme_refresh_cb_t cb) {
+	if (!cb) {
+		return;
+	}
+	if (icon_refresh_cb_count == icon_refresh_cb_capacity) {
+		int wanted = icon_refresh_cb_capacity ? icon_refresh_cb_capacity * 2 : 8;
+		icon_theme_refresh_cb_t *grown = realloc(icon_refresh_cbs, (size_t)wanted * sizeof(*grown));
+		if (!grown) {
+			fprintf(stderr, "main_menu: out of memory for icon refresh callback %d\n",
+					icon_refresh_cb_count + 1);
+			return;
+		}
+		icon_refresh_cbs = grown;
+		icon_refresh_cb_capacity = wanted;
+	}
+	icon_refresh_cbs[icon_refresh_cb_count++] = cb;
+}
+
 int main_menu_icon_theme(void) { return icon_theme; }
 
 void main_menu_set_icon_theme(int theme) {
@@ -69,6 +93,10 @@ void main_menu_set_icon_theme(int theme) {
 	config_save();
 	if (changed) {
 		rebuild_menu();
+		gridpage_refresh_icon_style();
+		for (int i = 0; i < icon_refresh_cb_count; i++) {
+			icon_refresh_cbs[i]();
+		}
 	}
 }
 

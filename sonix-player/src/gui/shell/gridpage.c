@@ -3,12 +3,14 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "lvgl/lvgl.h"
 
 #include "src/gui/nowplaying/coverflow.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/shell/main_menu.h"
 #include "src/gui/shell/pulldown.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
@@ -108,16 +110,89 @@ static void paint_tile(lv_obj_t *tile, int index, bool unavailable, bool mono_ic
 	lv_obj_set_style_text_color(lv_obj_get_child(tile, TILE_LABEL_CHILD), fg, 0);
 }
 
-// Every grid gridpage_build() made, so a theme switch can repaint tiles on
-// pages that are not on screen. Grids are built once at startup and never
-// deleted, so the list only grows by a handful of entries.
-static lv_obj_t **tile_grids;
+// Every grid gridpage_build() made, so a theme or icon-style switch can
+// repaint tiles on pages that are not on screen. Grids are built once at
+// startup and never deleted, so the list only grows by a handful of entries.
+// Each keeps a copy of its current entries for re-selecting icons by style;
+// callers often pass an automatic array from their init function.
+typedef struct {
+	lv_obj_t *grid;
+	grid_entry_t *entries;
+	int count;
+} tile_grid_t;
+
+static tile_grid_t *tile_grids;
 static int tile_grid_count;
 static int tile_grid_capacity;
 
+// Which artwork an entry shows in the current Main menu icons style, and the
+// matching recolour flags. Multicolour originals keep their colours on metro
+// tiles; Metro glyphs are white monochrome bitmaps recoloured by paint_tile().
+static const lv_image_dsc_t *entry_icon(const grid_entry_t *entry, bool *mono_icon, bool *keep_color) {
+	if (entry->metro_icon && main_menu_icon_theme() == ICON_THEME_METRO) {
+		*mono_icon = true;
+		*keep_color = false;
+		return entry->metro_icon;
+	}
+	*mono_icon = entry->mono_icon;
+	*keep_color = entry->keep_color || entry->metro_icon != NULL;
+	return entry->icon;
+}
+
+static uintptr_t tile_mark(int index, bool unavailable, bool mono_icon, bool keep_color) {
+	uintptr_t mark = (uintptr_t)(index + 1);
+	if (unavailable) {
+		mark |= TILE_UNAVAILABLE_FLAG;
+	}
+	if (mono_icon) {
+		mark |= TILE_MONO_FLAG;
+	}
+	if (keep_color) {
+		mark |= TILE_KEEP_COLOR_FLAG;
+	}
+	return mark;
+}
+
+static tile_grid_t *grid_slot(lv_obj_t *grid) {
+	for (int i = 0; i < tile_grid_count; i++) {
+		if (tile_grids[i].grid == grid) {
+			return &tile_grids[i];
+		}
+	}
+	if (tile_grid_count == tile_grid_capacity) {
+		int wanted = tile_grid_capacity ? tile_grid_capacity * 2 : 8;
+		tile_grid_t *grown = realloc(tile_grids, (size_t)wanted * sizeof(*grown));
+		if (!grown) {
+			fprintf(stderr, "gridpage: out of memory for tile grid %d\n", tile_grid_count + 1);
+			return NULL;
+		}
+		tile_grids = grown;
+		tile_grid_capacity = wanted;
+	}
+	tile_grid_t *slot = &tile_grids[tile_grid_count++];
+	memset(slot, 0, sizeof(*slot));
+	slot->grid = grid;
+	return slot;
+}
+
+static void tiles_refresh_cb(void);
+
+static void register_tile_grid(lv_obj_t *grid) {
+	if (!grid) {
+		return;
+	}
+	int before = tile_grid_count;
+	if (!grid_slot(grid)) {
+		return;
+	}
+	if (before == 0 && tile_grid_count == 1) {
+		theme_register_refresh(tiles_refresh_cb);
+	}
+}
+
 static void tiles_refresh_cb(void) {
 	for (int g = 0; g < tile_grid_count; g++) {
-		lv_obj_t *grid = tile_grids[g];
+		lv_obj_t *grid = tile_grids[g].grid;
 		if (!grid) {
 			continue;
 		}
@@ -140,28 +215,25 @@ static void tiles_refresh_cb(void) {
 	}
 }
 
-static void register_tile_grid(lv_obj_t *grid) {
-	if (!grid) {
-		return;
-	}
-	for (int i = 0; i < tile_grid_count; i++) {
-		if (tile_grids[i] == grid) {
-			return;
+void gridpage_refresh_icon_style(void) {
+	for (int g = 0; g < tile_grid_count; g++) {
+		tile_grid_t *slot = &tile_grids[g];
+		if (!slot->grid || !slot->entries) {
+			continue;
 		}
-	}
-	if (tile_grid_count == tile_grid_capacity) {
-		int wanted = tile_grid_capacity ? tile_grid_capacity * 2 : 8;
-		lv_obj_t **grown = realloc(tile_grids, (size_t)wanted * sizeof(*grown));
-		if (!grown) {
-			fprintf(stderr, "gridpage: out of memory for tile grid %d\n", tile_grid_count + 1);
-			return;
+		int child_count = (int)lv_obj_get_child_count(slot->grid);
+		int count = slot->count < child_count ? slot->count : child_count;
+		for (int i = 0; i < count; i++) {
+			lv_obj_t *tile = lv_obj_get_child(slot->grid, i);
+			const grid_entry_t *entry = &slot->entries[i];
+			bool mono_icon = false;
+			bool keep_color = false;
+			const lv_image_dsc_t *icon = entry_icon(entry, &mono_icon, &keep_color);
+			lv_image_set_src(lv_obj_get_child(tile, TILE_ICON_CHILD), icon);
+			bool unavailable = !entry->target && !entry->action;
+			lv_obj_set_user_data(tile, (void *)tile_mark(i, unavailable, mono_icon, keep_color));
+			paint_tile(tile, i, unavailable, mono_icon, keep_color);
 		}
-		tile_grids = grown;
-		tile_grid_capacity = wanted;
-	}
-	tile_grids[tile_grid_count++] = grid;
-	if (tile_grid_count == 1) {
-		theme_register_refresh(tiles_refresh_cb);
 	}
 }
 
@@ -200,10 +272,13 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int w
 
 	// Tile artwork keeps its own colours off metro, so unlike the interface
 	// glyphs it is not run through the theme's recolour -- unless the entry
-	// is flagged mono_icon, in which case paint_tile() recolours it (see
-	// grid_entry_t.mono_icon).
+	// is flagged mono_icon or a Metro glyph is selected, in which case
+	// paint_tile() recolours it (see grid_entry_t.mono_icon / metro_icon).
+	bool mono_icon = false;
+	bool keep_color = false;
+	const lv_image_dsc_t *source = entry_icon(entry, &mono_icon, &keep_color);
 	lv_obj_t *icon = lv_image_create(tile);
-	lv_image_set_src(icon, entry->icon);
+	lv_image_set_src(icon, source);
 
 	// The caption wraps rather than running out of the tile: a translated label
 	// such as "Album-Interpreten" does not fit on one line. Centred, because a
@@ -226,18 +301,8 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int w
 		lv_obj_add_style(label, &theme_style_text_dim, 0);
 	}
 
-	uintptr_t mark = (uintptr_t)(index + 1);
-	if (unavailable) {
-		mark |= TILE_UNAVAILABLE_FLAG;
-	}
-	if (entry->mono_icon) {
-		mark |= TILE_MONO_FLAG;
-	}
-	if (entry->keep_color) {
-		mark |= TILE_KEEP_COLOR_FLAG;
-	}
-	lv_obj_set_user_data(tile, (void *)mark);
-	paint_tile(tile, index, unavailable, entry->mono_icon, entry->keep_color);
+	lv_obj_set_user_data(tile, (void *)tile_mark(index, unavailable, mono_icon, keep_color));
+	paint_tile(tile, index, unavailable, mono_icon, keep_color);
 }
 
 void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t *entries, int count, int columns,
@@ -246,6 +311,20 @@ void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t 
 		return;
 	}
 	lv_obj_clean(grid);
+
+	tile_grid_t *slot = grid_slot(grid);
+	if (slot) {
+		grid_entry_t *copy = NULL;
+		if (count > 0 && entries) {
+			copy = malloc((size_t)count * sizeof(*copy));
+			if (copy) {
+				memcpy(copy, entries, (size_t)count * sizeof(*copy));
+			}
+		}
+		free(slot->entries);
+		slot->entries = copy;
+		slot->count = copy ? count : 0;
+	}
 
 	int top = clear_corner_buttons ? settingsrow_content_top(cfg) : cfg->top_bar_height;
 	int usable_w = cfg->screen_width - (2 * cfg->padding);
@@ -282,8 +361,8 @@ lv_obj_t *gridpage_build(lv_obj_t *screen, gui_config_t *cfg, const grid_entry_t
 	// its row, giving that page a shape no other one has.
 	lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
 
-	gridpage_set_entries(grid, cfg, entries, count, columns, rows, clear_corner_buttons);
 	register_tile_grid(grid);
+	gridpage_set_entries(grid, cfg, entries, count, columns, rows, clear_corner_buttons);
 
 	// The player can be pulled in from any tiled page.
 	player_sheet_attach_drag(grid, true);

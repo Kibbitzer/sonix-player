@@ -7,6 +7,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/gui.h"
+#include "src/gui/shell/main_menu.h"
 #include "src/gui/shell/pagetimer.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/shell/settingsrow.h"
@@ -42,6 +43,15 @@ static void format_rate(unsigned rate, char *out, size_t size) {
 	} else {
 		snprintf(out, size, "%.1f kHz", rate / 1000.0);
 	}
+}
+
+static void apply_big_icon(void) {
+	if (!big_icon) {
+		return;
+	}
+	bool metro = main_menu_icon_theme() == ICON_THEME_METRO;
+	lv_image_set_src(big_icon, metro ? &icon_metro_bluetooth_receiver_page : &icon_bluetooth_receiver_page);
+	lv_obj_set_style_image_recolor_opa(big_icon, metro ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
 }
 
 static void refresh(void) {
@@ -295,8 +305,10 @@ void btreceiverpage_init(gui_config_t *cfg) {
 	// positioned by alignment leaves the flow and is measured as taking no
 	// space.
 	big_icon = lv_image_create(container);
-	lv_image_set_src(big_icon, &icon_bluetooth_receiver_page);
+	lv_obj_add_style(big_icon, &theme_style_icon, 0);
+	apply_big_icon();
 	lv_obj_set_style_margin_top(big_icon, 40, 0);
+	main_menu_register_icon_refresh(apply_big_icon);
 
 	format_label = lv_label_create(container);
 	lv_obj_set_width(format_label, lv_pct(100));
