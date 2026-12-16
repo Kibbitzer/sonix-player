@@ -981,6 +981,8 @@ static enum {
 static lv_timer_t *cover_poll_timer;
 static void cover_poll_start(void);
 static void prefetch_next_cover(void);
+static void cover_fx_cancel_pending(void); // cover slide, below
+static void backdrop_fx_finalize(void);	   // backdrop arrival, below
 
 // With artwork loaded the controls sit on the always-dark blurred backdrop,
 // so the chrome -- titles, clocks, transport glyphs, the chevron -- must be
@@ -2134,6 +2136,15 @@ static void lyrics_layout(void) {
 // Brings the page up, or puts it away, and remembers it either way: it stays
 // up from one track to the next.
 static void lyrics_commit(bool on) {
+	// The lyrics page shifts the same sleeve the cover slide moves and
+	// dresses the same surfaces the backdrop arrival fades over: taking
+	// it up (or putting it away) ends any ride in flight first, landed
+	// on the canonical pictures, so the two never write the same style
+	// property on the same frame.
+	if (on) {
+		cover_fx_cancel_pending();
+	}
+	backdrop_fx_finalize();
 	lyrics_wanted = on;
 	device_state_t state;
 	device_state_get(&state);
@@ -3557,6 +3568,8 @@ static bool cover_fx_deferred;
 static char cover_fx_deferred_path[512];
 static bool cover_fx_preview; // the pending gesture carries a neighbour layer
 static bool cover_fx_preview_land_pending; // the decode landed mid-ride: swap at the end of it
+static bool cover_fx_preview_promoted;	   // the landed buffers are the neighbour's own, moved, not a second decode
+static bool cover_neighbour_promote;	   // reload skipped its decode: the poll promotes the neighbour instead
 
 // The neighbour a drag is heading to: loaded once, shown beside the current
 // sleeve, freed as soon as the gesture goes snapback, a land swaps it out,
@@ -3614,8 +3627,10 @@ static void cover_fx_reset_all(void) {
 	cover_fx_reset_obj(cover_placeholder_icon);
 	cover_fx_reset_obj(cover_next_img);
 	cover_fx_reset_obj(studio_cover_next);
-	cover_fx_reset_obj(backdrop_next);
-	cover_fx_reset_obj(studio_bg_next);
+	if (!backdrop_fx_active) { // the backdrop arrival owns those layers while it runs
+		cover_fx_reset_obj(backdrop_next);
+		cover_fx_reset_obj(studio_bg_next);
+	}
 }
 
 // The neighbour's sleeve and backdrop layers in the arrangement in force.
@@ -3666,14 +3681,15 @@ static void neighbour_discard(void) {
 	coverloader_release_player_neighbour();
 	cover_free(&neighbour_cover);
 	cover_free(&neighbour_backdrop);
+	cover_fx_preview_promoted = false; // the neighbour it named is gone either way
 }
 
 // Places the neighbour sleeve and backdrop for outgoing displacement x:
 // the sleeve one spacing past the outgoing one, the backdrop one screen
 // past it, clipped at the panel edge until the finger carries them in.
 static void neighbour_place(int32_t x) {
-	if (!neighbour_ready || !neighbour_active) {
-		return;
+	if (!neighbour_ready || !neighbour_active || backdrop_fx_active) {
+		return; // the backdrop arrival owns that layer until it lands
 	}
 	lv_obj_t *next = cover_fx_next_art();
 	if (next && neighbour_cover.pixels) {
@@ -3702,22 +3718,53 @@ static void neighbour_place(int32_t x) {
 	}
 }
 
-// The track a drag in `dir` would land on, without moving anything: next by
-// the same peek the prefetch uses, previous by the index before this one
-// (playlist_prev wraps, so the peek wraps with it). NULL-ish when there is
-// nowhere to preview -- end of queue, a stream, the same track again.
+// player_screen_prev()'s first decision, shared with the swipe: past the
+// first three seconds prev restarts this track rather than leaving it, so
+// a backward drag then has no neighbour to preview and its release
+// restarts instead of switching. Streams, books and podcasts never get
+// here (their prev is a station step or a seek jump, handled elsewhere).
+static bool prev_would_restart(void) {
+	if (live_mode || audiobook_mode || podcast_mode || radio_is_active()) {
+		return false;
+	}
+	device_state_t state;
+	device_state_get(&state);
+	return state.progress_current_secs > 3.0;
+}
+
+// The track a drag in `dir` would land on, without moving anything --
+// exactly the track the released gesture's prev/next step lands on, no
+// more: next by the same peek the prefetch uses, previous by the index
+// before this one. Where the real step cannot be named by a peek -- prev
+// restarting this track (above), or either direction chaining off the
+// end of the queue onto the next record or folder (device_state_next /
+// _prev via chain_beside, whose target no peek here can name) -- there
+// is no neighbour to preview: the drag runs without one rather than
+// showing a fake switch to a track the gesture will not land on.
+// NULL-ish also at the end of a queue, on a stream, the same track again.
 static bool neighbour_resolve(int dir, char *out, size_t out_size) {
 	if (live_mode || audiobook_mode || podcast_mode) {
 		return false;
 	}
 	bool ok = false;
 	if (dir > 0) {
-		ok = playlist_peek_auto(out, out_size);
+		bool chaining = device_state_album_chaining() || device_state_folder_chaining();
+		if (!(chaining && playlist_at_end())) {
+			ok = playlist_peek_auto(out, out_size);
+		}
 	} else {
+		if (prev_would_restart()) {
+			return false; // restart current: no fake previous cover
+		}
 		int count = playlist_count();
 		int index = playlist_current_index();
-		if (count > 1 && index >= 0) {
-			ok = playlist_path_at((index + count - 1) % count, out, out_size);
+		if (count > 1 && index > 0) {
+			ok = playlist_path_at(index - 1, out, out_size);
+		} else if (count > 1 && index == 0 && !device_state_album_chaining() &&
+				   !device_state_folder_chaining()) {
+			// No chain ahead of the first track: playlist_prev() wraps,
+			// exactly as this peek does.
+			ok = playlist_path_at(count - 1, out, out_size);
 		}
 	}
 	if (!ok || !out[0] || strcmp(out, cover_shown_path) == 0) {
@@ -3933,6 +3980,7 @@ static bool cover_fx_commit(int dir) {
 	if (!player_swipe_gestures() || !cover_fx_allowed() || !cover_img) {
 		return false;
 	}
+	backdrop_fx_finalize(); // the committed ride owns the backdrop layers from here
 	// A neighbour already riding in for this very direction stays up and
 	// becomes the sleeve the ride carries home; anything else goes.
 	bool keep = neighbour_ready && neighbour_active && neighbour_dir == dir;
@@ -3966,6 +4014,7 @@ static void cover_fx_drag(int dx) {
 	if (!art) {
 		return;
 	}
+	backdrop_fx_finalize(); // the drag owns the layers from here: land the arrival first
 	if (cover_fx_pending || cover_fx_anim.active) {
 		cover_fx_cancel_pending();
 	}
@@ -4019,9 +4068,12 @@ static void cover_fx_land(bool has_cover) {
 	int dir = cover_fx_pending_dir;
 	// The neighbour rode in centred and the decode that just landed is its
 	// own picture: swap under it instead of sliding the canonical sleeve in
-	// over it (which would pop). Still riding: swap when the ride ends.
-	bool seamless = cover_fx_preview && neighbour_ready && neighbour_active && has_cover &&
-					neighbour_cover.pixels && strcmp(neighbour_path, cover_shown_path) == 0;
+	// over it (which would pop). Still riding: swap when the ride ends. A
+	// promoted neighbour (its buffers moved into current_*) swaps the
+	// same way, with nothing left to discard but the layers.
+	bool seamless = cover_fx_preview_promoted ||
+					(cover_fx_preview && neighbour_ready && neighbour_active && has_cover &&
+					 neighbour_cover.pixels && strcmp(neighbour_path, cover_shown_path) == 0);
 	if (seamless && cover_fx_anim.active) {
 		cover_fx_preview_land_pending = true;
 		cover_fx_pending = false;
@@ -4033,7 +4085,7 @@ static void cover_fx_land(bool has_cover) {
 	cover_fx_anim_cancel();
 	cover_fx_epoch++;
 	if (!cover_fx_allowed()) {
-		if (cover_fx_preview) {
+		if (cover_fx_preview || cover_fx_preview_promoted) {
 			cover_fx_preview = false;
 			neighbour_discard();
 		}
@@ -4131,6 +4183,20 @@ static void backdrop_fx_anim_cancel(void) {
 	backdrop_fx_epoch++;
 }
 
+// Ends an arrival in place: the canonical surfaces take the incoming
+// picture at full opacity and the layer goes away. The takeover point
+// for whoever owns these layers next (a drag, a committed ride, the
+// lyrics page): the picture does not change, only its fade finishes
+// early, and no other animation is writing the layer afterwards.
+static void backdrop_fx_finalize(void) {
+	if (!backdrop_fx_active && !backdrop_fx_anim.obj) {
+		return;
+	}
+	backdrop_fx_anim_cancel();
+	backdrop_commit_canonical();
+	backdrop_next_hide();
+}
+
 // Stops a ride in flight without touching the held picture: the caller
 // repoints the canonical surfaces (a reload moves the current backdrop
 // into held) or clears them (Metro), so the layer only has to go away.
@@ -4147,6 +4213,25 @@ static void backdrop_fx_start(int32_t from_x) {
 		backdrop_commit_canonical();
 		return;
 	}
+	// Single owner: a drag preview on this same layer (the cover ride's
+	// third object, or the neighbour layers held centred/static) ends
+	// here, in this same callback, before the arrival writes the layer
+	// -- the two animations never run against each other and the layer
+	// is never repointed under a running ride. Cancelling the cover
+	// ride and discarding the neighbour hides the layer and frees its
+	// buffers; the canonical sleeve/backdrop for this track are already
+	// assigned and centred, and cover_fx_land() (called right after
+	// this, in the same poll) resets and slides the sleeve in, so
+	// nothing pops between the preview and the canonical pictures.
+	cover_fx_anim_cancel();
+	cover_fx_epoch++;
+	if (cover_fx_preview || neighbour_ready || neighbour_active || neighbour_requested) {
+		cover_fx_preview = false;
+		cover_fx_preview_land_pending = false;
+		neighbour_discard();
+	}
+	cover_fx_reset_all();
+	backdrop_next_hide();
 	backdrop_fx_anim_cancel();
 	backdrop_fx_anim.obj = obj;
 	backdrop_fx_anim.from_x = from_x;
@@ -4272,8 +4357,21 @@ static void reload_cover_now(const char *filepath) {
 		// page never shows. A 0 size loads the cover alone
 		// (cover_load_player_images()).
 		bool metro = metro_layout_now();
-		coverloader_request_player(filepath, cover_w, cover_h, metro ? 0 : backdrop_w,
-								   metro ? 0 : (backdrop_is_studio ? backdrop_studio_h : backdrop_h));
+		// The neighbour for this very track is already decoded and held
+		// (a committed swipe whose ride has finished: no cover animation
+		// is running now). Do not ask the loader to decode the same path
+		// a second time beside it: the poll promotes the neighbour's own
+		// buffers instead (apply_cover_result), so at most one cover and
+		// one backdrop for this track exist, plus the held previous
+		// backdrop while it fades out. Any other case decodes as before.
+		if (neighbour_ready && neighbour_active && neighbour_cover.pixels && !cover_fx_anim.active &&
+			strcmp(neighbour_path, filepath) == 0) {
+			cover_neighbour_promote = true;
+		} else {
+			cover_neighbour_promote = false; // a real decode supersedes any stale promote
+			coverloader_request_player(filepath, cover_w, cover_h, metro ? 0 : backdrop_w,
+									   metro ? 0 : (backdrop_is_studio ? backdrop_studio_h : backdrop_h));
+		}
 		cover_request_outstanding = true;
 
 		// The collector rides on the progress timer too; make sure it is
@@ -4281,6 +4379,7 @@ static void reload_cover_now(const char *filepath) {
 		lv_timer_resume(progress_slider_timer);
 		cover_poll_start();
 	} else {
+		cover_neighbour_promote = false;
 		cover_request_outstanding = false;
 		if (cover_fx_pending) {
 			cover_fx_land(false);
@@ -4383,13 +4482,72 @@ static void apply_cover_result(void) {
 	}
 
 	cover_image_t new_cover, new_backdrop;
+	memset(&new_cover, 0, sizeof(new_cover));
+	memset(&new_backdrop, 0, sizeof(new_backdrop)); // a not-found take writes neither
 	bool finished = false;
-	bool has_cover = coverloader_take_player(&new_cover, &new_backdrop, &finished);
+	bool has_cover = false;
+	bool promoted = false;		// the buffers are the neighbour's own, moved -- no decode result
+	bool reused_centred = false; // ...and it was centred for this track: no backdrop arrival
 
-	if (!finished) {
-		return; // still decoding; the placeholder stays up
+	if (cover_neighbour_promote) {
+		// reload_cover_now() skipped its decode because this neighbour
+		// was already decoded for the track: move its buffers instead
+		// of decoding the same path a second time beside them.
+		cover_neighbour_promote = false;
+		finished = true;
+		if (neighbour_ready && neighbour_active && neighbour_cover.pixels && cover_shown_path[0] &&
+			strcmp(neighbour_path, cover_shown_path) == 0) {
+			reused_centred = cover_fx_preview;
+			new_cover = neighbour_cover;
+			memset(&neighbour_cover, 0, sizeof(neighbour_cover));
+			if (neighbour_backdrop.pixels) {
+				new_backdrop = neighbour_backdrop;
+				memset(&neighbour_backdrop, 0, sizeof(neighbour_backdrop));
+			}
+			neighbour_ready = false;
+			promoted = true;
+			has_cover = true;
+		} else {
+			// The neighbour went away before the poll: decode for real.
+			// Still outstanding -- the poll keeps running for the answer.
+			int cover_w, cover_h;
+			cover_request_size(&cover_w, &cover_h);
+			bool metro = metro_layout_now();
+			coverloader_request_player(cover_shown_path, cover_w, cover_h, metro ? 0 : backdrop_w,
+									   metro ? 0 : (backdrop_is_studio ? backdrop_studio_h : backdrop_h));
+			return;
+		}
+	} else {
+		has_cover = coverloader_take_player(&new_cover, &new_backdrop, &finished);
+		if (!finished) {
+			return; // still decoding; the placeholder stays up
+		}
 	}
 	cover_request_outstanding = false;
+
+	// The race the other way: the neighbour landed while the player's own
+	// decode was running, so both exist for this track now. Free the
+	// duplicate decode and move the neighbour's buffers (the layers
+	// showing them are repointed/hidden below, in this same callback) --
+	// never two covers and three backdrops at once. A backdrop the
+	// neighbour did not bring (Metro-sized neighbour) keeps the decode's.
+	if (!promoted && has_cover && neighbour_ready && neighbour_active && neighbour_cover.pixels &&
+		cover_shown_path[0] && strcmp(neighbour_path, cover_shown_path) == 0) {
+		cover_free(&new_cover);
+		reused_centred = cover_fx_preview;
+		new_cover = neighbour_cover;
+		memset(&neighbour_cover, 0, sizeof(neighbour_cover));
+		if (neighbour_backdrop.pixels) {
+			cover_free(&new_backdrop);
+			new_backdrop = neighbour_backdrop;
+			memset(&neighbour_backdrop, 0, sizeof(neighbour_backdrop));
+		}
+		neighbour_ready = false;
+		promoted = true;
+	}
+	if (promoted && reused_centred) {
+		cover_fx_preview_promoted = true; // cover_fx_land() swaps, it does not slide in over
+	}
 
 	if (has_cover) {
 		// What is now on screen, so the next track can be asked whether its
@@ -4407,6 +4565,25 @@ static void apply_cover_result(void) {
 		current_cover = new_cover;
 		current_cover.dsc.data = current_cover.pixels; // struct moved, buffer didn't
 
+		if (promoted) {
+			// The neighbour structs are zeroed (their buffers are the
+			// canonical ones now): a layer still riding keeps drawing
+			// the same picture from current_cover, any other neighbour
+			// layer goes away now -- settled in this same callback, so
+			// no frame ever draws from the moved-out struct.
+			lv_obj_t *next = cover_fx_next_art();
+			if (cover_next_img) {
+				lv_obj_set_hidden(cover_next_img, true);
+			}
+			if (studio_cover_next) {
+				lv_obj_set_hidden(studio_cover_next, true);
+			}
+			if (next && cover_fx_anim.active && cover_fx_anim.obj2 == next) {
+				lv_image_set_src(next, &current_cover.dsc);
+				lv_obj_set_hidden(next, false);
+			}
+		}
+
 		lv_image_set_src(cover_img, &current_cover.dsc);
 		lv_obj_set_size(cover_img, current_cover.dsc.header.w, current_cover.dsc.header.h);
 		lv_obj_center(cover_img);
@@ -4416,11 +4593,27 @@ static void apply_cover_result(void) {
 		if (new_backdrop.pixels) {
 			current_backdrop = new_backdrop;
 			current_backdrop.dsc.data = current_backdrop.pixels;
+
+			if (promoted) {
+				// As for the sleeve above: a backdrop layer still
+				// riding is repointed at the canonical buffer (same
+				// picture), any other goes away with the neighbour.
+				lv_obj_t *bd = cover_fx_next_backdrop();
+				if (bd && cover_fx_anim.active && cover_fx_anim.obj3 == bd) {
+					lv_image_set_src(bd, &current_backdrop.dsc);
+					lv_obj_set_hidden(bd, false);
+				} else {
+					backdrop_next_hide();
+				}
+			}
+
 			// A neighbour backdrop already centred for this track needs no
 			// arrival: the canonical surfaces take the same picture under
 			// it and the held one goes (the cover swap tidies the layers).
-			bool neighbour_centred = cover_fx_preview && neighbour_ready && neighbour_active &&
-									 strcmp(neighbour_path, cover_shown_path) == 0;
+			// A promoted neighbour is that case by construction.
+			bool neighbour_centred = reused_centred ||
+									 (cover_fx_preview && neighbour_ready && neighbour_active &&
+									  strcmp(neighbour_path, cover_shown_path) == 0);
 			if (neighbour_centred) {
 				lv_obj_set_style_bg_image_src(player_menu, &current_backdrop.dsc, 0);
 				cover_free(&held_backdrop);
@@ -4481,6 +4674,14 @@ static void apply_cover_result(void) {
 	}
 	if (cover_fx_pending) {
 		cover_fx_land(has_cover);
+	}
+	if (promoted && !cover_fx_preview_land_pending && !backdrop_fx_active) {
+		// No gesture land owns the tidy (a button/auto change, or the
+		// land above already swapped): the neighbour layers/buffers are
+		// canonical or gone, so put the empty neighbour away now. While
+		// a backdrop arrival owns its layer the tidy waits (its own
+		// takeover already discarded the neighbour in that case).
+		neighbour_discard();
 	}
 	// No artwork: the placeholder is already showing.
 
@@ -6391,6 +6592,14 @@ static bool player_swipe_step(int dir) {
 	lv_obj_t *btn = dir < 0 ? prev_btn_obj : next_btn_obj;
 	if (!btn || lv_obj_has_state(btn, LV_STATE_DISABLED) || lv_obj_is_hidden(btn)) {
 		return false;
+	}
+	if (dir < 0 && prev_would_restart()) {
+		// The real prev here restarts this track (player_screen_prev):
+		// no switch ride and no neighbour to land on. Bring the dragged
+		// sleeve home, then let the prev step do its seek-to-start.
+		cover_fx_snapback();
+		player_screen_prev();
+		return true;
 	}
 	unsigned seq = cover_refresh_seq;
 	bool fx = cover_fx_commit(dir);

@@ -1215,7 +1215,7 @@ bool cover_page_tone(const cover_image_t *cover, int light_from, uint32_t *tone,
 // colour the sleeve IS, turned up, not the darkest or lightest thing in it.
 // Same bins, same weighting, no extra pass over a decoded buffer and nothing
 // allocated. The winning colour then goes through cover_accent_normalize(),
-// the shared contrast helper: saturation raised to >= ~0.55 and WCAG relative
+// the shared contrast helper: saturation raised to >= 0.56 and WCAG relative
 // luminance moved to ~0.179 while the hue stays put. Achromatic ground
 // does not vote against the colour there is: a near-black or near-white
 // sleeve with a coloured detail takes that detail's family, because every
@@ -1241,9 +1241,17 @@ bool cover_page_tone(const cover_image_t *cover, int light_from, uint32_t *tone,
 //     standing in for HCT chroma. SchemeContent/SchemeFidelity likewise keep
 //     the source hue and chroma and place a tonal value; here
 //     cover_accent_normalize() places luminance at the contrast optimum.
-#define COVER_ACCENT_MIN_SHARE 8	   // family must be at least 1/8 of the coloured samples
-#define COVER_ACCENT_MIN_COLOURED 16 // absolute floor: fewer coloured samples than this is noise
-#define COVER_ACCENT_MIN_DIV 256	   // and coloured must reach 1/256 of all samples (anti-noise)
+#define COVER_ACCENT_MIN_SHARE 8	  // family must be at least 1/8 of the coloured samples
+#define COVER_ACCENT_MIN_COLOURED 8 // absolute floor: fewer coloured samples than this is noise
+#define COVER_ACCENT_MIN_DIV 512	  // and coloured must reach 1/512 of all samples (anti-noise)
+
+// The floor above is 8 grid samples (step 4, so a mark of roughly 12x12
+// pixels) and 1/512 of all samples (28 of 14400 on a 480x480 sleeve): a
+// small coloured title or label on a black or white sleeve clears both,
+// while a grey or pure black/white sleeve still has no coloured samples at
+// all and a speck of noise -- a handful of samples that clear the hue
+// filters above -- stays under the absolute floor or the share. Lower
+// than this would start naming families out of compression artefacts.
 
 // -- Shared accent contrast (R5.3) ------------------------------------------
 //
@@ -1254,7 +1262,7 @@ bool cover_page_tone(const cover_image_t *cover, int light_from, uint32_t *tone,
 // dark/light/Metro surfaces, and the foreground picks black/white by contrast.
 
 #define ACCENT_GREY_SAT 0.08f // below this a colour is truly grey: no accent
-#define ACCENT_MIN_SAT 0.56f	// >= ~0.55 HSV saturation after 8-bit rounding
+#define ACCENT_MIN_SAT 0.56f	// HSV saturation floor, exact on the packed bytes (accent_hsv_packed)
 // WCAG relative luminance that maximises the worse of the contrasts against
 // black and white: sqrt(1.05 * 0.05) - 0.05 ~= 0.179, giving ~4.58:1 against
 // both. >= 4.5:1 against both needs luminance within [0.175, 0.1833], so a
@@ -1353,6 +1361,35 @@ static uint32_t accent_pack(unsigned r, unsigned g, unsigned b) {
 	return ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF);
 }
 
+// HSV to packed RGB with the saturation floor held on the bytes, not the
+// floats: rounding to 8 bits can drop a colour set to exactly
+// ACCENT_MIN_SAT just below it (0xC88C8C normalises toward a value whose
+// bytes read 106/190 = 0.5579). Walk the tied minimum channels down a
+// step at a time -- hue and the maximum channel stay put, and a minimum
+// tied between two channels moves both -- until (hi-lo)/hi >= 0.56 on
+// integers, i.e. (hi-lo)*25 >= 14*hi. The luminance search in
+// cover_accent_normalize() measures this packed colour, so the step is
+// paid for in value there and the result still lands on the WCAG target.
+static uint32_t accent_hsv_packed(float h, float s, float v) {
+	unsigned r, g, b;
+	accent_hsv_to_rgb(h, s, v, &r, &g, &b);
+	unsigned hi = r > g ? (r > b ? r : b) : (g > b ? g : b);
+	unsigned lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
+	while (hi > 0 && lo > 0 && (hi - lo) * 25u < 14u * hi) {
+		if (r == lo) {
+			r--;
+		}
+		if (g == lo) {
+			g--;
+		}
+		if (b == lo) {
+			b--;
+		}
+		lo--;
+	}
+	return accent_pack(r, g, b);
+}
+
 uint32_t cover_accent_normalize(uint32_t rgb) {
 	unsigned r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
 	float h, s, v;
@@ -1363,9 +1400,7 @@ uint32_t cover_accent_normalize(uint32_t rgb) {
 	if (s < ACCENT_MIN_SAT) {
 		s = ACCENT_MIN_SAT;
 	}
-	unsigned cr, cg, cb;
-	accent_hsv_to_rgb(h, s, v, &cr, &cg, &cb);
-	uint32_t cur = accent_pack(cr, cg, cb);
+	uint32_t cur = accent_hsv_packed(h, s, v);
 	float y = cover_relative_luminance(cur);
 	if (y >= ACCENT_LUM_OK_LO && y <= ACCENT_LUM_OK_HI) {
 		return cur;
@@ -1376,14 +1411,11 @@ uint32_t cover_accent_normalize(uint32_t rgb) {
 	// A high-saturation dark hue (pure blue) cannot reach the band at full
 	// value; give saturation back down to the floor, which lifts luminance
 	// without moving the hue.
-	accent_hsv_to_rgb(h, s, 1.0f, &cr, &cg, &cb);
-	float y_hi = cover_relative_luminance(accent_pack(cr, cg, cb));
+	float y_hi = cover_relative_luminance(accent_hsv_packed(h, s, 1.0f));
 	if (y_hi < target) {
 		s = ACCENT_MIN_SAT;
-		accent_hsv_to_rgb(h, s, 1.0f, &cr, &cg, &cb);
-		y_hi = cover_relative_luminance(accent_pack(cr, cg, cb));
-		if (y_hi < target) {
-			uint32_t capped = accent_pack(cr, cg, cb);
+		uint32_t capped = accent_hsv_packed(h, s, 1.0f);
+		if (cover_relative_luminance(capped) < target) {
 			return capped ? capped : 0;
 		}
 	}
@@ -1392,15 +1424,13 @@ uint32_t cover_accent_normalize(uint32_t rgb) {
 	float lo = 0.0f, hi = 1.0f;
 	for (int i = 0; i < 24; i++) {
 		float mid = (lo + hi) * 0.5f;
-		accent_hsv_to_rgb(h, s, mid, &cr, &cg, &cb);
-		if (cover_relative_luminance(accent_pack(cr, cg, cb)) < target) {
+		if (cover_relative_luminance(accent_hsv_packed(h, s, mid)) < target) {
 			lo = mid;
 		} else {
 			hi = mid;
 		}
 	}
-	accent_hsv_to_rgb(h, s, (lo + hi) * 0.5f, &cr, &cg, &cb);
-	uint32_t out = accent_pack(cr, cg, cb);
+	uint32_t out = accent_hsv_packed(h, s, (lo + hi) * 0.5f);
 	return out ? out : 0;
 }
 
@@ -3251,8 +3281,10 @@ static void cover_tone_key(char *out, size_t out_size, uint64_t id, cover_accent
 			 (int)method);
 }
 
-static bool cover_tone_load(uint64_t id, cover_image_t *img) {
-	cover_accent_method_t method = cover_accent_method_get();
+// `method` is the caller's snapshot (cover_tone_attach): the cache key read
+// here and the accent extracted/stamped there must be the same read of the
+// setting, never two that a change on the other thread could split.
+static bool cover_tone_load(uint64_t id, cover_image_t *img, cover_accent_method_t method) {
 	char key[64];
 	cover_tone_key(key, sizeof(key), id, method);
 	bool hit = false;
@@ -3324,7 +3356,7 @@ static void cover_tone_attach(uint64_t id, cover_image_t *img) {
 	if (!img->pixels) {
 		return;
 	}
-	if (id && cover_tone_load(id, img)) {
+	if (id && cover_tone_load(id, img, method)) {
 		return;
 	}
 	uint32_t tone = 0;
