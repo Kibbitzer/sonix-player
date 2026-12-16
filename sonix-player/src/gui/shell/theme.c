@@ -84,11 +84,13 @@ static theme_palette_t tinted;
 
 static theme_palette_t *active = &palette_dark;
 
-// Highlight from cover: while the setting is on and the player has handed over
-// a sleeve's derived accent, `active` points at a copy of the chosen preset
-// wearing that accent instead of its own (see rebuild_active). The copy is
-// session state only -- never persisted, never shown to the boot logo.
+// Highlight from cover: while either that setting or the player's Cover colour
+// switch is on and the player has handed over a sleeve's derived accent,
+// `active` points at a copy of the chosen preset wearing that accent instead of
+// its own (see rebuild_active). The copy is session state only -- never
+// persisted, never shown to the boot logo.
 static bool highlight_from_cover;
+static bool cover_accent_enabled;
 static bool cover_accent_valid;
 static uint32_t cover_accent_rgb;
 static theme_palette_t accent_overridden;
@@ -176,7 +178,7 @@ static lv_color_t tint_with(lv_color_t c, lv_color_t accent, float strength) {
 // so every mode -- Metro included, whose preset accent is otherwise fixed --
 // falls back to its own accent the moment there is nothing to override with.
 static bool cover_override_active(lv_color_t *out) {
-	if (!highlight_from_cover || !cover_accent_valid || !cover_accent_rgb) {
+	if ((!highlight_from_cover && !cover_accent_enabled) || !cover_accent_valid || !cover_accent_rgb) {
 		return false;
 	}
 	if (out) {
@@ -592,6 +594,21 @@ void theme_set_highlight_from_cover(bool on) {
 	refresh_all();
 }
 
+// The player's Cover colour switch: lets the same handed-over accent drive the
+// palette while it is on. Session state only, like the accent itself.
+void theme_set_cover_accent_enabled(bool on) {
+	if (cover_accent_enabled == on) {
+		return;
+	}
+	cover_accent_enabled = on;
+	if (!cover_accent_valid || !cover_accent_rgb) {
+		return;
+	}
+	rebuild_active();
+	apply_palette();
+	refresh_all();
+}
+
 // Hands the palette a sleeve's accent, or takes it away. Deliberately the
 // one place that does neither of the persisting things a setting change
 // does -- no config_save(), no bootlogo_follow() -- because this moves with
@@ -609,7 +626,7 @@ void theme_set_cover_accent(uint32_t rgb) {
 	}
 	cover_accent_valid = rgb != 0;
 	cover_accent_rgb = rgb;
-	if (!highlight_from_cover) {
+	if (!highlight_from_cover && !cover_accent_enabled) {
 		return;
 	}
 	rebuild_active();

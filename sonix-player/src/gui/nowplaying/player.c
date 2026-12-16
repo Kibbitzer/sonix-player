@@ -1167,12 +1167,12 @@ static lv_color_t alt_surface(void) { return tone_shaped(ALT_SURFACE_SAT, ALT_SU
 static lv_color_t alt_mark(void) { return tone_shaped(ALT_MARK_SAT, ALT_MARK_LUMA); }
 
 // The accent the transport, the progress bar and the sung line wear: the
-// sleeve's colour in the Waveform arrangement, and in the other two as well
-// when the setting asks for it and there is a sleeve to take it from. The same
-// shade in all three, light enough to read over the dark backdrop every
-// arrangement puts behind a sleeve.
+// sleeve's colour in the Waveform arrangement (always), and the theme's accent
+// (which follows the sleeve while Cover colour or Highlight from cover is on)
+// in the other two. The same shade in all three, light enough to read over the
+// dark backdrop every arrangement puts behind a sleeve.
 static lv_color_t chrome_accent(void) {
-	if (layout_wave_now || (cover_accent && album_tone)) {
+	if (layout_wave_now) {
 		return alt_mark();
 	}
 	return theme()->accent;
@@ -1203,10 +1203,7 @@ static void metro_slider_apply(void) {
 		return;
 	}
 	if (metro_layout_now()) {
-		uint32_t derived = cover_highlight_given;
-		lv_color_t fill = derived ? lv_color_make((uint8_t)(derived >> 16), (uint8_t)(derived >> 8),
-												  (uint8_t)derived)
-								  : theme()->accent;
+		lv_color_t fill = theme()->accent;
 		lv_obj_set_style_bg_color(progress_slider, lv_color_white(), LV_PART_MAIN);
 		lv_obj_set_style_bg_opa(progress_slider, LV_OPA_COVER, LV_PART_MAIN);
 		lv_obj_set_style_bg_color(progress_slider, fill, LV_PART_INDICATOR);
@@ -3419,8 +3416,9 @@ static void prefetch_next_cover(void) {
 // apply_cover_result() when one lands, reload_cover() when it goes -- and
 // only when the colour actually changed, so a cover landing never bounces a
 // redundant refresh_all -> player_refresh_theme -> refresh_cover round trip
-// back into itself. The theme keeps the colour (and applies it only while
-// [ui] highlight_from_cover is on); a grey sleeve derives none and clears.
+// back into itself. The theme keeps the colour (and applies it while either
+// [ui] highlight_from_cover or Cover colour is on); a grey sleeve derives none
+// and clears.
 static void cover_highlight_sync(void) {
 	uint32_t accent = current_cover.pixels ? cover_accent_of(&current_cover) : 0;
 	if (accent == cover_highlight_given) {
@@ -3635,8 +3633,8 @@ static void apply_cover_result(void) {
 			tone = 0;
 		}
 		album_tone = tone ? cover_tone_stretched(tone) : 0;
-		paint_alt_tint();
 		cover_highlight_sync(); // the landed sleeve's accent, for the global highlight
+		paint_alt_tint();
 
 		// The words' background, ready before they are pulled in.
 		lyrics_bg_prepare();
@@ -4911,6 +4909,7 @@ void player_cover_accent_set(bool on) {
 	cover_accent = on;
 	config_set_bool("screen", "cover_accent", on);
 	config_save();
+	theme_set_cover_accent_enabled(on);
 	paint_transport_tint();
 }
 
@@ -6025,6 +6024,7 @@ void player_init(gui_config_t *cfg) {
 					: (saved == (int)PLAYER_LAYOUT_METRO)		? PLAYER_LAYOUT_METRO
 																: PLAYER_LAYOUT_STANDARD;
 	cover_accent = config_get_bool("screen", "cover_accent", false);
+	theme_set_cover_accent_enabled(cover_accent);
 	layout_alt_now = false; // apply_layout() below puts the standard one up first
 	layout_studio_now = false;
 	layout_metro_now = false;

@@ -14,6 +14,7 @@
 #include "src/gui/library/audiobooks.h"
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/shell/main_menu.h"
 #include "src/gui/shell/scrolltext.h"
 #include "src/gui/streaming/podcastpage.h"
 #include "src/gui/wireless/dlna.h"
@@ -265,7 +266,7 @@ static lv_timer_t *poll_timer;
 bool quickpanel_is_open(void) { return panel_open; }
 
 static bool quickpanel_metro_icons(void) {
-	return theme_is_metro() || player_layout_get() == PLAYER_LAYOUT_METRO;
+	return main_menu_icon_theme() == ICON_THEME_METRO;
 }
 
 // ---------------------------------------------------------------------------
@@ -2525,4 +2526,5 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_timer_pause(poll_timer);
 
 	theme_register_refresh(refresh_now_playing_card);
+	main_menu_register_icon_refresh(refresh_now_playing_card);
 }

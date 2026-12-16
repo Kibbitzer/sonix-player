@@ -122,6 +122,7 @@ void theme_set_dynamic_tint(bool on);
 // a track change cannot bounce a refresh of its own around the player.
 bool theme_highlight_from_cover(void);
 void theme_set_highlight_from_cover(bool on);
+void theme_set_cover_accent_enabled(bool on); // player's Cover colour switch; session only
 void theme_set_cover_accent(uint32_t rgb); // 0xRRGGBB; 0 clears, like theme_clear_cover_accent()
 void theme_clear_cover_accent(void);
 
