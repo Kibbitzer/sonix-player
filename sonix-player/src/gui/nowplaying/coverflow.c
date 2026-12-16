@@ -1,5 +1,6 @@
 #include "coverflow.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,10 +69,27 @@
 #define CF_LEAN_H 90
 #define CF_FAR_PCT 62
 
-// The width a fully turned record comes out at when the carousel is horizontal:
-// the sides shrink from the full square to this, and the same face/warp buffers
-// carry the smaller copy.
-#define CF_SIDE_W 150
+// Horizontal only (R4): a larger frontal focus card, smaller fanned sides
+// tucked closer behind it. The vertical column keeps CF_MID_W/CF_LEAN_H and
+// CF_PITCH_* untouched; CF_MID_W stays the decode/face size, so the 240 px
+// focus is an upscale of the 210 px face, never a bigger decode.
+#define CF_H_FOCUS_W 240
+#define CF_H_SIDE_NEAR 166 // at |d| = 1
+#define CF_H_SIDE_FAR 138	 // at |d| >= 2
+#define CF_H_PITCH_NEAR 90 // centre to centre, middle -> next place
+#define CF_H_PITCH_FAR 64	 // between two places further out
+#define CF_H_ANGLE_NEAR_DEG 10
+#define CF_H_ANGLE_FAR_DEG 18 // at |d| >= 2
+#define CF_H_ARC_NEAR_PX 14	   // downward arc of the centre at |d| = 1
+#define CF_H_ARC_FAR_PX 28	   // total downward arc at |d| >= 2
+#define CF_H_NARROW_NEAR 28	   // top narrowing at |d| = 1, in 1/256 of the width
+#define CF_H_NARROW_FAR 46	   // at |d| >= 2
+// The largest rotated bounding box a place of each kind can ever need
+// (240 px focus, 166 px at 10 degrees, 138 px at 18 degrees, plus the
+// antialias margin). Horizontal warp buffers are sized from these.
+#define CF_H_MID_OUT 244
+#define CF_H_NEAR_OUT 195
+#define CF_H_FAR_OUT 176
 
 // How much of the colour survives at the far edge, out of 256, and how the
 // light falls off on the way there.
@@ -167,6 +185,8 @@
 
 #define CF_GLOW_MAX_W (CF_MID_W - 2 * CF_GLOW_INSET + 2 * CF_GLOW_REACH)
 #define CF_GLOW_MAX_H CF_GLOW_MAX_W
+// The horizontal focus is wider than the face, so its halo caster is too.
+#define CF_H_GLOW_MAX_W (CF_H_FOCUS_W - 2 * CF_GLOW_INSET + 2 * CF_GLOW_REACH)
 
 typedef struct {
 	lv_obj_t *image;         // the record: the only object a place has
@@ -175,6 +195,12 @@ typedef struct {
 	uint8_t *warp;           // the turned copy, RGB565A8
 	int warp_max_h;          // how tall this place's turned copy can ever be
 	int warp_h;              // how tall it is now, -1 for nothing drawn yet
+	int out_w, out_h;        // horizontal: size of the copy now in `warp`
+	int h_size;              // horizontal cache key: nominal size drawn
+	int h_angle;             // horizontal cache key: signed angle, 1/16 deg
+	int h_narrow;            // horizontal cache key: top narrowing, 1/256
+	int h_shade_top;         // horizontal cache key: shade at the top edge, /256
+	bool h_plain;            // horizontal: frontal RGB565 copy, not a fanned one
 	int index;               // the album it is bound to, -1 for none
 	bool requested;
 	bool settled; // the worker has answered, one way or the other
@@ -213,8 +239,10 @@ static int mid_x;
 static int mid_y;
 static lv_obj_t *glow_obj;
 static lv_image_dsc_t glow_dsc;
-static uint8_t *glow_map; // the alpha map, always CF_GLOW_MAX_W wide whatever is drawn in it
+static uint8_t *glow_map; // the alpha map, glow_stride wide whatever is drawn in it
 static int glow_map_w = -1, glow_map_h = -1; // the caster it was painted for
+static int glow_stride = CF_GLOW_MAX_W;		 // stride of the current allocation
+static bool glow_big;						 // allocated at the horizontal size
 // Filled in as the places are laid out: the record nearest the middle wins.
 static int32_t glow_best;
 static int glow_bottom;
@@ -244,6 +272,8 @@ static int window_count;
 static void relayout(void);
 static void sheet_park(void);
 static void flip_close(bool animate);
+static void stack_place_order(void);
+static void warps_resize(bool was_horizontal);
 
 // At most one read from the thumbnail database per pass over the places: see
 // the note in slot_bind().
@@ -282,12 +312,17 @@ void coverflow_set_horizontal(bool on) {
 	if (coverflow_horizontal() == on) {
 		return;
 	}
+	bool was = horizontal;
 	horizontal = on;
 	config_set_int("library", "coverflow_horizontal", on ? 1 : 0);
 	config_save();
 	if (!sheet_ready) {
 		return;
 	}
+	// The warp buffers differ between the modes (R4 fanned sides do not fit
+	// the vertical allocations): resize them before anything redraws in the
+	// new mode, flip_close included.
+	warps_resize(was);
 	if (flipped || flipping) {
 		flip_close(false);
 	}
@@ -295,6 +330,9 @@ void coverflow_set_horizontal(bool on) {
 		slots[i].warp_h = -1;
 	}
 	relayout();
+	if (!on) {
+		stack_place_order(); // back to the one stacking the column was built with
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -647,15 +685,19 @@ static const cf_row_t *album_at(int index) {
 
 static int slot_id(int i) { return COVERLOADER_COVERFLOW_BASE + i; }
 
-// Where the middle of a place sits, as an offset down the column. `d` is 16.16
-// places and may be anything in between.
-static int place_offset(int32_t d) {
+// Where the middle of a place sits, as an offset along the carousel. `d` is
+// 16.16 places and may be anything in between. The vertical column and the
+// horizontal row differ only in the two pitches.
+static int place_offset_pitch(int32_t d, int pitch_near, int pitch_far) {
 	int32_t away = d < 0 ? -d : d;
 	int32_t near_part = away > CF_ONE ? CF_ONE : away;
 	int32_t far_part = away > CF_ONE ? away - CF_ONE : 0;
-	int32_t px = (int32_t)(((int64_t)near_part * CF_PITCH_NEAR + (int64_t)far_part * CF_PITCH_FAR) >> 16);
+	int32_t px = (int32_t)(((int64_t)near_part * pitch_near + (int64_t)far_part * pitch_far) >> 16);
 	return d < 0 ? -px : px;
 }
+
+static int place_offset(int32_t d) { return place_offset_pitch(d, CF_PITCH_NEAR, CF_PITCH_FAR); }
+static int place_offset_h(int32_t d) { return place_offset_pitch(d, CF_H_PITCH_NEAR, CF_H_PITCH_FAR); }
 
 // How tall or wide a place this far from the middle is drawn: full size facing
 // the viewer, `far` once it is a whole place away, and every value in between.
@@ -668,7 +710,82 @@ static int place_span(int32_t d, int far) {
 }
 
 static int place_height(int32_t d) { return place_span(d, CF_LEAN_H); }
-static int place_width(int32_t d) { return place_span(d, CF_SIDE_W); }
+
+// Horizontal nominal size: the focus, then the near side, then the far side,
+// interpolated continuously over the first two places out.
+static int place_width_h(int32_t d) {
+	int32_t away = d < 0 ? -d : d;
+	if (away <= CF_ONE) {
+		return CF_H_FOCUS_W - (int)(((int64_t)away * (CF_H_FOCUS_W - CF_H_SIDE_NEAR)) >> 16);
+	}
+	if (away <= 2 * CF_ONE) {
+		return CF_H_SIDE_NEAR - (int)(((int64_t)(away - CF_ONE) * (CF_H_SIDE_NEAR - CF_H_SIDE_FAR)) >> 16);
+	}
+	return CF_H_SIDE_FAR;
+}
+
+// The downward arc of the fan: the centre of a fanned place sits lower the
+// further out it is, like cards opened in a hand seen from in front.
+static int place_arc_h(int32_t d) {
+	int32_t away = d < 0 ? -d : d;
+	if (away > 2 * CF_ONE) {
+		away = 2 * CF_ONE;
+	}
+	if (away <= CF_ONE) {
+		return (int)(((int64_t)away * CF_H_ARC_NEAR_PX) >> 16);
+	}
+	return CF_H_ARC_NEAR_PX +
+		   (int)(((int64_t)(away - CF_ONE) * (CF_H_ARC_FAR_PX - CF_H_ARC_NEAR_PX)) >> 16);
+}
+
+// The fan parameters of a place, all interpolated continuously with |d| over
+// the first two places out and constant beyond, so a place already fully
+// fanned is not rewarped on every frame of a drag.
+
+// Signed rotation in 1/16 degree, quantised to that step: left places turn
+// one way (their top edge runs up to the right), right places the other,
+// which is the / / - \ \ fan seen from in front.
+static int h_angle_q(int32_t d) {
+	int32_t away = d < 0 ? -d : d;
+	int32_t mag256; // degrees, in 1/256
+	if (away <= CF_ONE) {
+		mag256 = (int32_t)(((int64_t)away * (CF_H_ANGLE_NEAR_DEG * 256)) >> 16);
+	} else if (away <= 2 * CF_ONE) {
+		mag256 = CF_H_ANGLE_NEAR_DEG * 256 +
+				 (int32_t)(((int64_t)(away - CF_ONE) * ((CF_H_ANGLE_FAR_DEG - CF_H_ANGLE_NEAR_DEG) * 256)) >> 16);
+	} else {
+		mag256 = CF_H_ANGLE_FAR_DEG * 256;
+	}
+	int mag_q = (int)((mag256 + 8) >> 4); // 1/16 degree
+	return d < 0 ? -mag_q : mag_q;
+}
+
+// How much narrower the top edge is than the bottom, in 1/256: seen from in
+// front and slightly below, the far (top) edge recedes.
+static int h_narrow_q8(int32_t d) {
+	int32_t away = d < 0 ? -d : d;
+	if (away > 2 * CF_ONE) {
+		away = 2 * CF_ONE;
+	}
+	if (away <= CF_ONE) {
+		return (int)(((int64_t)away * CF_H_NARROW_NEAR) >> 16);
+	}
+	return CF_H_NARROW_NEAR +
+		   (int)(((int64_t)(away - CF_ONE) * (CF_H_NARROW_FAR - CF_H_NARROW_NEAR)) >> 16);
+}
+
+// How much of the colour survives at the top edge, out of 256: full at the
+// focus, down to CF_FAR_SHADE at the far places.
+static int h_shade_top_of(int32_t d) {
+	int32_t away = d < 0 ? -d : d;
+	if (away > 2 * CF_ONE) {
+		away = 2 * CF_ONE;
+	}
+	if (away <= CF_ONE) {
+		return 256 - (int)(((int64_t)away * (256 - 208)) >> 16);
+	}
+	return 208 - (int)(((int64_t)(away - CF_ONE) * (208 - CF_FAR_SHADE)) >> 16);
+}
 
 // The tallest a place can ever be drawn. Only the two either side of the middle
 // come round to facing the viewer; the rest are always turned as far as they
@@ -678,67 +795,271 @@ static int slot_max_height(int i) {
 	return away == 0 ? CF_MID_W : CF_LEAN_H;
 }
 
-// A scaled RGB565 copy of the face, for the horizontal row. The turned buffer
-// is large enough for it (150 x 150 x 2 fits in the outer slots' warp area and
-// 210 x 210 x 2 in the middle pair's), so the horizontal layout needs no extra
-// memory.
+// The largest horizontal copy a place can ever hold, by the range of places
+// it can be in: the middle pair come round to the 240 px focus, the next
+// pair only ever reach the near side, the outer pair only the far side.
+static int slot_h_max_out(int i) {
+	if (i == CF_BEFORE || i == CF_BEFORE + 1) {
+		return CF_H_MID_OUT;
+	}
+	int away = i < CF_BEFORE ? CF_BEFORE - i : i - CF_BEFORE - 1;
+	return away == 1 ? CF_H_NEAR_OUT : CF_H_FAR_OUT;
+}
+
+// Bytes of `warp` for a place, in either mode. The vertical size is the one
+// the column has always had; the horizontal copy is RGB565A8 over its
+// rotated bounding box (the frontal focus uses only part of it).
+static size_t warp_bytes_for(int i, bool horiz) {
+	if (!horiz) {
+		return (size_t)CF_MID_W * slot_max_height(i) * 3;
+	}
+	size_t mo = (size_t)slot_h_max_out(i);
+	return mo * mo * 3;
+}
+
+// Frees every warp buffer at the size the old mode allocated it with and
+// asks for the new mode's size. Called when the orientation is switched
+// with the sheet up, before anything is drawn in the new mode.
+static void warps_resize(bool was_horizontal) {
+	for (int i = 0; i < CF_SLOTS; i++) {
+		cf_slot_t *slot = &slots[i];
+		lv_image_set_src(slot->image, NULL);
+		big_free(slot->warp, warp_bytes_for(i, was_horizontal));
+		slot->warp = big_alloc(warp_bytes_for(i, coverflow_horizontal()));
+		slot->warp_h = -1;
+		slot->h_size = -1;
+		slot->out_w = slot->out_h = 0;
+	}
+}
+
+// One bilinear sample of a face, in 16.16 pixel-index coordinates (0 is the
+// centre of the first pixel). Channels are blended in their native 5/6/5
+// units, so no round trip through 8 bits is needed.
+static uint16_t sample_bilinear(const uint16_t *src, int W, int32_t fx16, int32_t fy16) {
+	int32_t max16 = (int32_t)(W - 1) << 16;
+	if (fx16 < 0) {
+		fx16 = 0;
+	} else if (fx16 > max16) {
+		fx16 = max16;
+	}
+	if (fy16 < 0) {
+		fy16 = 0;
+	} else if (fy16 > max16) {
+		fy16 = max16;
+	}
+	int x0 = fx16 >> 16, y0 = fy16 >> 16;
+	int x1 = x0 + 1 < W ? x0 + 1 : x0;
+	int y1 = y0 + 1 < W ? y0 + 1 : y0;
+	int dx = (int)(fx16 & 0xFFFF), dy = (int)(fy16 & 0xFFFF);
+	int px[2] = {x0, x1};
+	int py[2] = {y0, y1};
+	int wx[2] = {65536 - dx, dx};
+	int wy[2] = {65536 - dy, dy};
+	unsigned r = 0, g = 0, b = 0;
+	for (int j = 0; j < 2; j++) {
+		for (int k = 0; k < 2; k++) {
+			unsigned w = (unsigned)(((int64_t)wx[k] * wy[j]) >> 16);
+			if (!w) {
+				continue;
+			}
+			uint16_t c = src[(size_t)py[j] * W + px[k]];
+			r += ((c >> 11) & 0x1Fu) * w;
+			g += ((c >> 5) & 0x3Fu) * w;
+			b += (c & 0x1Fu) * w;
+		}
+	}
+	r = (r + 32768) >> 16;
+	g = (g + 32768) >> 16;
+	b = (b + 32768) >> 16;
+	if (r > 31) {
+		r = 31;
+	}
+	if (g > 63) {
+		g = 63;
+	}
+	if (b > 31) {
+		b = 31;
+	}
+	return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+// A scaled RGB565 copy of the face, centre-aligned, for the frontal place of
+// the horizontal row: at the focus this is a bilinear enlargement of the
+// 210 px face to CF_H_FOCUS_W, never a re-decode.
 static void scale_face(const uint16_t *src, int size, uint16_t *dst) {
 	const int W = CF_MID_W;
-	if (size >= W) {
+	if (size == W) {
 		memcpy(dst, src, (size_t)W * W * 2);
 		return;
 	}
-	int32_t step = ((int32_t)W << 16) / size;
+	int32_t step = (int32_t)(((int64_t)W << 16) / size);
 	int32_t start = (step >> 1) - 32768;
 	for (int y = 0; y < size; y++) {
 		int32_t sy = start + (int32_t)y * step;
-		int yy = sy >> 16;
-		if (yy < 0) {
-			yy = 0;
-		} else if (yy >= W) {
-			yy = W - 1;
-		}
-		const uint16_t *srow = src + (size_t)yy * W;
 		uint16_t *drow = dst + (size_t)y * size;
+		int32_t sx = start;
 		for (int x = 0; x < size; x++) {
-			int32_t sx = start + (int32_t)x * step;
-			int xx = sx >> 16;
-			if (xx < 0) {
-				xx = 0;
-			} else if (xx >= W) {
-				xx = W - 1;
-			}
-			drow[x] = srow[xx];
+			drow[x] = sample_bilinear(src, W, sx, sy);
+			sx += step;
 		}
 	}
 }
 
-// Turns a place's face to the height (or width, horizontal) its position asks
-// for, and hands the result to LVGL. Does nothing when the size has not moved:
-// the picture on screen is already the right one.
-static void slot_turn(int i, int height) {
+// The fanned copy of a place: the square of `size` px, its top edge narrowed
+// and darkened as if seen from in front and slightly below, turned by
+// `angle_q` (signed, 1/16 degree) in its plane, written into `dst` as
+// RGB565A8 over the rotated bounding box. The inverse map is worked out
+// scanline by scanline: each output row starts from one rotation and steps
+// across it, so the per-pixel work is the narrowing division and the
+// bilinear sample. Alpha is the distance to the nearest edge, clamped to
+// one pixel, which is the whole of the antialiasing -- the same trick as
+// warp_square, without its staircase. Returns false, writing nothing, if
+// the bounding box would not fit the buffer the caller sized for this place.
+static bool warp_fan_h(const uint16_t *src, int size, int angle_q, int narrow_q8, int shade_top,
+					   uint8_t *dst, int max_out, int *out_w_out, int *out_h_out) {
+	const int W = CF_MID_W;
+	float rad = (float)angle_q / 16.0f * (float)M_PI / 180.0f;
+	int32_t c16 = (int32_t)(cosf(rad) * 65536.0f);
+	int32_t s16 = (int32_t)(sinf(rad) * 65536.0f);
+	int32_t wf_top16 = 65536 - narrow_q8 * 256; // top width, in 16.16 of full
+	int32_t hw_bot = (int32_t)size << 15;	   // half the bottom edge, 16.16 px
+	int32_t hw_top = (int32_t)(((int64_t)size * wf_top16) >> 1); // half the top edge, 16.16 px
+	int32_t hh = hw_bot;
+	// The four corners, turned. x' = c*x - s*y, y' = s*x + c*y.
+	int32_t cx[4] = {-hw_top, hw_top, hw_bot, -hw_bot};
+	int32_t cy[4] = {-hh, -hh, hh, hh};
+	int32_t minx = INT32_MAX, maxx = INT32_MIN, miny = INT32_MAX, maxy = INT32_MIN;
+	for (int k = 0; k < 4; k++) {
+		int32_t xr = (int32_t)(((int64_t)c16 * cx[k] - (int64_t)s16 * cy[k]) >> 16);
+		int32_t yr = (int32_t)(((int64_t)s16 * cx[k] + (int64_t)c16 * cy[k]) >> 16);
+		if (xr < minx) {
+			minx = xr;
+		}
+		if (xr > maxx) {
+			maxx = xr;
+		}
+		if (yr < miny) {
+			miny = yr;
+		}
+		if (yr > maxy) {
+			maxy = yr;
+		}
+	}
+	// One pixel of margin each side for the antialiased edge.
+	int out_w = (int)(((int64_t)maxx - minx + 65535) >> 16) + 2;
+	int out_h = (int)(((int64_t)maxy - miny + 65535) >> 16) + 2;
+	if (out_w > max_out || out_h > max_out) {
+		return false;
+	}
+	*out_w_out = out_w;
+	*out_h_out = out_h;
+	size_t rgb_bytes = (size_t)out_w * out_h * 2;
+
+	for (int y = 0; y < out_h; y++) {
+		int32_t yo = miny - 32768 + (int32_t)y * 65536; // pixel centre, 16.16
+		int32_t xo = minx - 32768;
+		// Un-turn the first pixel of the row; stepping across it adds
+		// (c, -s) to (x', y') per pixel.
+		int32_t xp = (int32_t)(((int64_t)c16 * xo + (int64_t)s16 * yo) >> 16);
+		int32_t yp = (int32_t)(((int64_t)-s16 * xo + (int64_t)c16 * yo) >> 16);
+		uint16_t *drgb = (uint16_t *)dst + (size_t)y * out_w;
+		uint8_t *dalpha = dst + rgb_bytes + (size_t)y * out_w;
+		for (int x = 0; x < out_w; x++, xp += c16, yp -= s16) {
+			// v: 0 at the top edge, 65536 at the bottom, in 16.16.
+			int32_t v01 = 32768 + yp / size;
+			int32_t u01 = 0;
+			if (v01 >= 0 && v01 <= 65536) {
+				int32_t v01c = v01;
+				int32_t wf16 = wf_top16 + (int32_t)(((int64_t)(65536 - wf_top16) * v01c) >> 16);
+				// u: the same, across the width this row projects to.
+				u01 = 32768 + (int32_t)(((int64_t)xp << 16) / ((int64_t)size * wf16));
+				if (u01 >= 0 && u01 <= 65536) {
+					int32_t du = u01 < 65536 - u01 ? u01 : 65536 - u01;
+					int32_t dv = v01 < 65536 - v01 ? v01 : 65536 - v01;
+					// Distance to the nearest edge, in 16.16 px.
+					int64_t du_px = ((int64_t)du * size * wf16) >> 16;
+					int64_t dv_px = (int64_t)dv * size;
+					int64_t edge = du_px < dv_px ? du_px : dv_px;
+					int alpha = (int)((edge + 32768) >> 8);
+					if (alpha > 255) {
+						alpha = 255;
+					}
+					if (alpha > 0) {
+						// shade_top at the top edge rising to full at the bottom
+						unsigned sh = (unsigned)(shade_top +
+												 (int)(((int64_t)(256 - shade_top) * v01c) >> 16));
+						uint16_t c = sample_bilinear(src, W, u01 * W - 32768, v01 * W - 32768);
+						unsigned r = (((c >> 11) & 0x1Fu) * sh) >> 8;
+						unsigned g = (((c >> 5) & 0x3Fu) * sh) >> 8;
+						unsigned b = ((c & 0x1Fu) * sh) >> 8;
+						drgb[x] = (uint16_t)((r << 11) | (g << 5) | b);
+						dalpha[x] = (uint8_t)alpha;
+						continue;
+					}
+				}
+			}
+			drgb[x] = 0;
+			dalpha[x] = 0;
+		}
+	}
+	return true;
+}
+
+// Turns a place's face to what its place in the horizontal fan asks for:
+// frontal and unwarped at the focus, fanned with rotation, a narrowing and
+// darkening top edge and a downward arc away from it. Does nothing when
+// nothing has moved: the picture on screen is already the right one.
+static void slot_turn_h(int i, int32_t d) {
 	cf_slot_t *slot = &slots[i];
 	if (!slot->face || !slot->warp) {
 		return;
 	}
-	if (coverflow_horizontal()) {
-		int size = height;
-		if (size > CF_MID_W) {
-			size = CF_MID_W;
-		}
-		if (slot->warp_h == size) {
-			return;
-		}
+	int size = place_width_h(d);
+	int angle_q = h_angle_q(d);
+	int narrow = h_narrow_q8(d);
+	int shade_top = h_shade_top_of(d);
+	bool plain = angle_q == 0;
+	if (slot->warp_h != -1 && slot->h_plain == plain && slot->h_size == size && slot->h_angle == angle_q &&
+		slot->h_narrow == narrow && slot->h_shade_top == shade_top && slot->out_w > 0) {
+		return;
+	}
+	int out_w = size, out_h = size;
+	bool fanned = false;
+	if (!plain) {
+		fanned = warp_fan_h((const uint16_t *)slot->face, size, angle_q, narrow, shade_top, slot->warp,
+							slot_h_max_out(i), &out_w, &out_h);
+	}
+	if (plain || !fanned) {
+		// Frontal. Also the fan's fallback if its box ever outgrew the
+		// buffer sized for the place, which the constants say it cannot.
 		scale_face((const uint16_t *)slot->face, size, (uint16_t *)slot->warp);
-		slot->warp_h = size;
-		slot->warp_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-		slot->warp_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-		slot->warp_dsc.header.w = (uint32_t)size;
-		slot->warp_dsc.header.h = (uint32_t)size;
-		slot->warp_dsc.header.stride = (uint32_t)size * 2;
-		slot->warp_dsc.data_size = (uint32_t)size * (uint32_t)size * 2;
-		slot->warp_dsc.data = slot->warp;
-		lv_image_set_src(slot->image, &slot->warp_dsc);
+		fanned = false;
+		out_w = out_h = size;
+	}
+	slot->warp_h = out_h;
+	slot->out_w = out_w;
+	slot->out_h = out_h;
+	slot->h_size = size;
+	slot->h_angle = angle_q;
+	slot->h_narrow = narrow;
+	slot->h_shade_top = shade_top;
+	slot->h_plain = !fanned;
+	slot->warp_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+	slot->warp_dsc.header.cf = fanned ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565;
+	slot->warp_dsc.header.w = (uint32_t)out_w;
+	slot->warp_dsc.header.h = (uint32_t)out_h;
+	slot->warp_dsc.header.stride = (uint32_t)out_w * 2;
+	slot->warp_dsc.data_size = (uint32_t)out_w * (uint32_t)out_h * (fanned ? 3 : 2);
+	slot->warp_dsc.data = slot->warp;
+	lv_image_set_src(slot->image, &slot->warp_dsc);
+}
+
+// Turns a place's face to the height its position asks for, and hands the
+// result to LVGL. Does nothing when the height has not moved: the picture
+// on screen is already the right one. Vertical only; slot_turn_h is the row.
+static void slot_turn(int i, int height) {
+	cf_slot_t *slot = &slots[i];
+	if (!slot->face || !slot->warp) {
 		return;
 	}
 	if (height > slot->warp_max_h) {
@@ -832,16 +1153,24 @@ static void slot_bind(int i) {
 		}
 	}
 
-	int height = coverflow_horizontal() ? place_width(d) : place_height(d);
-	slot_turn(i, height);
-	if (slot->warp_h > 0) {
-		height = slot->warp_h;
-	}
+	// `height` keeps its old meaning in both modes -- the nominal size the
+	// glow is cast from. In the row the copy on screen is the rotated
+	// bounding box, centred on the place's pitched, arced position.
+	int height;
 	if (coverflow_horizontal()) {
-		int x = mid_x + place_offset(d) - height / 2;
-		int y = mid_y - height / 2;
+		height = place_width_h(d);
+		slot_turn_h(i, d);
+		int ow = slot->out_w > 0 ? slot->out_w : height;
+		int oh = slot->out_h > 0 ? slot->out_h : height;
+		int x = mid_x + place_offset_h(d) - ow / 2;
+		int y = mid_y + place_arc_h(d) - oh / 2;
 		lv_obj_set_pos(slot->image, x, y);
 	} else {
+		height = place_height(d);
+		slot_turn(i, height);
+		if (slot->warp_h > 0) {
+			height = slot->warp_h;
+		}
 		int y = mid_y + place_offset(d) - height / 2;
 		lv_obj_set_pos(slot->image, mid_x - CF_MID_W / 2, y);
 	}
@@ -854,7 +1183,7 @@ static void slot_bind(int i) {
 	if (away < glow_best) {
 		glow_best = away;
 		if (coverflow_horizontal()) {
-			int y = mid_y - height / 2;
+			int y = mid_y + place_arc_h(d) - height / 2;
 			glow_bottom = y + height;
 		} else {
 			int y = mid_y + place_offset(d) - height / 2;
@@ -938,6 +1267,28 @@ static void faces_rotate(int delta) {
 	}
 }
 
+static size_t glow_alloc_size(void) {
+	return glow_big ? (size_t)CF_H_GLOW_MAX_W * CF_H_GLOW_MAX_W
+					: (size_t)CF_GLOW_MAX_W * CF_GLOW_MAX_H;
+}
+
+// The horizontal focus caster is wider than the map the column allocated.
+// Grow the allocation (only while the sheet is up, like every buffer here)
+// the first time a map needs it; the vertical map is untouched.
+static void glow_ensure(int need_w) {
+	if (need_w <= glow_stride || glow_big) {
+		return;
+	}
+	big_free(glow_map, glow_alloc_size());
+	glow_map = big_alloc((size_t)CF_H_GLOW_MAX_W * CF_H_GLOW_MAX_W);
+	glow_big = true;
+	glow_stride = CF_H_GLOW_MAX_W;
+	glow_map_w = glow_map_h = -1;
+	if (!glow_map && glow_obj) {
+		lv_image_set_src(glow_obj, NULL);
+	}
+}
+
 // Paints the alpha map for a caster of gw x gh.
 //
 // Every pixel's value is a function of one number: how far it lies outside the
@@ -955,6 +1306,10 @@ static void glow_paint(int gw, int gh) {
 
 	int w = gw + 2 * CF_GLOW_REACH;
 	int h = gh + 2 * CF_GLOW_REACH;
+	glow_ensure(w);
+	if (!glow_map) {
+		return;
+	}
 	int r = CF_GLOW_RADIUS;
 	int hw = gw / 2, hh = gh / 2;
 	if (r > hw) {
@@ -981,7 +1336,7 @@ static void glow_paint(int gw, int gh) {
 	}
 
 	// The horizontal term does not change down a column.
-	static int qxs[CF_GLOW_MAX_W];
+	static int qxs[CF_H_GLOW_MAX_W];
 	for (int x = 0; x < w; x++) {
 		int off = x - cx;
 		qxs[x] = (off < 0 ? -off : off) - (hw - r);
@@ -990,7 +1345,7 @@ static void glow_paint(int gw, int gh) {
 	for (int y = 0; y < h; y++) {
 		int off = y - cy;
 		int qy = (off < 0 ? -off : off) - (hh - r);
-		uint8_t *row = glow_map + (size_t)y * CF_GLOW_MAX_W;
+		uint8_t *row = glow_map + (size_t)y * glow_stride;
 		const uint8_t *dither = &bayer[(y & 3) * 4];
 
 		for (int x = 0; x < w; x++) {
@@ -1024,9 +1379,9 @@ static void glow_paint(int gw, int gh) {
 	glow_dsc.header.cf = LV_COLOR_FORMAT_A8;
 	glow_dsc.header.w = (uint32_t)w;
 	glow_dsc.header.h = (uint32_t)h;
-	glow_dsc.header.stride = CF_GLOW_MAX_W;
+	glow_dsc.header.stride = (uint32_t)glow_stride;
 	glow_dsc.data = glow_map;
-	glow_dsc.data_size = (uint32_t)CF_GLOW_MAX_W * (uint32_t)h;
+	glow_dsc.data_size = (uint32_t)glow_stride * (uint32_t)h;
 	lv_image_set_src(glow_obj, &glow_dsc);
 	lv_obj_invalidate(glow_obj);
 }
@@ -1043,10 +1398,22 @@ static void place_glow(void) {
 	// Full strength only when the record is facing the front, nothing at all
 	// when it is fully turned: a pool of light under a record seen edge-on is
 	// light with nothing to come from.
-	int span = CF_MID_W - CF_LEAN_H;
-	int upright = glow_height - CF_LEAN_H;
+	int span, upright;
+	if (coverflow_horizontal()) {
+		// Full at the 240 px focus, nothing at the near side size: the
+		// same sentence as the column's, with the row's numbers, so the
+		// opacity can never run past CF_GLOW_OPA.
+		span = CF_H_FOCUS_W - CF_H_SIDE_NEAR;
+		upright = glow_height - CF_H_SIDE_NEAR;
+	} else {
+		span = CF_MID_W - CF_LEAN_H;
+		upright = glow_height - CF_LEAN_H;
+	}
 	if (upright < 0) {
 		upright = 0;
+	}
+	if (upright > span) {
+		upright = span;
 	}
 	int opa = CF_GLOW_OPA * upright / span;
 	if (opa <= 0) {
@@ -1074,6 +1441,10 @@ static void place_glow(void) {
 	// drag is once a frame and while the column is still is never.
 	if (gw != glow_map_w || gh != glow_map_h) {
 		glow_paint(gw, gh);
+		if (!glow_map) {
+			lv_obj_set_hidden(glow_obj, true);
+			return;
+		}
 		glow_map_w = gw;
 		glow_map_h = gh;
 	}
@@ -1087,6 +1458,35 @@ static void place_glow(void) {
 								   0);
 	lv_obj_set_style_image_recolor_opa(glow_obj, LV_OPA_COVER, 0);
 	lv_obj_set_style_image_opa(glow_obj, (lv_opa_t)opa, 0);
+}
+
+// Horizontal only: restack the row by distance from the middle, furthest
+// first and the focus last (in front). The order changes only when a place
+// crosses the middle, which is exactly when a fixed stacking would pop:
+// the card arriving at the centre must slide over the one leaving it, not
+// under it. The images are children of the viewport, so this never lifts
+// them over the sheet's grip or the top bar, which live outside it.
+static void reorder_h(void) {
+	int32_t frac = scroll - ((scroll >> 16) << 16);
+	int order[CF_SLOTS];
+	int32_t away[CF_SLOTS];
+	for (int i = 0; i < CF_SLOTS; i++) {
+		int32_t d = ((int32_t)(i - CF_BEFORE) << 16) - frac;
+		order[i] = i;
+		away[i] = d < 0 ? -d : d;
+	}
+	for (int a = 0; a < CF_SLOTS; a++) {
+		for (int b = a + 1; b < CF_SLOTS; b++) {
+			if (away[order[b]] > away[order[a]]) {
+				int t = order[a];
+				order[a] = order[b];
+				order[b] = t;
+			}
+		}
+	}
+	for (int k = 0; k < CF_SLOTS; k++) {
+		lv_obj_move_foreground(slots[order[k]].image);
+	}
 }
 
 static void relayout(void) {
@@ -1113,6 +1513,9 @@ static void relayout(void) {
 
 	for (int i = 0; i < CF_SLOTS; i++) {
 		slot_bind(i);
+	}
+	if (coverflow_horizontal()) {
+		reorder_h();
 	}
 	place_glow();
 }
@@ -1378,7 +1781,9 @@ static void card_width_cb(void *obj, int32_t v) {
 static void record_width_cb(void *obj, int32_t v) {
 	lv_obj_t *image = (lv_obj_t *)obj;
 	lv_image_set_scale_x(image, (uint32_t)((int64_t)LV_SCALE_NONE * v / CF_MID_W));
-	lv_obj_set_x(image, mid_x - CF_MID_W / 2);
+	// The object's own width: CF_MID_W in the column, the larger focus in
+	// the row, so the turn stays centred on the middle either way.
+	lv_obj_set_x(image, mid_x - lv_obj_get_width(image) / 2);
 }
 
 static void back_grown_cb(lv_anim_t *a) {
@@ -1494,8 +1899,6 @@ static void back_veil_clicked_cb(lv_event_t *e) {
 
 static size_t face_bytes(void) { return (size_t)CF_MID_W * CF_MID_W * 2; }
 
-static size_t warp_bytes(const cf_slot_t *slot) { return (size_t)CF_MID_W * slot->warp_max_h * 3; }
-
 static void buffers_free(void) {
 	for (int i = 0; i < CF_SLOTS; i++) {
 		cf_slot_t *slot = &slots[i];
@@ -1505,10 +1908,12 @@ static void buffers_free(void) {
 		}
 		lv_image_set_src(slot->image, NULL);
 		big_free(slot->face, face_bytes());
-		big_free(slot->warp, warp_bytes(slot));
+		big_free(slot->warp, warp_bytes_for(i, coverflow_horizontal()));
 		slot->face = NULL;
 		slot->warp = NULL;
 		slot->warp_h = -1;
+		slot->out_w = slot->out_h = 0;
+		slot->h_size = -1;
 		slot->index = -1;
 		slot->settled = false;
 		slot->has_cover = false;
@@ -1520,27 +1925,37 @@ static void buffers_free(void) {
 		lv_image_set_src(glow_obj, NULL);
 		lv_obj_set_hidden(glow_obj, true);
 	}
-	big_free(glow_map, (size_t)CF_GLOW_MAX_W * CF_GLOW_MAX_H);
+	big_free(glow_map, glow_alloc_size());
 	glow_map = NULL;
 	glow_map_w = -1;
 	glow_map_h = -1;
+	glow_big = false;
+	glow_stride = CF_GLOW_MAX_W;
 }
 
 static bool buffers_alloc(void) {
-	glow_map = big_alloc((size_t)CF_GLOW_MAX_W * CF_GLOW_MAX_H);
+	// Sized for the mode the sheet is opening in: vertical sizes are the
+	// ones the column has always had, horizontal ones cover the fanned
+	// bounding boxes (see warp_bytes_for). Both are freed again when the
+	// sheet is parked, in buffers_free()/sheet_park().
+	glow_big = coverflow_horizontal();
+	glow_stride = glow_big ? CF_H_GLOW_MAX_W : CF_GLOW_MAX_W;
+	glow_map = big_alloc(glow_alloc_size());
 	glow_map_w = -1;
 	glow_map_h = -1;
 	for (int i = 0; i < CF_SLOTS; i++) {
 		cf_slot_t *slot = &slots[i];
 		slot->warp_max_h = slot_max_height(i);
 		slot->face = big_alloc(face_bytes());
-		slot->warp = big_alloc(warp_bytes(slot));
+		slot->warp = big_alloc(warp_bytes_for(i, coverflow_horizontal()));
 		if (!slot->face || !slot->warp || !glow_map) {
 			buffers_free();
 			return false;
 		}
 		slot->index = -1;
 		slot->warp_h = -1;
+		slot->out_w = slot->out_h = 0;
+		slot->h_size = -1;
 		slot->settled = false;
 		slot->requested = false;
 		face_reset(slot);
@@ -2060,6 +2475,23 @@ static void refresh_theme(void) {
 	lv_timer_resume(poll_timer);
 }
 
+// Nearest last, so the middle record sits on top of the pile and the ones
+// beside it tuck behind it. Set once for the column: a place never changes
+// its distance from the middle there, so re-stacking them on every frame of
+// a drag would be six invalidations a frame for an order that cannot have
+// changed. The row restacks by |d| instead (reorder_h); switching back to
+// the column restores this order.
+static void stack_place_order(void) {
+	for (int away = CF_SLOTS; away >= 0; away--) {
+		for (int i = 0; i < CF_SLOTS; i++) {
+			int dist = i - CF_BEFORE;
+			if ((dist < 0 ? -dist : dist) == away) {
+				lv_obj_move_foreground(slots[i].image);
+			}
+		}
+	}
+}
+
 void coverflow_init(gui_config_t *cfg) {
 	sheet_h = cfg->screen_height;
 
@@ -2135,23 +2567,14 @@ void coverflow_init(gui_config_t *cfg) {
 		cf_slot_t *slot = &slots[i];
 		slot->index = -1;
 		slot->warp_h = -1;
+		slot->h_size = -1;
+		slot->out_w = slot->out_h = 0;
 		slot->image = lv_image_create(viewport);
 		lv_obj_set_event_bubble(slot->image, true);
 		lv_obj_set_hidden(slot->image, true);
 	}
 
-	// Nearest last, so the middle record sits on top of the pile and the ones
-	// beside it tuck behind it. Set once: a place never changes its distance
-	// from the middle, so re-stacking them on every frame of a drag would be six
-	// invalidations a frame for an order that cannot have changed.
-	for (int away = CF_SLOTS; away >= 0; away--) {
-		for (int i = 0; i < CF_SLOTS; i++) {
-			int dist = i - CF_BEFORE;
-			if ((dist < 0 ? -dist : dist) == away) {
-				lv_obj_move_foreground(slots[i].image);
-			}
-		}
-	}
+	stack_place_order();
 
 	// One line, and it travels when the name outgrows it -- the same scrolling
 	// label the player, the control centre and the screensaver use, faded at the
