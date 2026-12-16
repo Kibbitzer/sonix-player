@@ -117,7 +117,7 @@ TARGET_CFLAGS = $(CFLAGS) -march=mips32r2 -mno-madd4 -mplt -ffunction-sections -
 TARGET_DEFAULT_OPT = -O2
 TARGET_HOT_OPT = -O3
 TARGET_HOT_PATTERNS = build_target/system/audio/% build_target/system/decode/% build_target/gb/% \
-					  build_target/lvgl/src/draw/sw/% build_target/lvgl/src/misc/lv_color%
+					  build_target/gba/% build_target/lvgl/src/draw/sw/% build_target/lvgl/src/misc/lv_color%
 TARGET_OPT = $(TARGET_DEFAULT_OPT)
 $(TARGET_HOT_PATTERNS): TARGET_OPT = $(TARGET_HOT_OPT)
 
@@ -136,7 +136,7 @@ $(TARGET_HOT_PATTERNS): TARGET_OPT = $(TARGET_HOT_OPT)
 #       first and inline afterwards. Upstream code, left alone on purpose (see
 #       src/gb/README.md).
 GB_CFLAGS = -DGEARBOY_DISABLE_DISASSEMBLER -fno-exceptions -fno-rtti -Wno-attributes \
-			-Isrc/gb/core -Isrc/gb/miniz
+			-Isrc/gb/core -Isrc/gb/miniz -Isrc/gba
 HOST_CXXFLAGS = $(HOST_CFLAGS) $(GB_CFLAGS)
 TARGET_CXXFLAGS = $(TARGET_CFLAGS) $(GB_CFLAGS)
 
@@ -216,10 +216,11 @@ AUDIO_LIBS = $(OPUSFILE_LIB) $(OPUS_LIB) $(OGG_LIB) $(WAVPACK_LIB)
 APP_SRCS := $(shell find src -name '*.c')
 LVGL_SRCS = $(shell find $(LVGL_DIR)/src -type f -name '*.c')
 
-# The C++ here is the Game Boy core under src/gb/core plus its facade. Separate
-# list because it takes different flags, and the link goes through the C++
-# compiler so that libstdc++ comes along.
-APP_CXX_SRCS := $(shell find src/gb -name '*.cpp')
+# The C++ here is the Game Boy core under src/gb/core plus its facade, and the
+# Game Boy Advance facade under src/gba (skeleton for now). Separate list
+# because it takes different flags, and the link goes through the C++ compiler
+# so that libstdc++ comes along.
+APP_CXX_SRCS := $(shell find src/gb src/gba -name '*.cpp')
 HOST_LD = $(CXX)
 TARGET_LD = $(CROSS_CXX)
 
