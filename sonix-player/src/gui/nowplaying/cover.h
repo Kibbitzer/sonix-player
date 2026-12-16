@@ -217,6 +217,13 @@ void cover_free(cover_image_t *img);
 // Takes effect the next time a backdrop is built.
 void cover_set_backdrop_light(bool light);
 
+// Backdrop brightness in percent (0..100, default 42), saved as
+// [ui] player_backdrop_dim. In the dark path higher = brighter / less
+// darkened; 100 leaves the picture untouched. The player backdrop uses the
+// dark treatment.
+int cover_backdrop_dim(void);
+void cover_set_backdrop_dim(int pct);
+
 // Whether the blurred backdrop is built the right way up.
 //
 // Behind the controls it is turned over: it stands below the sleeve and reads

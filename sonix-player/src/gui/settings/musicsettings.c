@@ -11,6 +11,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/library/libraryscan.h"
 #include "src/gui/library/music.h"
+#include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/confirm.h"
 #include "src/gui/audio/eqpage.h"
@@ -1456,6 +1457,21 @@ static void player_swipe_cb(lv_event_t *e) {
 	player_swipe_gestures_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+static lv_obj_t *player_backdrop_value;
+static lv_obj_t *player_backdrop_slider;
+
+static void player_backdrop_cb(lv_event_t *e) {
+	(void)e;
+	int pct = (int)lv_slider_get_value(player_backdrop_slider);
+	cover_set_backdrop_dim(pct);
+	lv_label_set_text_fmt(player_backdrop_value, "%d%%", pct);
+}
+
+static void player_backdrop_released_cb(lv_event_t *e) {
+	(void)e;
+	player_refresh_backdrop();
+}
+
 // ---------------------------------------------------------------------------
 // Which arrangement the now-playing page uses
 //
@@ -1626,6 +1642,14 @@ static void build_nowplaying_page(gui_config_t *cfg) {
 	if (player_cover_accent()) {
 		lv_obj_add_state(cover_accent_switch, LV_STATE_CHECKED);
 	}
+
+	// How bright the blurred backdrop behind the player stays: 0..100%.
+	settingsrow_slider(container, "musicsettings_player_backdrop_brightness", 101, &player_backdrop_value,
+					   &player_backdrop_slider, player_backdrop_cb);
+	lv_slider_set_value(player_backdrop_slider, cover_backdrop_dim(), LV_ANIM_OFF);
+	lv_label_set_text_fmt(player_backdrop_value, "%d%%", cover_backdrop_dim());
+	lv_obj_add_event_cb(player_backdrop_slider, player_backdrop_released_cb, LV_EVENT_RELEASED, NULL);
+	option_note(container, "musicsettings_player_backdrop_brightness_note");
 
 	// Whose name goes under the title on the now-playing page, in the control
 	// centre and on the screensaver: the album's artist, as the record is

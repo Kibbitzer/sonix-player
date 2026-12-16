@@ -70,6 +70,10 @@ typedef enum {
 player_layout_t player_layout_get(void);
 void player_layout_set(player_layout_t layout);
 
+// Rebuilds the blurred player backdrop with the current brightness setting.
+// No-op for Metro layout and when there is no cover on screen.
+void player_refresh_backdrop(void);
+
 // Whether the Standard and Studio arrangements take the sleeve's colour as
 // their accent, as Waveform always does. Off by default; saved in the config.
 bool player_cover_accent(void);

@@ -22,6 +22,7 @@
 #include "src/system/image/png_scaled.h"
 #include "src/system/image/stb_image_decl.h"
 #include "src/system/core/utils.h"
+#include "src/system/core/config.h"
 
 // The backdrop is blurred at half resolution and stretched back up. Blurring
 // the small copy (rather than relying on the stretch alone) is what keeps it
@@ -35,15 +36,56 @@
 #define BACKDROP_BLUR_PASSES 3
 
 // How far the backdrop is pushed towards black (dark theme) or white (light
-// theme) so the text on top of it stays readable. 100 = untouched.
-#define BACKDROP_BRIGHTNESS_PCT 42
+// theme) so the text on top of it stays readable. Default 42 preserves the
+// original look; higher values keep it brighter, 100 = untouched.
+#define BACKDROP_BRIGHTNESS_DEFAULT 42
 
 static bool backdrop_light;
 static bool backdrop_upright;
+static int backdrop_dim = BACKDROP_BRIGHTNESS_DEFAULT;
+static bool backdrop_dim_loaded;
+
+static int clamp_backdrop_dim(int pct) {
+	if (pct < 0) {
+		return 0;
+	}
+	if (pct > 100) {
+		return 100;
+	}
+	return pct;
+}
+
+int cover_backdrop_dim(void) {
+	if (!backdrop_dim_loaded) {
+		backdrop_dim = clamp_backdrop_dim((int)config_get_int("ui", "player_backdrop_dim", BACKDROP_BRIGHTNESS_DEFAULT));
+		backdrop_dim_loaded = true;
+	}
+	return backdrop_dim;
+}
+
+void cover_set_backdrop_dim(int pct) {
+	backdrop_dim = clamp_backdrop_dim(pct);
+	backdrop_dim_loaded = true;
+	config_set_int("ui", "player_backdrop_dim", backdrop_dim);
+	config_save();
+}
 
 void cover_set_backdrop_light(bool light) { backdrop_light = light; }
 
 void cover_set_backdrop_upright(bool upright) { backdrop_upright = upright; }
+
+// Push the backdrop away from the text colour: whatever the cover happens to
+// be, the title has to stay readable on top of it.
+static void apply_backdrop_dim(uint8_t *rgb, size_t pixels) {
+	int pct = cover_backdrop_dim();
+	for (size_t i = 0; i < pixels * 3; i++) {
+		if (backdrop_light) {
+			rgb[i] = (uint8_t)(255 - ((255 - rgb[i]) * pct) / 100);
+		} else {
+			rgb[i] = (uint8_t)((rgb[i] * pct) / 100);
+		}
+	}
+}
 
 // ---------------------------------------------------------------------------
 // raw (decoded, RGB888) images
@@ -765,15 +807,7 @@ static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool fro
 	if (!rgb)
 		return false;
 
-	// Push the backdrop away from the text colour: whatever the cover happens to
-	// be, the title has to stay readable on top of it.
-	for (int i = 0; i < box_w * box_h * 3; i++) {
-		if (backdrop_light) {
-			rgb[i] = (uint8_t)(255 - ((255 - rgb[i]) * BACKDROP_BRIGHTNESS_PCT) / 100);
-		} else {
-			rgb[i] = (uint8_t)((rgb[i] * BACKDROP_BRIGHTNESS_PCT) / 100);
-		}
-	}
+	apply_backdrop_dim(rgb, (size_t)box_w * (size_t)box_h);
 
 	bool ok = pack_rgb565_dithered(rgb, box_w, box_h, out);
 	free(rgb);
@@ -1517,13 +1551,7 @@ bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image
 		return false;
 	}
 
-	for (int i = 0; i < out_w * out_h * 3; i++) {
-		if (backdrop_light) {
-			big[i] = (uint8_t)(255 - ((255 - big[i]) * BACKDROP_BRIGHTNESS_PCT) / 100);
-		} else {
-			big[i] = (uint8_t)((big[i] * BACKDROP_BRIGHTNESS_PCT) / 100);
-		}
-	}
+	apply_backdrop_dim(big, (size_t)out_w * (size_t)out_h);
 
 	bool ok = pack_rgb565_dithered(big, out_w, out_h, out);
 	free(big);

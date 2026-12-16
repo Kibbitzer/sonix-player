@@ -5200,6 +5200,13 @@ void player_play_file(const char *filepath) {
 // control that did not take.
 player_layout_t player_layout_get(void) { return layout_choice; }
 
+void player_refresh_backdrop(void) {
+	if (!cover_panel || metro_layout_now() || !cover_shown_path[0]) {
+		return;
+	}
+	reload_cover(cover_shown_path);
+}
+
 bool player_cover_accent(void) { return cover_accent; }
 
 void player_cover_accent_set(bool on) {
