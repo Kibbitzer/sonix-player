@@ -34,13 +34,19 @@ void player_lyrics_reload(const char *path);
 bool player_queue_position(int *position, int *count);
 
 // ---------------------------------------------------------------------------
-// The three arrangements of the now-playing page
+// The four arrangements of the now-playing page
 //
 // Standard is the one this player has always had. Waveform moves the title and
 // the star onto the sleeve and turns the progress bar into the shape of the
 // track, all of it drawn in the sleeve's own colour. Studio centres the sleeve
 // with the title across the top and the format under it, over a blurred copy of
-// the same artwork filling the screen.
+// the same artwork filling the screen. Metro is the Standard arrangement on a
+// solid black page: the sleeve stays visible with no blurred backdrop behind
+// the controls, the progress slider is a white track with the sleeve's accent
+// fill and a vertical-bar knob, and the transport wears the MDI glyphs. Metro
+// follows the layout chosen here, not the global theme -- in a Metro theme the
+// other arrangements keep their usual look, and in a dark or light theme this
+// one still gets the black page.
 //
 // The setting lives in Music > Display options; these are how that page reads
 // and writes it. The numbers are what goes in the config, so the first two keep
@@ -48,7 +54,7 @@ bool player_queue_position(int *position, int *count);
 //
 // Which one is actually in force also depends on what is playing: see the note
 // on layout_alternative in player.c. Waveform is for a file on the card; Studio
-// takes whatever is playing, a station included.
+// and Metro take whatever is playing, a station included.
 //
 // The names below are the ones the code has always used; the pills say
 // Normale, Waveform and Alternativo. ALTERNATIVE is the one the pill calls
@@ -58,6 +64,7 @@ typedef enum {
 	PLAYER_LAYOUT_STANDARD = 0,
 	PLAYER_LAYOUT_ALTERNATIVE = 1,
 	PLAYER_LAYOUT_STUDIO = 2,
+	PLAYER_LAYOUT_METRO = 3,
 } player_layout_t;
 
 player_layout_t player_layout_get(void);

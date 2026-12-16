@@ -1445,11 +1445,13 @@ static void cover_accent_cb(lv_event_t *e) {
 }
 
 // ---------------------------------------------------------------------------
-// Which of the two arrangements the now-playing page uses
+// Which arrangement the now-playing page uses
 //
 // Here and not under Appearance, where everything applies to the whole
 // interface: this applies to the music on the card and to nothing else -- not
 // to a radio station, not to a stream from a phone, not to an audiobook.
+// Metro follows this choice rather than the global theme, and takes whatever
+// is playing, a station included; Waveform alone stays local-track only.
 //
 // The page owns the setting; this stores it and asks the page to decide again.
 // ---------------------------------------------------------------------------
@@ -1457,6 +1459,7 @@ static void cover_accent_cb(lv_event_t *e) {
 static lv_obj_t *layout_standard_pill;
 static lv_obj_t *layout_alternative_pill;
 static lv_obj_t *layout_studio_pill;
+static lv_obj_t *layout_metro_pill;
 
 static void layout_refresh(void) {
 	if (!layout_standard_pill) {
@@ -1466,6 +1469,7 @@ static void layout_refresh(void) {
 	settingsrow_pill_active(layout_standard_pill, chosen == PLAYER_LAYOUT_STANDARD);
 	settingsrow_pill_active(layout_alternative_pill, chosen == PLAYER_LAYOUT_ALTERNATIVE);
 	settingsrow_pill_active(layout_studio_pill, chosen == PLAYER_LAYOUT_STUDIO);
+	settingsrow_pill_active(layout_metro_pill, chosen == PLAYER_LAYOUT_METRO);
 }
 
 static void layout_pick_cb(lv_event_t *e) {
@@ -1586,6 +1590,8 @@ static void build_nowplaying_page(gui_config_t *cfg) {
 		settingsrow_pill(layout_pills, "musicsettings_layout_alternative", PLAYER_LAYOUT_ALTERNATIVE, layout_pick_cb);
 	layout_studio_pill =
 		settingsrow_pill(layout_pills, "musicsettings_layout_studio", PLAYER_LAYOUT_STUDIO, layout_pick_cb);
+	layout_metro_pill =
+		settingsrow_pill(layout_pills, "musicsettings_layout_metro", PLAYER_LAYOUT_METRO, layout_pick_cb);
 
 	layout_refresh();
 	theme_register_refresh(layout_refresh);
@@ -1594,7 +1600,7 @@ static void build_nowplaying_page(gui_config_t *cfg) {
 	// built out of a file on the card -- the shape of the track, the sleeve it
 	// takes its colour from, the tags in the pill -- so a radio station, a
 	// stream from a phone and an audiobook all get the standard one whatever
-	// this says. Studio asks for less and takes all of them.
+	// this says. Studio and Metro ask for less and take all of them.
 	option_note(container, "musicsettings_local_only_note");
 
 	// The sleeve's colour as the accent of the other two arrangements too.
