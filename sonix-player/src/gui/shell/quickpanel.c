@@ -77,14 +77,15 @@
 #define NP_PLAY_SIZE 52
 #define NP_SKIP_SIZE 44	 // prev/next
 #define NP_SMALL_SIZE 33 // repeat/star, the ends of the single transport row
-#define NP_TRANSPORT_GAP 5
-#define NP_INFO_GAP 10		   // vertical: title / artist
-#define NP_TRANSPORT_PAD_TOP 10 // cover/text block -> the controls under it
+#define NP_TRANSPORT_GAP 5 // minimum gap between the transport buttons
+#define NP_INFO_GAP 10	   // vertical: title / artist
+#define NP_TRANSPORT_PAD_TOP 22 // cover/text block -> the controls under it
 // Card column: cover and text block above, full-width controls row below.
 // R2.2 fit, inner card 410x294 (R1) / 410x254 (R3PII), i.e. outer 450 wide minus
 // 2*CARD_PADDING: W 152+20+238=410 for the top block, so the info column is
-// 238 px wide; controls row 33+5+44+5+52+5+44+5+33=226 <= 410, centred.
-// H: cover block 152 + 10 + controls 52 = 214 <= 230 (254 minus HANDLE_ROOM 24).
+// 238 px wide; controls row 33+44+52+44+33=226 <= 410, spread edge to edge
+// (LV_FLEX_ALIGN_SPACE_BETWEEN, so the 5 px above is only the minimum gap).
+// H: cover block 152 + 22 + controls 52 = 226 <= 230 (254 minus HANDLE_ROOM 24).
 // Two text lines fit beside the cover even at Large text size.
 #define HANDLE_ROOM 24	// added under the slider when the card has a handle
 #define BRIGHT_ROW_H 44
@@ -2422,7 +2423,10 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_pad_row(transport, NP_TRANSPORT_GAP, 0);
 
 	// One full-width row for all five buttons (repeat, prev, play, next,
-	// star): 33+44+52+44+33 plus 4 gaps of 5 = 226, centred in the 410 px strip.
+	// star): 33+44+52+44+33 = 226 spread across the whole 410 px strip by
+	// SPACE_BETWEEN -- edge buttons flush with the strip's ends, inside the
+	// card's padding, never past them; NP_TRANSPORT_GAP is the minimum gap
+	// if the strip were ever narrower than the buttons plus four of those.
 	lv_obj_t *transport_row = lv_obj_create(transport);
 	lv_obj_set_size(transport_row, lv_pct(100), NP_PLAY_SIZE);
 	lv_obj_set_style_bg_opa(transport_row, 0, 0);
@@ -2431,7 +2435,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_scrollable(transport_row, false);
 	lv_obj_set_event_bubble(transport_row, true);
 	lv_obj_set_flex_flow(transport_row, LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(transport_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_flex_align(transport_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(transport_row, NP_TRANSPORT_GAP, 0);
 
 	lv_obj_t *repeat_btn = make_flat_button(transport_row, NP_SMALL_SIZE, repeat_cb);
