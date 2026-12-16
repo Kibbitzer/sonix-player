@@ -75,6 +75,13 @@ void player_layout_set(player_layout_t layout);
 bool player_cover_accent(void);
 void player_cover_accent_set(bool on);
 
+// Swipe navigation on the player: left/right changes track, down closes the
+// sheet, and a tap on the cover toggles the lyrics page. Off by default so
+// the cover's original swipe behaviour (left opens lyrics, right closes the
+// sheet) is unchanged; saved in the config.
+bool player_swipe_gestures(void);
+void player_swipe_gestures_set(bool on);
+
 // The output the music was going to has just been unplugged -- a jack pulled
 // out, a USB-C DAC removed, headphones that walked out of range. Pauses, so
 // that taking the headphones off does not cost three tracks of an album, and

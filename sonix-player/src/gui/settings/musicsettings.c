@@ -1444,6 +1444,18 @@ static void cover_accent_cb(lv_event_t *e) {
 	player_cover_accent_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+static lv_obj_t *coverflow_horizontal_switch;
+
+static void coverflow_horizontal_cb(lv_event_t *e) {
+	coverflow_set_horizontal(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+
+static lv_obj_t *player_swipe_switch;
+
+static void player_swipe_cb(lv_event_t *e) {
+	player_swipe_gestures_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+
 // ---------------------------------------------------------------------------
 // Which arrangement the now-playing page uses
 //
@@ -1510,6 +1522,11 @@ static void build_library_page(gui_config_t *cfg) {
 	option_note(container, "cover_flow_note");
 	if (coverflow_enabled()) {
 		lv_obj_add_state(coverflow_switch, LV_STATE_CHECKED);
+	}
+	settingsrow_toggle(container, "coverflow_horizontal", &coverflow_horizontal_switch, coverflow_horizontal_cb);
+	option_note(container, "coverflow_horizontal_note");
+	if (coverflow_horizontal()) {
+		lv_obj_add_state(coverflow_horizontal_switch, LV_STATE_CHECKED);
 	}
 
 	// On: an artist, a genre or a year is a list of its records. Off: a flat
@@ -1626,6 +1643,14 @@ static void build_nowplaying_page(gui_config_t *cfg) {
 	option_note(container, "musicsettings_nowplaying_at_boot_note");
 	if (config_get_bool("music", "nowplaying_at_boot", false)) {
 		lv_obj_add_state(nowplaying_at_boot_switch, LV_STATE_CHECKED);
+	}
+
+	// Swipe navigation and dismissal on the player itself, with tap on the
+	// cover for lyrics.
+	settingsrow_toggle(container, "player_swipe_gestures", &player_swipe_switch, player_swipe_cb);
+	option_note(container, "player_swipe_gestures_note");
+	if (player_swipe_gestures()) {
+		lv_obj_add_state(player_swipe_switch, LV_STATE_CHECKED);
 	}
 
 	switcher_attach_back_gesture(nowplaying_screen);

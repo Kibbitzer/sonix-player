@@ -191,6 +191,7 @@ static int polls_since_stop = POLLS_FAST_AFTER_STOP;
 static lv_obj_t *cover_panel;
 static lv_obj_t *cover_img;
 static lv_obj_t *cover_placeholder_icon;
+static lv_obj_t *panel_edge; // invisible strip at the top: pulls down the control centre
 
 // Live mode (internet radio). A stream is not a track: it cannot be paused,
 // skipped or seeked, and it has no position and no length. Rather than leave
@@ -243,6 +244,7 @@ static bool audiobook_metro_shown;	// the mode the transport glyphs were last dr
 static cover_image_t current_cover;	   // pixels currently referenced by cover_img
 static cover_image_t current_backdrop; // upside-down blurred copy behind the controls
 static int cover_box_w, cover_box_h;   // the artwork spans the full screen width
+static bool swipe_gestures;            // Settings > Music > Now Playing
 
 // ---------------------------------------------------------------------------
 // The two arrangements
@@ -2400,6 +2402,9 @@ static void lyrics_drag_cb(lv_event_t *e) {
 	if (!indev || !lyrics_pane) {
 		return;
 	}
+	if (opening && player_swipe_gestures()) {
+		return; // the cover's swipe now changes track; tap toggles lyrics
+	}
 
 	if (code == LV_EVENT_PRESSED) {
 		tracking = opening ? !lyrics_now && lyrics_available() && lyrics_loaded : lyrics_now;
@@ -2480,6 +2485,9 @@ static void lyrics_drag_cb(lv_event_t *e) {
 static void lyrics_tap_cb(lv_event_t *e) {
 	(void)e;
 	if (lyrics_swiped || !lyrics_cur.synced || !lyrics_view) {
+		if (!lyrics_swiped && lyrics_view && player_swipe_gestures() && lyrics_now) {
+			lyrics_commit(false); // tap off a line closes the lyrics page
+		}
 		return;
 	}
 	lv_indev_t *indev = lv_indev_active();
@@ -2507,6 +2515,9 @@ static void lyrics_tap_cb(lv_event_t *e) {
 			lyrics_tap_until = lv_tick_get() + LYRICS_TAP_WAIT_MS;
 			return;
 		}
+	}
+	if (player_swipe_gestures() && lyrics_now) {
+		lyrics_commit(false);
 	}
 }
 
@@ -4913,6 +4924,17 @@ void player_cover_accent_set(bool on) {
 	paint_transport_tint();
 }
 
+bool player_swipe_gestures(void) { return swipe_gestures; }
+
+void player_swipe_gestures_set(bool on) {
+	if (on == swipe_gestures) {
+		return;
+	}
+	swipe_gestures = on;
+	config_set_bool("screen", "player_swipe_gestures", on);
+	config_save();
+}
+
 void player_layout_set(player_layout_t layout) {
 	switch (layout) {
 	case PLAYER_LAYOUT_STANDARD:
@@ -5048,6 +5070,7 @@ void player_refresh_now_playing(void) {
 #define DRAG_COMMIT_PX 10
 
 static int sheet_width;
+static int sheet_height;
 static lv_obj_t *sheet_under; // the page the sheet first slid over
 
 // Where the sheet was when the finger went down, and where the finger was.
@@ -5059,6 +5082,9 @@ static bool dragging;
 // by the tap handlers on the pages behind, so that swiping across a menu tile
 // does not also select it.
 static bool drag_committed;
+// The same flag for the player's own swipe gestures (R3.2): set when the
+// gesture on the sheet is claimed, cleared one tick after release.
+static bool swipe_committed;
 
 static void sheet_anim_x_cb(void *obj, int32_t value) {
 	lv_obj_set_x((lv_obj_t *)obj, (int)value);
@@ -5066,6 +5092,8 @@ static void sheet_anim_x_cb(void *obj, int32_t value) {
 	// snap back into the page's corner once the sheet is fully away.
 	back_btn_translate(value >= sheet_width ? 0 : value);
 }
+
+static void sheet_anim_y_cb(void *obj, int32_t value) { lv_obj_set_y((lv_obj_t *)obj, (int)value); }
 
 // Moves the sheet to `x` (0 = fully open, sheet_width = fully out of the way).
 static void sheet_move_to(int x, bool animate) {
@@ -5100,7 +5128,7 @@ static void sheet_move_to(int x, bool animate) {
 
 bool player_sheet_is_open(void) { return sheet_open; }
 
-bool player_sheet_drag_active(void) { return drag_committed; }
+bool player_sheet_drag_active(void) { return drag_committed || swipe_committed; }
 
 // The status bar over the open player, when it stays up there: blurring the
 // cover under it, on nothing in Studio -- the blurred picture behind
@@ -5162,6 +5190,8 @@ void player_sheet_open(bool animate) {
 		return;
 	}
 
+	lv_anim_delete(player_screen, sheet_anim_y_cb);
+	lv_obj_set_y(player_screen, 0);
 	if (!sheet_open) {
 		// Remember the opener: leaving the player must always land back here,
 		// whatever the pages under the sheet did in the meantime.
@@ -5204,6 +5234,8 @@ static void sheet_hidden_anim_ready_cb(lv_anim_t *a) {
 
 void player_sheet_close(bool animate) {
 	bool was_open = sheet_open;
+	lv_anim_delete(player_screen, sheet_anim_y_cb);
+	lv_obj_set_y(player_screen, 0);
 	sheet_open = false;
 	smooth_timer_sync();
 	back_btn_player_mode(false);
@@ -5241,6 +5273,32 @@ void player_sheet_close(bool animate) {
 	lv_anim_start(&a);
 }
 
+// A downward swipe on the player: let the sheet fall off the bottom edge, then
+// hand back to the ordinary close so sheet_under, the top bar and the back
+// button are restored exactly as every other way out does.
+static void sheet_fall_done_cb(lv_anim_t *a) {
+	(void)a;
+	lv_obj_set_y(player_screen, 0);
+	player_sheet_close(false);
+}
+
+static void player_sheet_close_down(void) {
+	if (!sheet_open) {
+		return;
+	}
+	lv_anim_delete(player_screen, sheet_anim_x_cb);
+	lv_anim_delete(player_screen, sheet_anim_y_cb);
+	lv_anim_t a;
+	lv_anim_init(&a);
+	lv_anim_set_var(&a, player_screen);
+	lv_anim_set_exec_cb(&a, sheet_anim_y_cb);
+	lv_anim_set_values(&a, lv_obj_get_y(player_screen), sheet_height);
+	lv_anim_set_duration(&a, SHEET_ANIM_MS);
+	lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+	lv_anim_set_completed_cb(&a, sheet_fall_done_cb);
+	lv_anim_start(&a);
+}
+
 // Runs from lv_async_call, one tick after the gesture's own events (RELEASED,
 // then CLICKED) have all been delivered: the suppression the flag exists for
 // has happened by then, and nothing later may still be blocked by it.
@@ -5249,12 +5307,21 @@ static void drag_committed_clear_cb(void *unused) {
 	drag_committed = false;
 }
 
+static void swipe_committed_clear_cb(void *unused) {
+	(void)unused;
+	swipe_committed = false;
+}
+
 // One handler for both directions. `opening` is passed as the user data: true
 // when the drag starts on something behind the sheet, false when it starts on
 // the sheet itself.
 static void sheet_drag_cb(lv_event_t *e) {
 	bool opening = (bool)(uintptr_t)lv_event_get_user_data(e);
 	lv_event_code_t code = lv_event_get_code(e);
+
+	if (!opening && player_swipe_gestures()) {
+		return; // the swipe detector below owns the sheet now
+	}
 
 	lv_indev_t *indev = lv_indev_active();
 	if (!indev) {
@@ -5406,6 +5473,191 @@ void player_sheet_attach_drag(lv_obj_t *obj, bool opening) {
 	lv_obj_add_event_cb(obj, sheet_drag_cb, LV_EVENT_PRESS_LOST, (void *)(uintptr_t)opening);
 }
 
+// ---------------------------------------------------------------------------
+// Swipe gestures on the player sheet (R3.2)
+//
+// When enabled, a horizontal swipe on the player changes track, a downward
+// swipe puts the player away, and a tap on the cover toggles the lyrics page.
+// The detector lives on the screen so it can see the cover, the info area and
+// the background, but it refuses presses that start in the transport, the
+// progress slider, the scrollable lyrics column and the top panel strip. The
+// original cover drag handlers bow out while this is on.
+// ---------------------------------------------------------------------------
+
+#define PLAYER_SWIPE_DRAG_PX 10
+#define PLAYER_SWIPE_COMMIT_PX 60
+#define PLAYER_SWIPE_FLING (32 * 1024) // 0.5 px/ms in 16.16
+
+static bool obj_within(lv_obj_t *obj, lv_obj_t *root) {
+	for (; obj; obj = lv_obj_get_parent(obj)) {
+		if (obj == root) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool gesture_target_blocked(lv_obj_t *target) {
+	for (lv_obj_t *o = target; o; o = lv_obj_get_parent(o)) {
+		if (o == panel_edge || o == progress_slider || o == lyrics_view || o == controls_row) {
+			return true;
+		}
+		if (lv_obj_check_type(o, &lv_button_class) || lv_obj_check_type(o, &lv_slider_class)) {
+			return true;
+		}
+		if (o == player_screen) {
+			break;
+		}
+	}
+	return false;
+}
+
+// Lets presses on the plain surfaces bubble to the detector on player_screen.
+// Interactive controls are left alone so they keep owning their presses.
+static void gesture_bubble_tree(lv_obj_t *obj) {
+	if (!obj) {
+		return;
+	}
+	if (obj == panel_edge || obj == progress_slider || obj == controls_row || obj == lyrics_view) {
+		return;
+	}
+	if (lv_obj_check_type(obj, &lv_button_class) || lv_obj_check_type(obj, &lv_slider_class)) {
+		return;
+	}
+	lv_obj_set_event_bubble(obj, true);
+	uint32_t count = lv_obj_get_child_count(obj);
+	for (uint32_t i = 0; i < count; i++) {
+		gesture_bubble_tree(lv_obj_get_child(obj, (int32_t)i));
+	}
+}
+
+static void player_swipe_step(int dir) {
+	lv_obj_t *btn = dir < 0 ? prev_btn_obj : next_btn_obj;
+	if (!btn || lv_obj_has_state(btn, LV_STATE_DISABLED) || lv_obj_is_hidden(btn)) {
+		return;
+	}
+	if (dir < 0) {
+		player_screen_prev();
+	} else {
+		player_screen_next();
+	}
+}
+
+static void player_swipe_cb(lv_event_t *e) {
+	static lv_point_t start;
+	static int32_t last_x, last_y;
+	static uint32_t last_tick;
+	static int32_t vx, vy; // 16.16 px/ms
+	static bool tracking, engaged, horiz, on_cover;
+
+	if (!player_swipe_gestures()) {
+		return;
+	}
+	lv_indev_t *indev = lv_indev_active();
+	if (!indev) {
+		return;
+	}
+	lv_event_code_t code = lv_event_get_code(e);
+
+	if (code == LV_EVENT_PRESSED) {
+		lv_obj_t *target = lv_event_get_target(e);
+		lv_indev_get_point(indev, &start);
+		tracking = sheet_open && !gesture_target_blocked(target);
+		on_cover = tracking && obj_within(target, cover_panel);
+		engaged = false;
+		horiz = false;
+		last_x = start.x;
+		last_y = start.y;
+		last_tick = lv_tick_get();
+		vx = 0;
+		vy = 0;
+		return;
+	}
+	if (!tracking) {
+		return;
+	}
+
+	lv_point_t p;
+	lv_indev_get_point(indev, &p);
+	int dx = p.x - start.x;
+	int dy = p.y - start.y;
+
+	if (code == LV_EVENT_PRESSING) {
+		if (!engaged) {
+			int adx = dx < 0 ? -dx : dx;
+			int ady = dy < 0 ? -dy : dy;
+			if (lv_indev_get_scroll_obj(indev)) {
+				tracking = false;
+				return;
+			}
+			if (adx < PLAYER_SWIPE_DRAG_PX && ady < PLAYER_SWIPE_DRAG_PX) {
+				return;
+			}
+			if (adx >= ady) {
+				horiz = true;
+				engaged = true;
+			} else if (dy > 0) {
+				horiz = false;
+				engaged = true;
+			} else {
+				tracking = false; // swipe up does nothing
+				return;
+			}
+			swipe_committed = true;
+		}
+		uint32_t now = lv_tick_get();
+		uint32_t elapsed = now - last_tick;
+		if (elapsed > 0) {
+			int32_t axis = horiz ? p.x : p.y;
+			int32_t prev = horiz ? last_x : last_y;
+			int32_t sample = (int32_t)((((int64_t)(axis - prev)) << 16) / (int32_t)elapsed);
+			if (horiz) {
+				vx += (sample - vx) / 2;
+			} else {
+				vy += (sample - vy) / 2;
+			}
+			last_tick = now;
+		}
+		last_x = p.x;
+		last_y = p.y;
+		return;
+	}
+
+	if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+		tracking = false;
+		if (!engaged) {
+			if (code == LV_EVENT_RELEASED && on_cover && !player_sheet_drag_active() &&
+				!switcher_back_drag_active()) {
+				lyrics_commit(!lyrics_now);
+			}
+			engaged = false;
+			return;
+		}
+		engaged = false;
+		if (lv_tick_elaps(last_tick) > 80) {
+			vx = 0;
+			vy = 0;
+		}
+		if (code == LV_EVENT_RELEASED) {
+			if (horiz) {
+				int adx = dx < 0 ? -dx : dx;
+				bool far = adx >= PLAYER_SWIPE_COMMIT_PX;
+				bool flung = (dx < 0 && vx <= -PLAYER_SWIPE_FLING) || (dx > 0 && vx >= PLAYER_SWIPE_FLING);
+				if (far || flung) {
+					player_swipe_step(dx < 0 ? 1 : -1);
+				}
+			} else if (dy > 0) {
+				bool far = dy >= PLAYER_SWIPE_COMMIT_PX;
+				bool flung = vy >= PLAYER_SWIPE_FLING;
+				if (far || flung) {
+					player_sheet_close_down();
+				}
+			}
+		}
+		lv_async_call(swipe_committed_clear_cb, NULL);
+	}
+}
+
 // Builds the player sheet: artwork, controls and the poll that drives them.
 void player_init(gui_config_t *cfg) {
 	// The artwork decodes on the shared worker; make sure it exists before
@@ -5419,6 +5671,7 @@ void player_init(gui_config_t *cfg) {
 
 	// The player is a panel parked just off the right edge (see player.h).
 	sheet_width = (int)cfg->screen_width;
+	sheet_height = (int)cfg->screen_height;
 	lv_obj_set_size(player_screen, cfg->screen_width, cfg->screen_height);
 	lv_obj_set_style_pad_all(player_screen, 0, 0);
 	lv_obj_set_style_border_width(player_screen, 0, 0);
@@ -5996,17 +6249,24 @@ void player_init(gui_config_t *cfg) {
 
 	// Last, so it is above the artwork: an invisible strip exactly where the
 	// status bar would be, owning the pull-down that opens the control centre.
-	lv_obj_t *panel_edge = lv_obj_create(player_screen);
-	lv_obj_remove_style_all(panel_edge);
-	lv_obj_set_size(panel_edge, cfg->screen_width, cfg->top_bar_height);
-	lv_obj_set_pos(panel_edge, 0, 0);
-	lv_obj_set_scrollable(panel_edge, false);
-	lv_obj_set_clickable(panel_edge, true);
-	lv_obj_add_event_cb(panel_edge, panel_edge_drag_cb, LV_EVENT_PRESSED, NULL);
-	lv_obj_add_event_cb(panel_edge, panel_edge_drag_cb, LV_EVENT_PRESSING, NULL);
-	lv_obj_add_event_cb(panel_edge, panel_edge_drag_cb, LV_EVENT_RELEASED, NULL);
-	lv_obj_add_event_cb(panel_edge, panel_edge_drag_cb, LV_EVENT_PRESS_LOST, NULL);
-	lv_obj_move_foreground(panel_edge);
+	lv_obj_t *panel_edge_obj = panel_edge = lv_obj_create(player_screen);
+	lv_obj_remove_style_all(panel_edge_obj);
+	lv_obj_set_size(panel_edge_obj, cfg->screen_width, cfg->top_bar_height);
+	lv_obj_set_pos(panel_edge_obj, 0, 0);
+	lv_obj_set_scrollable(panel_edge_obj, false);
+	lv_obj_set_clickable(panel_edge_obj, true);
+	lv_obj_add_event_cb(panel_edge_obj, panel_edge_drag_cb, LV_EVENT_PRESSED, NULL);
+	lv_obj_add_event_cb(panel_edge_obj, panel_edge_drag_cb, LV_EVENT_PRESSING, NULL);
+	lv_obj_add_event_cb(panel_edge_obj, panel_edge_drag_cb, LV_EVENT_RELEASED, NULL);
+	lv_obj_add_event_cb(panel_edge_obj, panel_edge_drag_cb, LV_EVENT_PRESS_LOST, NULL);
+	lv_obj_move_foreground(panel_edge_obj);
+
+	lv_obj_add_event_cb(player_screen, player_swipe_cb, LV_EVENT_PRESSED, NULL);
+	lv_obj_add_event_cb(player_screen, player_swipe_cb, LV_EVENT_PRESSING, NULL);
+	lv_obj_add_event_cb(player_screen, player_swipe_cb, LV_EVENT_RELEASED, NULL);
+	lv_obj_add_event_cb(player_screen, player_swipe_cb, LV_EVENT_PRESS_LOST, NULL);
+	gesture_bubble_tree(cover_panel);
+	gesture_bubble_tree(player_menu);
 
 	// The backdrop over a loaded cover is always the dark treatment -- same
 	// look in both themes; only the no-cover panel follows the theme.
@@ -6024,6 +6284,7 @@ void player_init(gui_config_t *cfg) {
 					: (saved == (int)PLAYER_LAYOUT_METRO)		? PLAYER_LAYOUT_METRO
 																: PLAYER_LAYOUT_STANDARD;
 	cover_accent = config_get_bool("screen", "cover_accent", false);
+	swipe_gestures = config_get_bool("screen", "player_swipe_gestures", false);
 	theme_set_cover_accent_enabled(cover_accent);
 	layout_alt_now = false; // apply_layout() below puts the standard one up first
 	layout_studio_now = false;

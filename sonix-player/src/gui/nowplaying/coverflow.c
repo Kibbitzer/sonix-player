@@ -68,6 +68,11 @@
 #define CF_LEAN_H 90
 #define CF_FAR_PCT 62
 
+// The width a fully turned record comes out at when the carousel is horizontal:
+// the sides shrink from the full square to this, and the same face/warp buffers
+// carry the smaller copy.
+#define CF_SIDE_W 150
+
 // How much of the colour survives at the far edge, out of 256, and how the
 // light falls off on the way there.
 //
@@ -221,6 +226,8 @@ static bool sheet_ready; // the buffers are allocated and the album list is open
 
 static bool enabled;
 static bool enabled_loaded;
+static bool horizontal;
+static bool horizontal_loaded;
 
 // One window of album names and paths around the middle, so drawing the crate
 // does not go to the database for every place every time.
@@ -236,6 +243,7 @@ static int window_count;
 
 static void relayout(void);
 static void sheet_park(void);
+static void flip_close(bool animate);
 
 // At most one read from the thumbnail database per pass over the places: see
 // the note in slot_bind().
@@ -260,6 +268,33 @@ void coverflow_set_enabled(bool on) {
 	enabled = on;
 	config_set_int("library", "coverflow", on ? 1 : 0);
 	config_save();
+}
+
+bool coverflow_horizontal(void) {
+	if (!horizontal_loaded) {
+		horizontal_loaded = true;
+		horizontal = config_get_int("library", "coverflow_horizontal", 0) != 0;
+	}
+	return horizontal;
+}
+
+void coverflow_set_horizontal(bool on) {
+	if (coverflow_horizontal() == on) {
+		return;
+	}
+	horizontal = on;
+	config_set_int("library", "coverflow_horizontal", on ? 1 : 0);
+	config_save();
+	if (!sheet_ready) {
+		return;
+	}
+	if (flipped || flipping) {
+		flip_close(false);
+	}
+	for (int i = 0; i < CF_SLOTS; i++) {
+		slots[i].warp_h = -1;
+	}
+	relayout();
 }
 
 // ---------------------------------------------------------------------------
@@ -622,15 +657,18 @@ static int place_offset(int32_t d) {
 	return d < 0 ? -px : px;
 }
 
-// How tall a place this far from the middle is drawn: full height facing the
-// viewer, CF_LEAN_H once it is a whole place away, and every value in between.
-static int place_height(int32_t d) {
+// How tall or wide a place this far from the middle is drawn: full size facing
+// the viewer, `far` once it is a whole place away, and every value in between.
+static int place_span(int32_t d, int far) {
 	int32_t away = d < 0 ? -d : d;
 	if (away > CF_ONE) {
 		away = CF_ONE;
 	}
-	return CF_MID_W - (int)(((int64_t)away * (CF_MID_W - CF_LEAN_H)) >> 16);
+	return CF_MID_W - (int)(((int64_t)away * (CF_MID_W - far)) >> 16);
 }
+
+static int place_height(int32_t d) { return place_span(d, CF_LEAN_H); }
+static int place_width(int32_t d) { return place_span(d, CF_SIDE_W); }
 
 // The tallest a place can ever be drawn. Only the two either side of the middle
 // come round to facing the viewer; the rest are always turned as far as they
@@ -640,12 +678,67 @@ static int slot_max_height(int i) {
 	return away == 0 ? CF_MID_W : CF_LEAN_H;
 }
 
-// Turns a place's face to the height its position asks for, and hands the
-// result to LVGL. Does nothing when the height has not moved: the picture on
-// screen is already the right one.
+// A scaled RGB565 copy of the face, for the horizontal row. The turned buffer
+// is large enough for it (150 x 150 x 2 fits in the outer slots' warp area and
+// 210 x 210 x 2 in the middle pair's), so the horizontal layout needs no extra
+// memory.
+static void scale_face(const uint16_t *src, int size, uint16_t *dst) {
+	const int W = CF_MID_W;
+	if (size >= W) {
+		memcpy(dst, src, (size_t)W * W * 2);
+		return;
+	}
+	int32_t step = ((int32_t)W << 16) / size;
+	int32_t start = (step >> 1) - 32768;
+	for (int y = 0; y < size; y++) {
+		int32_t sy = start + (int32_t)y * step;
+		int yy = sy >> 16;
+		if (yy < 0) {
+			yy = 0;
+		} else if (yy >= W) {
+			yy = W - 1;
+		}
+		const uint16_t *srow = src + (size_t)yy * W;
+		uint16_t *drow = dst + (size_t)y * size;
+		for (int x = 0; x < size; x++) {
+			int32_t sx = start + (int32_t)x * step;
+			int xx = sx >> 16;
+			if (xx < 0) {
+				xx = 0;
+			} else if (xx >= W) {
+				xx = W - 1;
+			}
+			drow[x] = srow[xx];
+		}
+	}
+}
+
+// Turns a place's face to the height (or width, horizontal) its position asks
+// for, and hands the result to LVGL. Does nothing when the size has not moved:
+// the picture on screen is already the right one.
 static void slot_turn(int i, int height) {
 	cf_slot_t *slot = &slots[i];
 	if (!slot->face || !slot->warp) {
+		return;
+	}
+	if (coverflow_horizontal()) {
+		int size = height;
+		if (size > CF_MID_W) {
+			size = CF_MID_W;
+		}
+		if (slot->warp_h == size) {
+			return;
+		}
+		scale_face((const uint16_t *)slot->face, size, (uint16_t *)slot->warp);
+		slot->warp_h = size;
+		slot->warp_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+		slot->warp_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+		slot->warp_dsc.header.w = (uint32_t)size;
+		slot->warp_dsc.header.h = (uint32_t)size;
+		slot->warp_dsc.header.stride = (uint32_t)size * 2;
+		slot->warp_dsc.data_size = (uint32_t)size * (uint32_t)size * 2;
+		slot->warp_dsc.data = slot->warp;
+		lv_image_set_src(slot->image, &slot->warp_dsc);
 		return;
 	}
 	if (height > slot->warp_max_h) {
@@ -739,13 +832,19 @@ static void slot_bind(int i) {
 		}
 	}
 
-	int height = place_height(d);
+	int height = coverflow_horizontal() ? place_width(d) : place_height(d);
 	slot_turn(i, height);
 	if (slot->warp_h > 0) {
 		height = slot->warp_h;
 	}
-	int y = mid_y + place_offset(d) - height / 2;
-	lv_obj_set_pos(slot->image, mid_x - CF_MID_W / 2, y);
+	if (coverflow_horizontal()) {
+		int x = mid_x + place_offset(d) - height / 2;
+		int y = mid_y - height / 2;
+		lv_obj_set_pos(slot->image, x, y);
+	} else {
+		int y = mid_y + place_offset(d) - height / 2;
+		lv_obj_set_pos(slot->image, mid_x - CF_MID_W / 2, y);
+	}
 
 	// The glow belongs to whichever record is nearest the middle, and it is
 	// worked out here because this is the only place that knows where a place
@@ -754,7 +853,13 @@ static void slot_bind(int i) {
 	int32_t away = d < 0 ? -d : d;
 	if (away < glow_best) {
 		glow_best = away;
-		glow_bottom = y + height;
+		if (coverflow_horizontal()) {
+			int y = mid_y - height / 2;
+			glow_bottom = y + height;
+		} else {
+			int y = mid_y + place_offset(d) - height / 2;
+			glow_bottom = y + height;
+		}
 		glow_height = height;
 		glow_tone = slot->tone;
 	}
@@ -949,10 +1054,18 @@ static void place_glow(void) {
 		return;
 	}
 	// Inside the record and centred on it, so what escapes is a ring and not a
-	// pool. The width never changes -- a record's width does not -- while the
-	// height is whatever the turn has left of it.
+	// pool. The width never changes in the column -- a record's width does not
+	// -- while the height is whatever the turn has left of it. In the row the
+	// record shrinks both ways, so the caster is square.
 	int gw = CF_MID_W - CF_GLOW_INSET * 2;
 	int gh = glow_height - CF_GLOW_INSET * 2;
+	if (coverflow_horizontal()) {
+		gw = glow_height - CF_GLOW_INSET * 2;
+		if (gw < CF_GLOW_MIN_H) {
+			gw = CF_GLOW_MIN_H;
+		}
+		gh = gw;
+	}
 	if (gh < CF_GLOW_MIN_H) {
 		gh = CF_GLOW_MIN_H;
 	}
@@ -1617,7 +1730,7 @@ void coverflow_open(void) {
 static void column_drag_cb(lv_event_t *e) {
 	static lv_point_t start;
 	static int32_t start_scroll;
-	static int32_t last_y;
+	static int32_t last_axis;
 	static uint32_t last_tick;
 	static int32_t velocity; // 16.16 pixels per millisecond
 	static bool tracking;
@@ -1628,12 +1741,13 @@ static void column_drag_cb(lv_event_t *e) {
 		return;
 	}
 	lv_event_code_t code = lv_event_get_code(e);
+	bool horiz = coverflow_horizontal();
 
 	if (code == LV_EVENT_PRESSED) {
 		lv_indev_get_point(indev, &start);
 		lv_anim_delete(NULL, scroll_anim_cb); // a finger on the column stops a throw
 		start_scroll = scroll;
-		last_y = start.y;
+		last_axis = horiz ? start.x : start.y;
 		last_tick = lv_tick_get();
 		velocity = 0;
 		tracking = album_count > 0 && !flipped && !flipping;
@@ -1646,35 +1760,36 @@ static void column_drag_cb(lv_event_t *e) {
 
 	lv_point_t p;
 	lv_indev_get_point(indev, &p);
-	int dy = p.y - start.y;
+	int along = horiz ? p.x - start.x : p.y - start.y;
+	int across = horiz ? p.y - start.y : p.x - start.x;
 
 	if (code == LV_EVENT_PRESSING) {
 		if (!engaged) {
-			int adx = p.x - start.x;
-			adx = adx < 0 ? -adx : adx;
-			int ady = dy < 0 ? -dy : dy;
-			if (ady < CF_DRAG_COMMIT_PX || ady <= adx) {
+			int a_along = along < 0 ? -along : along;
+			int a_across = across < 0 ? -across : across;
+			if (a_along < CF_DRAG_COMMIT_PX || a_along <= a_across) {
 				return;
 			}
 			engaged = true;
 			// The travel that armed the drag is not thrown away, but it must not
 			// jump the column either: the position it started from is moved up to
 			// meet the finger.
-			start_scroll = scroll + (int32_t)(((int64_t)dy << 16) / CF_STEP_PX);
+			start_scroll = scroll + (int32_t)(((int64_t)along << 16) / CF_STEP_PX);
 		}
 
 		uint32_t now = lv_tick_get();
 		uint32_t elapsed = now - last_tick;
 		if (elapsed > 0) {
+			int32_t axis = horiz ? p.x : p.y;
 			// Smoothed over the last few reads: one stray sample at the lift
 			// would otherwise decide the whole throw.
-			int32_t sample = (int32_t)((((int64_t)(p.y - last_y)) << 16) / (int32_t)elapsed);
+			int32_t sample = (int32_t)((((int64_t)(axis - last_axis)) << 16) / (int32_t)elapsed);
 			velocity += (sample - velocity) / 2;
-			last_y = p.y;
+			last_axis = axis;
 			last_tick = now;
 		}
 
-		scroll_set(start_scroll - (int32_t)(((int64_t)dy << 16) / CF_STEP_PX));
+		scroll_set(start_scroll - (int32_t)(((int64_t)along << 16) / CF_STEP_PX));
 		return;
 	}
 

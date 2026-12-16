@@ -47,6 +47,13 @@ void coverflow_open(void);
 bool coverflow_enabled(void);
 void coverflow_set_enabled(bool on);
 
+// The direction the carousel runs: off is the original column (records above
+// and below), on is a horizontal row (records left and right). Off by default
+// and saved in the config; switching it while the sheet is up redraws it in
+// place.
+bool coverflow_horizontal(void);
+void coverflow_set_horizontal(bool on);
+
 // Puts the pull that opens the carousel on a page's grid -- the object its
 // tiles bubble their presses to. Only the Musica page asks for it. The gesture
 // starts only in the bottom band of the screen and only after a good upward
