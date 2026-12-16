@@ -436,6 +436,36 @@ ICONS = [
     ("metro-dac.svg", "metro_dac_page", 160),
     ("metro-sonixlink.svg", "metro_sonixlink_page", 160),
     ("metro-bluetooth-audio.svg", "metro_bluetooth_receiver_page", 160),
+    # Metro transport for the Now Playing page (and the control centre's
+    # shared transport): Material Design Icons of the same jobs as the
+    # player's play/pause/stop, skip back/forward, repeat/shuffle (the
+    # variant is shuffle-repeat), star, ellipsis and play-speed glyphs, plus
+    # the timed jumps (rewind-*/fast-forward-* are MDI's 10/30/60 pairs).
+    # At the sizes those buttons already use outside Metro: 34 prev/next and
+    # stop, 40 play/pause, 30 repeat/shuffle/ellipsis, 32 star, 34 speed,
+    # 50 the timed jumps, and 42 prev/next large for the control centre.
+    ("metro-skip-previous.svg", "metro_skip_previous", 34),
+    ("metro-skip-next.svg", "metro_skip_next", 34),
+    ("metro-play.svg", "metro_play", 40),
+    ("metro-pause.svg", "metro_pause", 40),
+    ("metro-stop.svg", "metro_stop", 34),
+    ("metro-repeat.svg", "metro_repeat", 30),
+    ("metro-repeat-once.svg", "metro_repeat_once", 30),
+    ("metro-repeat-off.svg", "metro_repeat_off", 30),
+    ("metro-shuffle.svg", "metro_shuffle", 30),
+    ("metro-shuffle-variant.svg", "metro_shuffle_variant", 30),
+    ("metro-star-outline.svg", "metro_star", 32),
+    ("metro-star.svg", "metro_star_filled", 32),
+    ("metro-dots-vertical.svg", "metro_dots_vertical", 30),
+    ("metro-speedometer.svg", "metro_play_speed", 34),
+    ("metro-rewind-10.svg", "metro_prev_10", 50),
+    ("metro-rewind-30.svg", "metro_prev_30", 50),
+    ("metro-rewind-60.svg", "metro_prev_60", 50),
+    ("metro-fast-forward-10.svg", "metro_next_10", 50),
+    ("metro-fast-forward-30.svg", "metro_next_30", 50),
+    ("metro-fast-forward-60.svg", "metro_next_60", 50),
+    ("metro-skip-previous.svg", "metro_skip_previous_large", 42),
+    ("metro-skip-next.svg", "metro_skip_next_large", 42),
 ]
 
 # Main menu and section tiles, which keep their own colours and are therefore

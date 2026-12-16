@@ -80,7 +80,9 @@ bool coverloader_take(int slot, cover_image_t *out, bool *finished);
 // ---------------------------------------------------------------------------
 
 // Asks for the playing track's cover (cover_w x cover_h, CONTAIN) and blurred
-// backdrop (backdrop_w x backdrop_h). Returns immediately.
+// backdrop (backdrop_w x backdrop_h). A backdrop size of 0 asks for none:
+// the cover still loads and the backdrop comes back empty (Metro). Returns
+// immediately.
 void coverloader_request_player(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h);
 
 // Collects the finished pair. `finished` goes true exactly once per request;

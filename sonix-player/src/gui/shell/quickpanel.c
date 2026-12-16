@@ -273,25 +273,26 @@ static void refresh_repeat_icon(void) {
 	const lv_image_dsc_t *glyph;
 	lv_color_t color;
 
+	bool metro = theme_is_metro();
 	switch (playlist_get_mode()) {
 	case PLAYBACK_MODE_REPEAT_ONE:
-		glyph = &icon_repeat_one;
+		glyph = metro ? &icon_metro_repeat_once : &icon_repeat_one;
 		color = active;
 		break;
 	case PLAYBACK_MODE_REPEAT_ALL:
-		glyph = &icon_repeat_all;
+		glyph = metro ? &icon_metro_repeat : &icon_repeat_all;
 		color = active;
 		break;
 	case PLAYBACK_MODE_SHUFFLE:
-		glyph = &icon_shuffle;
+		glyph = metro ? &icon_metro_shuffle : &icon_shuffle;
 		color = active;
 		break;
 	case PLAYBACK_MODE_SHUFFLE_REPEAT:
-		glyph = &icon_shuffle_repeat;
+		glyph = metro ? &icon_metro_shuffle_variant : &icon_shuffle_repeat;
 		color = active;
 		break;
 	default:
-		glyph = &icon_repeat_off;
+		glyph = metro ? &icon_metro_repeat_off : &icon_repeat_off;
 		color = inactive;
 		break;
 	}
@@ -380,9 +381,15 @@ static void refresh_now_playing_card(void) {
 
 	// A live stream cannot be paused, so on a radio the button becomes the stop
 	// the player also shows.
-	const lv_image_dsc_t *glyph = state.status == AUDIO_STATUS_PLAYING ? &icon_pause : &icon_play;
+	// Metro's transport is the same buttons in Material Design Icons, as on
+	// the Now Playing page; asked here because this refresh runs on open and
+	// on every poll, so a theme switch is picked up without a second path.
+	bool metro = theme_is_metro();
+	const lv_image_dsc_t *glyph = state.status == AUDIO_STATUS_PLAYING
+									  ? (metro ? &icon_metro_pause : &icon_pause)
+									  : (metro ? &icon_metro_play : &icon_play);
 	if (state.live && state.status == AUDIO_STATUS_PLAYING) {
-		glyph = &icon_stop;
+		glyph = metro ? &icon_metro_stop : &icon_stop;
 	}
 	lv_image_set_src(np_play_icon, glyph);
 
@@ -446,6 +453,21 @@ static void refresh_now_playing_card(void) {
 																		: &icon_next_10);
 	}
 
+	if (metro) {
+		if (np_prev_icon) {
+			lv_image_set_src(np_prev_icon, !skips                       ? &icon_metro_skip_previous_large
+										   : back == AUDIOBOOK_SKIP_HUGE ? &icon_metro_prev_60
+										   : back == AUDIOBOOK_SKIP_LONG ? &icon_metro_prev_30
+																			: &icon_metro_prev_10);
+		}
+		if (np_next_icon) {
+			lv_image_set_src(np_next_icon, !skips                          ? &icon_metro_skip_next_large
+										   : forward == AUDIOBOOK_SKIP_HUGE ? &icon_metro_next_60
+										   : forward == AUDIOBOOK_SKIP_LONG ? &icon_metro_next_30
+																			  : &icon_metro_next_10);
+		}
+	}
+
 	// Repeat/shuffle goes away on both books and podcasts: a queue of episodes is
 	// not an album. The star goes away only on books; on a podcast it stays and
 	// follows the feed (see star_cb).
@@ -502,7 +524,8 @@ static void refresh_now_playing_card(void) {
 	} else {
 		fav = state.current_file[0] && library_fav_contains(state.current_file);
 	}
-	lv_image_set_src(np_star_icon, fav ? &icon_star_filled : &icon_star);
+	lv_image_set_src(np_star_icon, theme_is_metro() ? (fav ? &icon_metro_star_filled : &icon_metro_star)
+												   : (fav ? &icon_star_filled : &icon_star));
 	lv_obj_set_style_image_recolor(np_star_icon, fav ? lv_color_make(246, 211, 45) : lv_color_make(150, 150, 150), 0);
 	lv_obj_set_style_image_recolor_opa(np_star_icon, LV_OPA_COVER, 0);
 
@@ -2420,7 +2443,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	np_prev_btn = prev_btn;
 	lv_obj_t *prev_icon = lv_image_create(prev_btn);
 	np_prev_icon = prev_icon;
-	lv_image_set_src(prev_icon, &icon_skip_back_large);
+	lv_image_set_src(prev_icon, theme_is_metro() ? &icon_metro_skip_previous_large : &icon_skip_back_large);
 	lv_obj_add_style(prev_icon, &theme_style_icon, 0);
 	lv_obj_set_style_image_recolor_opa(prev_icon, LV_OPA_COVER, 0);
 	lv_obj_center(prev_icon);
@@ -2444,7 +2467,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_opa(play_btn, LV_OPA_40, LV_STATE_DISABLED);
 	lv_obj_set_style_opa(next_btn, LV_OPA_40, LV_STATE_DISABLED);
 	np_next_icon = next_icon;
-	lv_image_set_src(next_icon, &icon_skip_forward_large);
+	lv_image_set_src(next_icon, theme_is_metro() ? &icon_metro_skip_next_large : &icon_skip_forward_large);
 	lv_obj_add_style(next_icon, &theme_style_icon, 0);
 	lv_obj_set_style_image_recolor_opa(next_icon, LV_OPA_COVER, 0);
 	lv_obj_center(next_icon);

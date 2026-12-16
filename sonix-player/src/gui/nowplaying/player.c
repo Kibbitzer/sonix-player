@@ -238,6 +238,7 @@ static bool audiobook_has_chapters;		 // whether the loaded book is marked up
 static int audiobook_skip_shown_back;	 // the two jump sizes the buttons are drawn
 static int audiobook_skip_shown_forward; // for, so changing the setting repaints
 static bool audiobook_mode_valid;   // false until the first apply, so it paints once
+static bool audiobook_metro_shown;	// the mode the transport glyphs were last drawn in
 
 static cover_image_t current_cover;	   // pixels currently referenced by cover_img
 static cover_image_t current_backdrop; // upside-down blurred copy behind the controls
@@ -522,9 +523,13 @@ static void apply_audiobook_mode(bool book, bool podcast) {
 	int back = podcast && !book ? podcast_skip_back() : audiobook_skip_back();
 	int forward = podcast && !book ? podcast_skip_forward() : audiobook_skip_forward();
 
+	// In the unchanged check too: a theme switch to or from Metro changes no
+	// skip size, but it changes which glyphs the buttons wear, and standing
+	// still here would leave the other mode's icons up.
+	bool metro = theme_is_metro();
 	if (audiobook_mode_valid && book == audiobook_mode && podcast == podcast_mode &&
 		chapters == audiobook_has_chapters && back == audiobook_skip_shown_back &&
-		forward == audiobook_skip_shown_forward) {
+		forward == audiobook_skip_shown_forward && metro == audiobook_metro_shown) {
 		return;
 	}
 	audiobook_mode = book;
@@ -533,6 +538,7 @@ static void apply_audiobook_mode(bool book, bool podcast) {
 	audiobook_skip_shown_back = back;
 	audiobook_skip_shown_forward = forward;
 	audiobook_mode_valid = true;
+	audiobook_metro_shown = metro;
 
 	if (prev_icon) {
 		lv_image_set_src(prev_icon, !skips                            ? &icon_skip_back
@@ -552,6 +558,28 @@ static void apply_audiobook_mode(bool book, bool podcast) {
 	// useful entry would always be picked.
 	if (more_btn_icon) {
 		lv_image_set_src(more_btn_icon, podcast && !book ? &icon_podcast_episodes : &icon_ellipsis_vertical);
+	}
+	// Metro wears its own transport glyphs (Material Design Icons, see
+	// assets/icons/LICENSE-mdi.txt): the same buttons, the same timed jumps,
+	// drawn again here so the selection above stays the one place that knows
+	// which job each button has. The podcast-episodes glyph is not transport
+	// and keeps its own drawing in both modes.
+	if (metro) {
+		if (prev_icon) {
+			lv_image_set_src(prev_icon, !skips                            ? &icon_metro_skip_previous
+									  : back == AUDIOBOOK_SKIP_HUGE ? &icon_metro_prev_60
+									  : back == AUDIOBOOK_SKIP_LONG ? &icon_metro_prev_30
+																	  : &icon_metro_prev_10);
+		}
+		if (next_icon) {
+			lv_image_set_src(next_icon, !skips                               ? &icon_metro_skip_next
+									  : forward == AUDIOBOOK_SKIP_HUGE ? &icon_metro_next_60
+									  : forward == AUDIOBOOK_SKIP_LONG ? &icon_metro_next_30
+																		  : &icon_metro_next_10);
+		}
+		if (more_btn_icon && !podcast) {
+			lv_image_set_src(more_btn_icon, &icon_metro_dots_vertical);
+		}
 	}
 
 	// The star and the repeat mode are about the music library and its queue.
@@ -717,8 +745,13 @@ static void apply_playback_status(audio_status_t status) {
 	// not resume, it reconnects -- so the button says stop while it is on.
 	// Stopped, it goes back to play: the station stays loaded, and pressing
 	// it opens a fresh connection to the same one.
-	lv_image_set_src(play_btn_icon,
-					 live_mode ? (playing ? &icon_stop : &icon_play) : (playing ? &icon_pause : &icon_play));
+	if (theme_is_metro()) {
+		lv_image_set_src(play_btn_icon, live_mode ? (playing ? &icon_metro_stop : &icon_metro_play)
+												  : (playing ? &icon_metro_pause : &icon_metro_play));
+	} else {
+		lv_image_set_src(play_btn_icon,
+						 live_mode ? (playing ? &icon_stop : &icon_play) : (playing ? &icon_pause : &icon_play));
+	}
 	lv_obj_set_style_image_recolor(play_btn_icon, chrome_accent(), 0);
 	lv_obj_set_style_image_recolor_opa(play_btn_icon, LV_OPA_COVER, 0);
 
@@ -1001,10 +1034,16 @@ static void set_over_cover(bool on) {
 	// The disc: white over artwork and in the dark theme, where white reads
 	// as the brightest thing on screen. The one case it has to go dark is the
 	// light theme with no cover -- a white disc on a near-white panel is
-	// invisible.
+	// invisible. Metro is the other dark case: a white disc is exactly the
+	// overlay Metro does not draw, so there the disc is the flat grey of its
+	// cards (square, like everything else -- theme_set_radius already saw to
+	// the corners) and the glyph carries the colour. The white chrome text
+	// and prev/next recolour above stay: on Metro's black they are right.
 	if (play_btn) {
-		bool white_disc = on || theme()->dark;
-		lv_obj_set_style_bg_color(play_btn, white_disc ? lv_color_white() : theme()->surface_pressed, 0);
+		bool metro = theme_is_metro();
+		bool white_disc = !metro && (on || theme()->dark);
+		lv_color_t disc = metro ? theme()->surface : white_disc ? lv_color_white() : theme()->surface_pressed;
+		lv_obj_set_style_bg_color(play_btn, disc, 0);
 		lv_obj_set_style_bg_opa(play_btn, LV_OPA_COVER, 0);
 	}
 	if (play_btn_icon) {
@@ -1120,6 +1159,59 @@ static lv_color_t alt_ink(void) {
 	return luma_of(s.red, s.green, s.blue) > 140 ? lv_color_hex(0x1A1A1A) : lv_color_white();
 }
 
+// The progress slider dressed for the theme in force. Metro: a white track
+// (full opacity on black, where dark/light use the same white at 30%), the
+// filled part and the knob in the sleeve's derived accent (the theme's own
+// when the sleeve gave none), and the knob a flat vertical bar -- asymmetric
+// pads, no ring, no shadow -- instead of the ringed circle. Radius needs
+// nothing here: the registered radii flatten to 0 in Metro through
+// theme_set_radius()/refresh_radii as they already do, and setting one here
+// would overwrite the stored circle radius Metro must restore from. Outside
+// Metro the look the slider was built with is restored exactly. Called from
+// paint_transport_tint() (so a cover landing in Metro cannot repaint it back
+// to the theme accent), from player_refresh_theme() via metro_player_apply(),
+// and once at init.
+static void metro_slider_apply(void) {
+	if (!progress_slider) {
+		return;
+	}
+	if (theme_is_metro()) {
+		uint32_t derived = cover_highlight_given;
+		lv_color_t fill = derived ? lv_color_make((uint8_t)(derived >> 16), (uint8_t)(derived >> 8),
+												  (uint8_t)derived)
+								  : theme()->accent;
+		lv_obj_set_style_bg_color(progress_slider, lv_color_white(), LV_PART_MAIN);
+		lv_obj_set_style_bg_opa(progress_slider, LV_OPA_COVER, LV_PART_MAIN);
+		lv_obj_set_style_bg_color(progress_slider, fill, LV_PART_INDICATOR);
+		lv_obj_set_style_bg_color(progress_slider, fill, LV_PART_KNOB);
+		lv_obj_set_style_border_width(progress_slider, 0, LV_PART_KNOB);
+		lv_obj_set_style_border_opa(progress_slider, LV_OPA_TRANSP, LV_PART_KNOB);
+		lv_obj_set_style_pad_left(progress_slider, 0, LV_PART_KNOB);
+		lv_obj_set_style_pad_right(progress_slider, 0, LV_PART_KNOB);
+		lv_obj_set_style_pad_top(progress_slider, PROGRESS_KNOB_GROW + 3, LV_PART_KNOB);
+		lv_obj_set_style_pad_bottom(progress_slider, PROGRESS_KNOB_GROW + 3, LV_PART_KNOB);
+		lv_obj_set_style_shadow_width(progress_slider, 0, LV_PART_KNOB);
+		return;
+	}
+	// Over the waveform the slider is drawn as nothing on purpose; restoring
+	// the built look there would paint a bar across the track's shape.
+	if (wave_box && lv_obj_get_parent(progress_slider) == wave_box) {
+		return;
+	}
+	lv_obj_set_style_bg_color(progress_slider, lv_color_make(255, 255, 255), LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(progress_slider, LV_OPA_30, LV_PART_MAIN);
+	lv_obj_set_style_bg_color(progress_slider, chrome_accent(), LV_PART_INDICATOR);
+	lv_obj_set_style_bg_color(progress_slider, chrome_accent(), LV_PART_KNOB);
+	lv_obj_set_style_border_color(progress_slider, lv_color_white(), LV_PART_KNOB);
+	lv_obj_set_style_border_opa(progress_slider, LV_OPA_COVER, LV_PART_KNOB);
+	lv_obj_set_style_border_width(progress_slider, PROGRESS_KNOB_RING, LV_PART_KNOB);
+	lv_obj_set_style_pad_all(progress_slider, PROGRESS_KNOB_GROW, LV_PART_KNOB);
+	lv_obj_set_style_shadow_width(progress_slider, 8, LV_PART_KNOB);
+	lv_obj_set_style_shadow_opa(progress_slider, LV_OPA_40, LV_PART_KNOB);
+	lv_obj_set_style_shadow_color(progress_slider, lv_color_black(), LV_PART_KNOB);
+	lv_obj_set_style_shadow_offset_y(progress_slider, 1, LV_PART_KNOB);
+}
+
 static void lyrics_repaint_lit(void);
 
 // The two glyphs that wear the accent, repainted whenever the accent of the
@@ -1134,9 +1226,15 @@ static void paint_transport_tint(void) {
 	}
 	update_speed_button();
 	// The progress bar, which Waveform hides under the shape of the track.
+	// In Metro it wears the derived accent and the bar knob instead (see
+	// metro_slider_apply(), which also knows how to take them off again).
 	if (progress_slider) {
-		lv_obj_set_style_bg_color(progress_slider, chrome_accent(), LV_PART_INDICATOR);
-		lv_obj_set_style_bg_color(progress_slider, chrome_accent(), LV_PART_KNOB);
+		if (theme_is_metro()) {
+			metro_slider_apply();
+		} else {
+			lv_obj_set_style_bg_color(progress_slider, chrome_accent(), LV_PART_INDICATOR);
+			lv_obj_set_style_bg_color(progress_slider, chrome_accent(), LV_PART_KNOB);
+		}
 	}
 	lyrics_repaint_lit(); // the sung line wears it too
 }
@@ -3027,8 +3125,16 @@ static void update_layout(const device_state_t *state) {
 	// a file, a cached Qobuz or Tidal track, a podcast, a book, a station.
 	bool local = playing_local_file(state);
 	bool lyrics = lyrics_wanted && local;
-	bool studio = layout_choice == PLAYER_LAYOUT_STUDIO;
-	bool wave = layout_choice == PLAYER_LAYOUT_ALTERNATIVE && local;
+	// Metro gets the Standard arrangement, full stop: black page, sleeve
+	// visible, no blurred backdrop behind anything (see reload_cover()).
+	// Waveform draws the track's shape in the sleeve's colour over that
+	// backdrop and Studio is a blurred sleeve across the whole screen, so
+	// neither has a Metro form. This is the effective layout only --
+	// layout_choice, the persisted setting, is not touched, and leaving
+	// Metro recomputes from it in player_refresh_theme().
+	bool metro = theme_is_metro();
+	bool studio = !metro && layout_choice == PLAYER_LAYOUT_STUDIO;
+	bool wave = !metro && layout_choice == PLAYER_LAYOUT_ALTERNATIVE && local;
 	bool alt = wave;
 
 	if (studio == layout_studio_now && alt == layout_alt_now && wave == layout_wave_now && lyrics == lyrics_allowed &&
@@ -3323,8 +3429,12 @@ static void reload_cover(const char *filepath) {
 		// being spent again and again on an answer that never changes.
 		int cover_w, cover_h;
 		cover_request_size(&cover_w, &cover_h);
-		coverloader_request_player(filepath, cover_w, cover_h, backdrop_w,
-								   backdrop_is_studio ? backdrop_studio_h : backdrop_h);
+		// Metro asks for no backdrop: the blur pass and the buffer behind the
+		// controls are RAM and time spent on a picture the black page never
+		// shows. A 0 size loads the cover alone (cover_load_player_images()).
+		bool metro = theme_is_metro();
+		coverloader_request_player(filepath, cover_w, cover_h, metro ? 0 : backdrop_w,
+								   metro ? 0 : (backdrop_is_studio ? backdrop_studio_h : backdrop_h));
 		cover_request_outstanding = true;
 
 		// The collector rides on the progress timer too; make sure it is
@@ -3520,6 +3630,66 @@ const lv_image_dsc_t *player_backdrop_image(void) {
 
 static void update_repeat_button(void);
 
+// Whether the player was last dressed for Metro (see metro_player_apply()).
+static bool metro_was;
+
+// Dresses the player for Metro, or undresses it, against whatever the theme
+// refresh already repainted. Metro: the controls block and the cover panel
+// go solid black, any blurred background image comes off both (and Studio's
+// full-screen one with it -- Studio is not up in Metro, see update_layout()),
+// the slider takes its Metro form and the transport its MDI glyphs. Leaving
+// Metro removes the local properties again so the panels follow the theme
+// styles, the slider its built look, and the glyphs and backdrop come back
+// through the reload player_refresh_theme() asks for on the way out. The
+// cover itself is never touched: in Metro it stays exactly where it is, on
+// black. Called at init and from player_refresh_theme(), after that refresh
+// has put its own colours down, so this has the last word on the two panels.
+static void metro_player_apply(void) {
+	bool metro = theme_is_metro();
+
+	if (player_menu) {
+		if (metro) {
+			lv_obj_set_style_bg_color(player_menu, lv_color_black(), 0);
+			lv_obj_set_style_bg_opa(player_menu, LV_OPA_COVER, 0);
+			lv_obj_set_style_bg_image_src(player_menu, NULL, 0);
+			lv_obj_set_style_bg_image_opa(player_menu, LV_OPA_TRANSP, 0);
+		} else {
+			lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_COLOR, 0);
+			lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_OPA, 0);
+			lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_IMAGE_OPA, 0);
+		}
+	}
+	if (cover_panel) {
+		if (metro) {
+			lv_obj_set_style_bg_color(cover_panel, lv_color_black(), 0);
+			lv_obj_set_style_bg_opa(cover_panel, LV_OPA_COVER, 0);
+			if (studio_bg) {
+				lv_image_set_src(studio_bg, NULL);
+				lv_obj_set_hidden(studio_bg, true);
+			}
+		} else {
+			lv_obj_set_style_bg_color(cover_panel, theme()->cover_bg, 0);
+			lv_obj_remove_local_style_prop(cover_panel, LV_STYLE_BG_OPA, 0);
+		}
+	}
+
+	metro_slider_apply();
+	set_over_cover(chrome_over_cover); // the play disc for the mode in force
+
+	// The transport glyphs follow the mode. apply_audiobook_mode() stands
+	// still when nothing it knows changed, so it is asked here on every theme
+	// refresh; its Metro check (audiobook_metro_shown) is what makes the
+	// switch itself repaint. apply_playback_status() has no such check and
+	// also repaints the play disc's glyph colour.
+	device_state_t state;
+	device_state_get(&state);
+	apply_audiobook_mode(!state.live && audiobook_is_playing(),
+						 !state.live && podcastcache_is_episode(state.current_file));
+	apply_playback_status(audio_get_status());
+
+	metro_was = metro;
+}
+
 // Repaints the bits that are coloured by hand, and rebuilds the blurred
 // artwork behind the controls -- it is dimmed towards the page background, so
 // it has to be regenerated when that background changes.
@@ -3544,13 +3714,24 @@ static void player_refresh_theme(void) {
 
 	device_state_t state;
 	device_state_get(&state);
+	// The arrangement follows the theme too: into Metro it becomes Standard
+	// (update_layout()), and back out it becomes whatever the setting saved.
+	update_layout(&state);
 	// Only with nothing already out: a decode or an id question in flight
 	// lands in the new palette by itself, and re-asking here -- from inside
 	// the theme refresh that a landed cover's accent just set off -- would
 	// throw the cover this refresh is about to keep back onto the loader.
-	if (!cover_request_outstanding && cover_id_state == COVER_ID_IDLE) {
+	// Crossing Metro either way additionally reloads the cover once: into
+	// Metro to drop the backdrop that is on screen, out of it to rebuild the
+	// backdrop the page is about to want again. update_layout() may already
+	// have asked (a Studio change reloads), which the outstanding check sees.
+	bool nothing_out = !cover_request_outstanding && cover_id_state == COVER_ID_IDLE;
+	if (nothing_out && theme_is_metro() != metro_was && cover_shown_path[0]) {
+		reload_cover(cover_shown_path);
+	} else if (nothing_out) {
 		refresh_cover(state.current_file);
 	}
+	metro_player_apply(); // black panels in Metro, theme panels out of it; last word
 	if (lyrics_pane) {
 		lyrics_look(lyrics_look_on); // the words in the new theme's colours
 	}
@@ -3815,10 +3996,10 @@ static void update_fav_button(void) {
 	// player and is what says "favourite" rather than "here is the album's
 	// colour again".
 	if (starred) {
-		lv_image_set_src(fav_btn_icon, &icon_star_filled);
+		lv_image_set_src(fav_btn_icon, theme_is_metro() ? &icon_metro_star_filled : &icon_star_filled);
 		lv_obj_set_style_image_recolor(fav_btn_icon, lv_color_make(246, 211, 45), 0); // Adwaita yellow
 	} else {
-		lv_image_set_src(fav_btn_icon, &icon_star);
+		lv_image_set_src(fav_btn_icon, theme_is_metro() ? &icon_metro_star : &icon_star);
 		lv_obj_set_style_image_recolor(fav_btn_icon, layout_alt_now ? alt_ink() : lv_color_make(150, 150, 150), 0);
 	}
 	lv_obj_set_style_image_recolor_opa(fav_btn_icon, LV_OPA_COVER, 0);
@@ -4037,6 +4218,7 @@ static void update_speed_button(void) {
 		return;
 	}
 	bool normal = speed_current_permille() == AUDIOBOOK_SPEED_NORMAL;
+	lv_image_set_src(speed_btn_icon, theme_is_metro() ? &icon_metro_play_speed : &icon_play_speed);
 	lv_obj_set_style_image_recolor(speed_btn_icon, normal ? lv_color_make(100, 100, 100) : chrome_accent(), 0);
 	lv_obj_set_style_image_recolor_opa(speed_btn_icon, LV_OPA_COVER, 0);
 }
@@ -4092,26 +4274,29 @@ static void update_repeat_button(void) {
 	const lv_image_dsc_t *icon;
 	lv_color_t color;
 
+	// Metro draws the same modes with its own glyphs (repeat-once for repeat
+	// one, shuffle-variant for shuffle-repeat); the colour logic is shared.
+	bool metro = theme_is_metro();
 	switch (playlist_get_mode()) {
 	case PLAYBACK_MODE_REPEAT_ONE:
-		icon = &icon_repeat_one;
+		icon = metro ? &icon_metro_repeat_once : &icon_repeat_one;
 		color = active;
 		break;
 	case PLAYBACK_MODE_REPEAT_ALL:
-		icon = &icon_repeat_all;
+		icon = metro ? &icon_metro_repeat : &icon_repeat_all;
 		color = active;
 		break;
 	case PLAYBACK_MODE_SHUFFLE:
-		icon = &icon_shuffle;
+		icon = metro ? &icon_metro_shuffle : &icon_shuffle;
 		color = active;
 		break;
 	case PLAYBACK_MODE_SHUFFLE_REPEAT:
-		icon = &icon_shuffle_repeat;
+		icon = metro ? &icon_metro_shuffle_variant : &icon_shuffle_repeat;
 		color = active;
 		break;
 	case PLAYBACK_MODE_NORMAL:
 	default:
-		icon = &icon_repeat_off;
+		icon = metro ? &icon_metro_repeat_off : &icon_repeat_off;
 		color = inactive;
 		break;
 	}
@@ -5306,6 +5491,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_style_shadow_offset_y(progress_slider, 1, LV_PART_KNOB);
 
 	lv_obj_add_event_cb(progress_slider, progress_slider_event_cb, LV_EVENT_ALL, NULL);
+	metro_slider_apply(); // the Metro form, if Metro is the theme in force
 
 	// Polls playback to keep the slider, the clock and the play/pause icon in
 	// sync. It runs from here on, slowing down rather than stopping when
@@ -5738,6 +5924,7 @@ void player_init(gui_config_t *cfg) {
 	apply_layout();
 
 	theme_register_refresh(player_refresh_theme);
+	metro_player_apply(); // Metro dress, if Metro is the theme in force
 }
 
 

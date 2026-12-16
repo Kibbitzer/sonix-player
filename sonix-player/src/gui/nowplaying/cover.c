@@ -1776,7 +1776,7 @@ bool cover_load_player_images(const char *filepath, int cover_w, int cover_h, co
 	uint64_t id = cover_out ? player_source_id(filepath, &source_index) : 0;
 	if (id && player_cover_load(id, cover_w, cover_h, cover_out)) {
 		cover_tone_attach(id, cover_out);
-		if (backdrop_out) {
+		if (backdrop_out && backdrop_w > 0 && backdrop_h > 0) {
 			backdrop_from_cover(cover_out, backdrop_w, backdrop_h, backdrop_out);
 		}
 		return true;
@@ -1793,7 +1793,7 @@ bool cover_load_player_images(const char *filepath, int cover_w, int cover_h, co
 		cover_index = n;
 		reqs[n++] = (image_request_t){.w = cover_w, .h = cover_h, .fit = COVER_FIT_COVER, .backdrop = false};
 	}
-	if (backdrop_out) {
+	if (backdrop_out && backdrop_w > 0 && backdrop_h > 0) {
 		backdrop_index = n;
 		reqs[n++] = (image_request_t){.w = backdrop_w, .h = backdrop_h, .fit = COVER_FIT_COVER, .backdrop = true};
 	}

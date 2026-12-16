@@ -9,6 +9,29 @@ The six main-menu glyphs in this directory
     metro-more.svg           (upstream: dots-horizontal-circle)
     metro-settings.svg       (upstream: cog)
 
+and the Metro transport glyphs in this directory
+
+    metro-skip-previous.svg   (upstream: skip-previous)
+    metro-skip-next.svg       (upstream: skip-next)
+    metro-play.svg            (upstream: play)
+    metro-pause.svg           (upstream: pause)
+    metro-stop.svg            (upstream: stop)
+    metro-repeat.svg          (upstream: repeat)
+    metro-repeat-once.svg     (upstream: repeat-once)
+    metro-repeat-off.svg      (upstream: repeat-off)
+    metro-shuffle.svg         (upstream: shuffle)
+    metro-shuffle-variant.svg (upstream: shuffle-variant)
+    metro-star.svg            (upstream: star)
+    metro-star-outline.svg    (upstream: star-outline)
+    metro-dots-vertical.svg   (upstream: dots-vertical)
+    metro-speedometer.svg     (upstream: speedometer)
+    metro-rewind-10.svg       (upstream: rewind-10)
+    metro-rewind-30.svg       (upstream: rewind-30)
+    metro-rewind-60.svg       (upstream: rewind-60)
+    metro-fast-forward-10.svg (upstream: fast-forward-10)
+    metro-fast-forward-30.svg (upstream: fast-forward-30)
+    metro-fast-forward-60.svg (upstream: fast-forward-60)
+
 are taken verbatim from Material Design Icons by Pictogrammers,
 https://github.com/Templarian/MaterialDesign (svg/ directory, 24x24 viewBox).
 

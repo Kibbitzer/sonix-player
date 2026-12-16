@@ -96,7 +96,9 @@ bool cover_picture_known(const char *filepath);
 // at this size comes out of the thumbnail database (one row per picture, shared
 // by the tracks that carry it) and the backdrop is made from it; otherwise the
 // artwork is decoded once for both and the cover stored. Either output may be
-// skipped by passing NULL for its size. Returns false if the track has no
+// skipped by passing NULL for it, or a 0 size for the backdrop (Metro's Now
+// Playing asks for no backdrop at all: no blur pass, no buffer kept).
+// Returns false if the track has no
 // artwork at all, leaving both outputs zeroed.
 bool cover_load_player_images(const char *filepath, int cover_w, int cover_h, cover_image_t *cover_out,
 							  int backdrop_w, int backdrop_h, cover_image_t *backdrop_out);
