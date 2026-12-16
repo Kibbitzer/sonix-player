@@ -84,14 +84,25 @@
 #define CF_H_ANGLE_FAR_DEG 72	 // Y angle of the far side tier
 #define CF_H_ANGLE_STEP_DEG 2	 // quantisation of the central transition
 #define CF_H_PERSP_K 150		 // far-edge height loss per 256 * sin(angle)
+#define CF_H_WARP_W_MIN_Q8 64	 // width floor, Q8: card width runs from the
+								 // full size at 0 degrees linearly with
+								 // cos(angle) down to this at 90 degrees, so
+								 // a turned card foreshortens like a real
+								 // Y-rotation instead of staying near square
+#define CF_H_REFL_Q8 90			 // reflection height below a card, Q8 of the
+								 // card size (90/256, about 35%)
+#define CF_H_REFL_OPA 112		 // alpha of the first reflection row, of 256,
+								 // falling linearly to nothing at its foot
 #define CF_H_MARGIN 3			 // bbox safety margin for the antialiased edge
 // The largest warped bounding box a place of each kind can ever need, with
-// CF_H_MARGIN included on every side. Horizontal warp buffers are sized from
-// these; the central pair can still be part way through the focus transition.
-#define CF_H_MID_OUT 248
-#define CF_H_NEAR_OUT 176
-#define CF_H_FAR_OUT 148
+// CF_H_MARGIN included on every side and the reflection below the card
+// included in the height. Horizontal warp buffers are sized from these; the
+// central pair can still be part way through the focus transition.
+#define CF_H_MID_OUT 330
+#define CF_H_NEAR_OUT 230
+#define CF_H_FAR_OUT 192
 #define CF_H_MAX_OUT CF_H_MID_OUT
+#define CF_H_MAX_W_OUT 248 // widest warped card (the focus, plus margins)
 
 // How much of the colour survives at the far edge, out of 256, and how the
 // light falls off on the way there.
@@ -197,10 +208,12 @@ typedef struct {
 	uint8_t *warp;           // the turned copy, RGB565A8
 	int warp_max_h;          // how tall this place's turned copy can ever be
 	int warp_h;              // how tall it is now, -1 for nothing drawn yet
-	int out_w, out_h;        // horizontal: size of the copy now in `warp`
+	int out_w, out_h;        // horizontal: size of the CARD copy now in `warp`
+	int refl_ext;            // horizontal: rows the copy extends below the card
+							 // bbox (its reflection), 0 when there is none
 	int h_size;              // horizontal cache key: quantised near-edge height
 	int h_angle;             // horizontal cache key: quantised signed Y angle, 1/16 deg
-	bool h_plain;            // horizontal: frontal RGB565 copy, not a warped one
+	bool h_plain;            // horizontal cache key: frontal card, not a warped one
 	int index;               // the album it is bound to, -1 for none
 	bool requested;
 	bool settled; // the worker has answered, one way or the other
@@ -237,6 +250,7 @@ static int32_t scroll_max;
 static int centre;
 static int mid_x;
 static int mid_y;
+static int viewport_h; // set in coverflow_init(): where a reflection must fit
 static lv_obj_t *glow_obj;
 static lv_image_dsc_t glow_dsc;
 static uint8_t *glow_map; // the alpha map, glow_stride wide whatever is drawn in it
@@ -334,6 +348,7 @@ void coverflow_set_horizontal(bool on) {
 	}
 	for (int i = 0; i < CF_SLOTS; i++) {
 		slots[i].warp_h = -1;
+		slots[i].refl_ext = 0;
 	}
 	relayout();
 	if (!on) {
@@ -609,7 +624,15 @@ static void face_paint(cf_slot_t *slot, const cover_image_t *cover) {
 	}
 	face_fill((uint16_t *)slot->face, theme()->surface);
 	face_draw_cover((uint16_t *)slot->face, cover);
-	slot->tone = cover_dominant_tone(cover);
+	// The glow takes the sleeve's accent first -- the same vivid, contrast-
+	// normalised colour the player derives from it (R5.3), and a free answer
+	// when the loader already worked it out -- and falls back to the plain
+	// dominant tone for a grey sleeve, which has no accent to give. Zero, when
+	// there is no picture at all, still leaves place_glow() to the theme accent.
+	slot->tone = cover_accent_of(cover);
+	if (!slot->tone) {
+		slot->tone = cover_dominant_tone(cover);
+	}
 	slot->has_cover = true;
 	slot->warp_h = -1; // the turned copy is out of date
 }
@@ -735,7 +758,10 @@ static int place_width_h(int32_t d) {
 // (|d| < 1) moves with fractional d, and it is quantised in CF_H_ANGLE_STEP_DEG
 // steps; the side tiers are fixed, so during a drag at most the two slots
 // crossing the middle change geometry. The signed angle picks the mirror:
-// left places have their near edge on the right, right places on the left.
+// left places (negative) have their near edge on the left, right places
+// (positive) on the right -- the outer edge on both sides, which is the
+// classic concave Cover Flow: the row troughs towards the focus instead of
+// bulging towards the viewer.
 typedef struct {
 	int size;    // near-edge height in px (also the source face's scale)
 	int angle_q; // signed Y angle, 1/16 degree, quantised
@@ -804,6 +830,21 @@ static int slot_h_max_out(int i) {
 	return away == 1 ? CF_H_NEAR_OUT : CF_H_FAR_OUT;
 }
 
+// How tall a place's reflection is: CF_H_REFL_Q8 of its card size, clipped
+// so the reflection's foot stays inside the viewport (the card is centred on
+// mid_y, so its foot sits at mid_y + size/2, plus a couple of pixels of
+// slack where the fade has already reached nothing). A viewport too short
+// for even a stub of a reflection gets none rather than one cut off at the
+// edge. Pure function of the quantised size, so the warp cache key stands.
+static int h_refl_h(int size) {
+	int refl = (size * CF_H_REFL_Q8) >> 8;
+	int below = viewport_h - (mid_y + size / 2) - 2;
+	if (below <= 8) {
+		return 0;
+	}
+	return refl < below ? refl : below;
+}
+
 // Bytes of `warp` for a place, in either mode. The vertical size is the one
 // the column has always had; the horizontal copy is RGB565A8 over its
 // rotated bounding box (the frontal focus uses only part of it).
@@ -839,6 +880,7 @@ static bool warps_resize(bool was_horizontal) {
 		slot->h_size = -1;
 		slot->h_angle = 0;
 		slot->out_w = slot->out_h = 0;
+		slot->refl_ext = 0;
 	}
 	return true;
 }
@@ -933,17 +975,29 @@ static const uint16_t h_cos_q8[46] = {
 	79,  71,  62,  53,  44,  36,  27,  18,  9,   0};
 
 // The Y-axis projected copy of a place: the square face of `size` px is
-// mapped into a trapezoid `card_w` px wide, with vertical side edges, one
-// near edge `size` tall and the far edge shorter and shaded to CF_FAR_SHADE.
+// mapped into a trapezoid `card_w` px wide, with vertical side edges, the
+// outer (near) edge `size` tall and lit, and the inner (far) edge towards
+// the middle shorter and shaded to CF_FAR_SHADE.
 // Written into `dst` as RGB565A8 over the bounding box, with CF_H_MARGIN on
 // every side so the antialiased edge is never clipped. The map is fixed point
 // with incremental row/column steps: one 32-bit division per column to pick
 // the vertical source step and one per column for its start, no division per
 // pixel and no 64-bit arithmetic in the loop. Nearest sampling; the focus
-// stays on scale_face's bilinear upscale. Returns false, writing nothing, if
-// the box would not fit the buffer sized for this place.
-static bool warp_side_h(const uint16_t *src, int size, int angle_q, uint8_t *dst, int max_out,
-						int *out_w_out, int *out_h_out) {
+// stays on scale_face's bilinear upscale. Below the card the same buffer
+// carries its reflection: each column mirrored about its own bottom edge,
+// squashed by the same factor into `refl_h` rows (so a shorter far edge gets
+// a proportionally shorter reflection and the reflection keeps the card's
+// perspective), with the alpha falling linearly to nothing. The reflection
+// is copied from the card just written -- the shaded, cropped, antialiased
+// card, margins and all -- so it can never disagree with it: a place with no
+// sleeve reflects its blank card and glyph exactly as it drew them.
+// `*out_h_out` is the CARD bounding box, centred by the caller as before;
+// `*refl_ext_out` is how far the copy extends below it (the reflection eats
+// into the bottom margin first, which is why it can be `refl_h` rows tall
+// while extending the box by less). Returns false, writing nothing, if
+// either box would not fit the buffer sized for this place.
+static bool warp_side_h(const uint16_t *src, int size, int angle_q, int refl_h, uint8_t *dst, int max_out,
+						int *out_w_out, int *out_h_out, int *refl_ext_out) {
 	const int W = CF_MID_W;
 	const int W8 = W << 8;
 	int mag_q = angle_q < 0 ? -angle_q : angle_q;
@@ -963,20 +1017,38 @@ static bool warp_side_h(const uint16_t *src, int size, int angle_q, uint8_t *dst
 	if (far_h > size) {
 		far_h = size;
 	}
-	int w_q8 = 192 + ((cos_q8 * 64) >> 8); // 3/4..1 of size
+	// Width foreshortens with the turn: full size facing the viewer, then
+	// linearly in cos(angle) down to the CF_H_WARP_W_MIN_Q8 floor. At the
+	// near tier (60 degrees) that is 62% of the size, at the far tier (72
+	// degrees) 48% -- against the near-square 87%/82% this replaces.
+	int w_q8 = CF_H_WARP_W_MIN_Q8 + ((cos_q8 * (256 - CF_H_WARP_W_MIN_Q8)) >> 8);
 	int card_w = (size * w_q8 + 128) >> 8;
 	if (card_w < 1) {
 		card_w = 1;
 	}
+	if (refl_h < 0) {
+		refl_h = 0;
+	}
 	int out_w = card_w + 2 * CF_H_MARGIN;
-	int out_h = size + 2 * CF_H_MARGIN;
-	if (out_w > max_out || out_h > max_out || out_w > CF_H_MAX_OUT || out_h > CF_H_MAX_OUT) {
+	int out_h = size + 2 * CF_H_MARGIN; // the card box; the copy may run past it
+	// The reflection starts at each column's own bottom edge, which for the
+	// near edge sits CF_H_MARGIN rows above the card box's foot: that much
+	// of it lands in the margin already paid for.
+	int refl_ext = refl_h > CF_H_MARGIN ? refl_h - CF_H_MARGIN : 0;
+	int total_h = out_h + refl_ext;
+	if (out_w > max_out || total_h > max_out || out_w > CF_H_MAX_W_OUT || total_h > CF_H_MAX_OUT) {
 		return false;
 	}
 	*out_w_out = out_w;
 	*out_h_out = out_h;
+	*refl_ext_out = refl_ext;
 
-	bool near_right = angle_q < 0;
+	// A negative angle is a place left of the middle, a positive one right of
+	// it, and the near edge is the OUTER one on both sides: tall and lit, with
+	// the inner edge towards the middle receding shorter and darker (above).
+	// At angle 0 both edges are `size` tall and unshaded, so the central
+	// transition stays continuous through the flip.
+	bool near_right = angle_q > 0;
 	int hl = near_right ? far_h : size;
 	int hr = near_right ? size : far_h;
 	int shade_l = near_right ? CF_FAR_SHADE : 256;
@@ -986,9 +1058,9 @@ static bool warp_side_h(const uint16_t *src, int size, int angle_q, uint8_t *dst
 	// Per-column map: vertical span, horizontal source index, edge alpha,
 	// shade and the starting source row. Three or four hundred bytes each on
 	// the stack; not persistent buffers.
-	int16_t y0[CF_H_MAX_OUT], y1[CF_H_MAX_OUT];
-	uint16_t sx_idx[CF_H_MAX_OUT], a_h[CF_H_MAX_OUT], shade_q8[CF_H_MAX_OUT];
-	int32_t sy_acc[CF_H_MAX_OUT], sy_step[CF_H_MAX_OUT];
+	int16_t y0[CF_H_MAX_W_OUT], y1[CF_H_MAX_W_OUT];
+	uint16_t sx_idx[CF_H_MAX_W_OUT], a_h[CF_H_MAX_W_OUT], shade_q8[CF_H_MAX_W_OUT];
+	int32_t sy_acc[CF_H_MAX_W_OUT], sy_step[CF_H_MAX_W_OUT];
 
 	int32_t sx_step16 = (int32_t)(((uint32_t)W << 16) / (uint32_t)card_w);
 	int32_t sx16 = sx_step16 >> 1;
@@ -1077,7 +1149,7 @@ static bool warp_side_h(const uint16_t *src, int size, int angle_q, uint8_t *dst
 	}
 
 	uint16_t *rgb = (uint16_t *)dst;
-	uint8_t *alpha = dst + (size_t)out_w * out_h * 2;
+	uint8_t *alpha = dst + (size_t)out_w * total_h * 2;
 	for (int y = 0; y < out_h; y++) {
 		uint16_t *drgb = rgb + (size_t)y * out_w;
 		uint8_t *da = alpha + (size_t)y * out_w;
@@ -1117,13 +1189,108 @@ static bool warp_side_h(const uint16_t *src, int size, int angle_q, uint8_t *dst
 			da[x] = (uint8_t)a;
 		}
 	}
+
+	// The reflection, copied column by column from the card above: row r
+	// below a column's own bottom edge takes the card row the same squash
+	// step above that edge, at an alpha falling linearly from CF_H_REFL_OPA
+	// to nothing over the column's share of the reflection. Source rows
+	// walk backwards by a fixed 16.16 step, one division per warp for the
+	// step and one per column for the column's share and fade -- none per
+	// pixel. Rows past a column's share, and the extension rows under the
+	// margin columns, stay at the zero the card loop (inside the card box)
+	// and the clear below (past it) left there, so nothing shows through a
+	// margin or past a short far edge.
+	if (refl_h > 0) {
+		if (refl_ext > 0) {
+			memset((uint8_t *)(rgb + (size_t)out_h * out_w), 0, (size_t)refl_ext * out_w * 2);
+			memset(alpha + (size_t)out_h * out_w, 0, (size_t)refl_ext * out_w);
+		}
+		int32_t rstep16 = (int32_t)(((int32_t)size << 16) / refl_h);
+		for (int x = 0; x < out_w; x++) {
+			int bottom = y1[x];
+			int top = y0[x];
+			int col_h = bottom - top + 1;
+			if (col_h <= 0) {
+				continue;
+			}
+			int refl_col = (refl_h * col_h + size / 2) / size;
+			if (refl_col > refl_h) {
+				refl_col = refl_h;
+			}
+			int32_t fade_step = refl_col > 0 ? ((int32_t)CF_H_REFL_OPA << 8) / refl_col : 0;
+			int32_t fade_acc = (int32_t)CF_H_REFL_OPA << 8;
+			int32_t src_off16 = 0;
+			for (int r = 0; r < refl_col; r++) {
+				int dy = bottom + 1 + r;
+				if (dy >= total_h) {
+					break;
+				}
+				int src_y = bottom - (int)(src_off16 >> 16);
+				src_off16 += rstep16;
+				if (src_y < top) {
+					src_y = top;
+				} else if (src_y > bottom) {
+					src_y = bottom;
+				}
+				int fade = (int)(fade_acc >> 8);
+				fade_acc -= fade_step;
+				if (fade_acc < 0) {
+					fade_acc = 0;
+				}
+				uint16_t *drgb2 = rgb + (size_t)dy * out_w + x;
+				uint8_t *da2 = alpha + (size_t)dy * out_w + x;
+				const uint16_t *srgb = rgb + (size_t)src_y * out_w + x;
+				unsigned sa = alpha[(size_t)src_y * out_w + x];
+				*drgb2 = *srgb;
+				*da2 = (uint8_t)((sa * (unsigned)fade) >> 8);
+			}
+		}
+	}
 	return true;
+}
+
+// The reflection for a frontal copy. `dst` already holds the card as RGB565
+// rows `size` wide and tall (scale_face's work); this turns the copy into
+// RGB565A8 over size + refl_h rows: the card's alpha filled opaque, then
+// below it the card mirrored about its bottom edge, squashed into refl_h
+// rows by a fixed 16.16 step walked per row, its alpha falling linearly
+// from CF_H_REFL_OPA to nothing. Returns refl_h, or 0 for no reflection.
+// The caller guarantees the taller box fits this place's buffer.
+static int plain_reflection_h(uint8_t *dst, int size, int refl_h) {
+	if (refl_h <= 0) {
+		return 0;
+	}
+	int total_h = size + refl_h;
+	uint16_t *rgb = (uint16_t *)dst;
+	uint8_t *alpha = dst + (size_t)size * total_h * 2;
+	memset(alpha, 0xFF, (size_t)size * size);
+	int32_t step16 = (int32_t)(((int32_t)size << 16) / refl_h);
+	int32_t fade_step = ((int32_t)CF_H_REFL_OPA << 8) / refl_h;
+	int32_t fade_acc = (int32_t)CF_H_REFL_OPA << 8;
+	int32_t off16 = 0;
+	for (int r = 0; r < refl_h; r++) {
+		int src_y = size - 1 - (int)(off16 >> 16);
+		off16 += step16;
+		if (src_y < 0) {
+			src_y = 0;
+		}
+		memcpy(rgb + (size_t)(size + r) * size, rgb + (size_t)src_y * size, (size_t)size * 2);
+		int fade = (int)(fade_acc >> 8);
+		fade_acc -= fade_step;
+		if (fade_acc < 0) {
+			fade_acc = 0;
+		}
+		memset(alpha + (size_t)(size + r) * size, fade, (size_t)size);
+	}
+	return refl_h;
 }
 
 // Turns a place's face to what its place in the horizontal row asks for:
 // frontal and unwarped at the focus, then the classic Cover Flow Y-axis
-// trapezoid away from it. Does nothing when the quantised geometry has not
-// changed: the picture on screen is already the right one.
+// trapezoid away from it, each with its reflection below in the same copy.
+// Does nothing when the quantised geometry has not changed: the picture on
+// screen is already the right one. `out_h` stays the card box the caller
+// centres on; the descriptor alone runs taller, by `refl_ext`.
 static void slot_turn_h(int i, int32_t d) {
 	cf_slot_t *slot = &slots[i];
 	if (!slot->face || !slot->warp) {
@@ -1137,31 +1304,44 @@ static void slot_turn_h(int i, int32_t d) {
 		slot->out_w > 0) {
 		return;
 	}
+	int refl_h = h_refl_h(size);
 	int out_w = size, out_h = size;
+	int refl_ext = 0;
+	// `frontal` is the cache key's plain flag: how the card was drawn, which
+	// is not the same question as whether the copy carries an alpha plane
+	// for its reflection.
+	bool frontal = plain;
 	bool warped = false;
 	if (!plain) {
-		warped = warp_side_h((const uint16_t *)slot->face, size, angle_q, slot->warp, slot_h_max_out(i),
-							 &out_w, &out_h);
+		warped = warp_side_h((const uint16_t *)slot->face, size, angle_q, refl_h, slot->warp,
+							 slot_h_max_out(i), &out_w, &out_h, &refl_ext);
 	}
 	if (plain || !warped) {
 		// Frontal. Also the projection's fallback if its box ever outgrew
 		// the buffer sized for the place, which the constants say it cannot.
 		scale_face((const uint16_t *)slot->face, size, (uint16_t *)slot->warp);
-		warped = false;
+		frontal = true;
 		out_w = out_h = size;
+		refl_ext = 0;
+		warped = false;
+		if (refl_h > 0 && size + refl_h <= slot_h_max_out(i)) {
+			refl_ext = plain_reflection_h(slot->warp, size, refl_h);
+			warped = refl_ext > 0;
+		}
 	}
 	slot->warp_h = out_h;
 	slot->out_w = out_w;
 	slot->out_h = out_h;
+	slot->refl_ext = refl_ext;
 	slot->h_size = size;
 	slot->h_angle = angle_q;
-	slot->h_plain = !warped;
+	slot->h_plain = frontal;
 	slot->warp_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
 	slot->warp_dsc.header.cf = warped ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565;
 	slot->warp_dsc.header.w = (uint32_t)out_w;
-	slot->warp_dsc.header.h = (uint32_t)out_h;
+	slot->warp_dsc.header.h = (uint32_t)(out_h + refl_ext);
 	slot->warp_dsc.header.stride = (uint32_t)out_w * 2;
-	slot->warp_dsc.data_size = (uint32_t)out_w * (uint32_t)out_h * (warped ? 3 : 2);
+	slot->warp_dsc.data_size = (uint32_t)out_w * (uint32_t)(out_h + refl_ext) * (warped ? 3 : 2);
 	slot->warp_dsc.data = slot->warp;
 	lv_image_set_src(slot->image, &slot->warp_dsc);
 }
@@ -1645,6 +1825,21 @@ static void relayout(void) {
 	for (int i = 0; i < CF_SLOTS; i++) {
 		slot_bind(i);
 	}
+	// A sleeve asked for during a drag must be polled while the drag is still
+	// going, not only once it comes to rest. The timer pauses itself the
+	// moment nothing is outstanding, and slot_bind() above may just have
+	// asked for the record now reaching the middle: without this it stayed
+	// blank -- and the glow stayed on the previous record's colour -- until
+	// the throw settled and scroll_idle() woke the timer. poll_cb() pauses
+	// itself again when the queue empties.
+	if (poll_timer) {
+		for (int i = 0; i < CF_SLOTS; i++) {
+			if (slots[i].requested && !slots[i].settled) {
+				lv_timer_resume(poll_timer);
+				break;
+			}
+		}
+	}
 	if (coverflow_horizontal()) {
 		reorder_h();
 	}
@@ -2044,6 +2239,7 @@ static void buffers_free(void) {
 		slot->warp = NULL;
 		slot->warp_h = -1;
 		slot->out_w = slot->out_h = 0;
+		slot->refl_ext = 0;
 		slot->h_size = -1;
 		slot->index = -1;
 		slot->settled = false;
@@ -2086,6 +2282,7 @@ static bool buffers_alloc(void) {
 		slot->index = -1;
 		slot->warp_h = -1;
 		slot->out_w = slot->out_h = 0;
+		slot->refl_ext = 0;
 		slot->h_size = -1;
 		slot->settled = false;
 		slot->requested = false;
@@ -2346,7 +2543,12 @@ static void column_drag_cb(lv_event_t *e) {
 			if (code == LV_EVENT_RELEASED && !player_sheet_drag_active() && !switcher_back_drag_active()) {
 				lv_area_t middle;
 				lv_obj_get_coords(slots[CF_BEFORE].image, &middle);
-				if (p.x >= middle.x1 && p.x <= middle.x2 && p.y >= middle.y1 && p.y <= middle.y2) {
+				// The middle copy runs past its card by its reflection in
+				// the row; a tap there is a tap on the floor, not the
+				// record, so the card's own foot is the tap's foot. In the
+				// column refl_ext is 0 and this is the coords as they were.
+				if (p.x >= middle.x1 && p.x <= middle.x2 && p.y >= middle.y1 &&
+					p.y <= middle.y2 - slots[CF_BEFORE].refl_ext) {
 					flip_open();
 				}
 			}
@@ -2678,6 +2880,7 @@ void coverflow_init(gui_config_t *cfg) {
 	// From the numbers, not from the object: a size just set is not a size LVGL
 	// has laid out yet, so asking for it here returns zero.
 	mid_y = height / 2;
+	viewport_h = height;
 
 	// The light. Created before the records, so it stays behind all six of them:
 	// the part of the halo that falls inside the sleeve has to be covered by the
@@ -2701,6 +2904,7 @@ void coverflow_init(gui_config_t *cfg) {
 		slot->warp_h = -1;
 		slot->h_size = -1;
 		slot->out_w = slot->out_h = 0;
+		slot->refl_ext = 0;
 		slot->image = lv_image_create(viewport);
 		lv_obj_set_event_bubble(slot->image, true);
 		lv_obj_set_hidden(slot->image, true);

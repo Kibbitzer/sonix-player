@@ -79,6 +79,7 @@ static struct {
 } prefetch_job;
 
 static dual_job_t player_job;
+static dual_job_t neighbour_job;
 static dual_job_t saver_job;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -194,8 +195,8 @@ static void *worker(void *arg) {
 		pthread_mutex_lock(&lock);
 
 		while (next_pending() < 0 && !(id_on_worker && player_id_job.pending && !player_id_job.running) &&
-			   !(player_job.pending && !player_job.running) && !(saver_job.pending && !saver_job.running) &&
-			   !prefetch_job.pending) {
+			   !(player_job.pending && !player_job.running) && !(neighbour_job.pending && !neighbour_job.running) &&
+			   !(saver_job.pending && !saver_job.running) && !prefetch_job.pending) {
 			pthread_cond_wait(&wakeup, &lock);
 		}
 
@@ -211,6 +212,13 @@ static void *worker(void *arg) {
 		// at; it goes before any list thumbnail.
 		if (player_job.pending && !player_job.running) {
 			run_dual_job(&player_job, cover_load_player_images); // returns unlocked
+			continue;
+		}
+
+		// The sleeve under the finger: wanted now, but never ahead of the
+		// artwork the player itself is changing to.
+		if (neighbour_job.pending && !neighbour_job.running) {
+			run_dual_job(&neighbour_job, cover_load_player_images); // returns unlocked
 			continue;
 		}
 
@@ -563,6 +571,21 @@ void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {
 	prefetch_job.h = cover_h;
 	prefetch_job.pending = true;
 	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_request_player_neighbour(const char *path, int cover_w, int cover_h, int backdrop_w,
+										  int backdrop_h) {
+	dual_request(&neighbour_job, path, cover_w, cover_h, backdrop_w, backdrop_h);
+}
+
+bool coverloader_take_player_neighbour(cover_image_t *cover, cover_image_t *backdrop, bool *finished) {
+	return dual_take(&neighbour_job, cover, backdrop, finished);
+}
+
+void coverloader_release_player_neighbour(void) {
+	pthread_mutex_lock(&lock);
+	dual_discard(&neighbour_job);
 	pthread_mutex_unlock(&lock);
 }
 

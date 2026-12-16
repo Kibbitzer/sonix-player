@@ -70,10 +70,19 @@ typedef enum {
 player_layout_t player_layout_get(void);
 void player_layout_set(player_layout_t layout);
 
+// Rebuilds the blurred player backdrop with the current brightness setting.
+// No-op for Metro layout and when there is no cover on screen.
+void player_refresh_backdrop(void);
+
 // Whether the Standard and Studio arrangements take the sleeve's colour as
 // their accent, as Waveform always does. Off by default; saved in the config.
 bool player_cover_accent(void);
 void player_cover_accent_set(bool on);
+
+// How the sleeve's accent is extracted (cover_accent_method_t in cover.h;
+// the getter is cover_accent_method_get()). Applies at once -- accent
+// wearers repaint, no restart or track change needed.
+void player_cover_accent_method_set(cover_accent_method_t method);
 
 // Swipe navigation on the player: left/right changes track, down closes the
 // sheet, and a tap on the cover toggles the lyrics page. Off by default so

@@ -11,6 +11,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/library/libraryscan.h"
 #include "src/gui/library/music.h"
+#include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/confirm.h"
 #include "src/gui/audio/eqpage.h"
@@ -1444,6 +1445,28 @@ static void cover_accent_cb(lv_event_t *e) {
 	player_cover_accent_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+static lv_obj_t *accent_dominant_pill;
+static lv_obj_t *accent_highlight_pill;
+static lv_obj_t *accent_content_pill;
+
+static void accent_method_refresh(void) {
+	if (!accent_dominant_pill) {
+		return;
+	}
+	cover_accent_method_t chosen = cover_accent_method_get();
+	settingsrow_pill_active(accent_dominant_pill, chosen == COVER_ACCENT_DOMINANT);
+	settingsrow_pill_active(accent_highlight_pill, chosen == COVER_ACCENT_HIGHLIGHT);
+	settingsrow_pill_active(accent_content_pill, chosen == COVER_ACCENT_CONTENT);
+}
+
+static void accent_method_pick_cb(lv_event_t *e) {
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	player_cover_accent_method_set((cover_accent_method_t)(intptr_t)lv_event_get_user_data(e));
+	accent_method_refresh();
+}
+
 static lv_obj_t *coverflow_horizontal_switch;
 
 static void coverflow_horizontal_cb(lv_event_t *e) {
@@ -1454,6 +1477,21 @@ static lv_obj_t *player_swipe_switch;
 
 static void player_swipe_cb(lv_event_t *e) {
 	player_swipe_gestures_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+
+static lv_obj_t *player_backdrop_value;
+static lv_obj_t *player_backdrop_slider;
+
+static void player_backdrop_cb(lv_event_t *e) {
+	(void)e;
+	int pct = (int)lv_slider_get_value(player_backdrop_slider);
+	cover_set_backdrop_dim(pct);
+	lv_label_set_text_fmt(player_backdrop_value, "%d%%", pct);
+}
+
+static void player_backdrop_released_cb(lv_event_t *e) {
+	(void)e;
+	player_refresh_backdrop();
 }
 
 // ---------------------------------------------------------------------------
@@ -1626,6 +1664,29 @@ static void build_nowplaying_page(gui_config_t *cfg) {
 	if (player_cover_accent()) {
 		lv_obj_add_state(cover_accent_switch, LV_STATE_CHECKED);
 	}
+
+	// How the sleeve's accent colour is picked from it: the predominant
+	// colour, the most vivid one, or a Material 3-style balance of the two.
+	// Applies at once, to the sleeve already playing included.
+	lv_obj_t *accent_method_pills = NULL;
+	settingsrow_pills(container, "musicsettings_cover_accent_method", &accent_method_pills);
+	accent_dominant_pill = settingsrow_pill(accent_method_pills, "musicsettings_accent_dominant",
+											COVER_ACCENT_DOMINANT, accent_method_pick_cb);
+	accent_highlight_pill = settingsrow_pill(accent_method_pills, "musicsettings_accent_highlight",
+											 COVER_ACCENT_HIGHLIGHT, accent_method_pick_cb);
+	accent_content_pill =
+		settingsrow_pill(accent_method_pills, "musicsettings_accent_content", COVER_ACCENT_CONTENT, accent_method_pick_cb);
+	option_note(container, "musicsettings_cover_accent_method_note");
+	accent_method_refresh();
+	theme_register_refresh(accent_method_refresh);
+
+	// How bright the blurred backdrop behind the player stays: 0..100%.
+	settingsrow_slider(container, "musicsettings_player_backdrop_brightness", 101, &player_backdrop_value,
+					   &player_backdrop_slider, player_backdrop_cb);
+	lv_slider_set_value(player_backdrop_slider, cover_backdrop_dim(), LV_ANIM_OFF);
+	lv_label_set_text_fmt(player_backdrop_value, "%d%%", cover_backdrop_dim());
+	lv_obj_add_event_cb(player_backdrop_slider, player_backdrop_released_cb, LV_EVENT_RELEASED, NULL);
+	option_note(container, "musicsettings_player_backdrop_brightness_note");
 
 	// Whose name goes under the title on the now-playing page, in the control
 	// centre and on the screensaver: the album's artist, as the record is

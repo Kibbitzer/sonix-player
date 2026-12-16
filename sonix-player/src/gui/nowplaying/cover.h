@@ -23,7 +23,23 @@ typedef struct {
 	bool tone_light;	 // and whether a page in it is a light one
 	bool has_accent;	 // `accent` below is filled in (a grey sleeve has none)
 	uint32_t accent;	 // derived highlight colour as 0xRRGGBB, clamped for use as an accent
+	uint8_t accent_method; // cover_accent_method_t `accent` was extracted with; a
+						   // mismatch with the current method makes
+						   // cover_accent_of() work it out again
 } cover_image_t;
+
+// How the accent colour is chosen from a sleeve's families of hue. Persisted
+// under [screen] cover_accent_method; changing it applies at once (see
+// player_cover_accent_method_set()). The default is the historical behaviour:
+// the family with the most saturation voted for it.
+typedef enum {
+	COVER_ACCENT_HIGHLIGHT = 0, // vivid/salient family: saturation x occurrence (default, as before)
+	COVER_ACCENT_DOMINANT = 1,	// predominant family: most pixels, saturation aside
+	COVER_ACCENT_CONTENT = 2,	// Material 3-style score; see cover_page_accent()
+} cover_accent_method_t;
+
+cover_accent_method_t cover_accent_method_get(void);
+void cover_accent_method_set(cover_accent_method_t method);
 
 // How bright a sleeve has to be for a page in its colour to be a light one,
 // written in dark ink. The colour kept with a picture is worked out at this
@@ -169,10 +185,12 @@ uint32_t cover_tone_stretched(uint32_t tone);
 // The highlight colour derived from a sleeve, as 0xRRGGBB, or 0 when there is
 // none: no picture, or a grey/monochrome one with no family saturated and
 // common enough to stand for an accent. cover_page_accent() works it out
-// from the pixels (the same hue bins cover_page_tone() uses, scored by
-// saturation x occurrence, then cover_accent_normalize() for contrast);
-// images loaded on the loader thread carry it already (see cover_image_t),
-// so cover_accent_of() is free -- the player asks it after a cover lands.
+// from the pixels (the same hue bins cover_page_tone() uses, the family
+// chosen by the cover_accent_method_t in force, then
+// cover_accent_normalize() for contrast); images loaded on the loader thread
+// carry it already (see cover_image_t), so cover_accent_of() is free -- the
+// player asks it after a cover lands. An accent cached under another method
+// is reworked on the spot, so a method change needs no reload.
 bool cover_page_accent(const cover_image_t *cover, uint32_t *accent);
 uint32_t cover_accent_of(const cover_image_t *cover);
 
@@ -183,10 +201,11 @@ float cover_relative_luminance(uint32_t rgb);
 float cover_contrast_ratio(uint32_t a, uint32_t b);
 
 // Puts a derived colour in usable accent shape: HSV saturation at least ~0.55
-// (raising chroma around the same hue), relative luminance normalised into the
-// band that reads on both black and white/theme surfaces with hue kept, and a
-// packed result. A truly grey input has no accent to give: returns 0 so callers
-// fall back to the theme accent.
+// (raising chroma around the same hue), relative luminance normalised to
+// ~0.179 -- the value whose WCAG contrast is maximally even against black
+// and white (~4.58:1 each, >= 4.5:1 where the hue's gamut allows) -- with
+// hue kept, and a packed result. A truly grey input has no accent to give:
+// returns 0 so callers fall back to the theme accent.
 uint32_t cover_accent_normalize(uint32_t rgb);
 
 // Black (0x000000) or white (0xFFFFFF), whichever has the greater WCAG contrast
@@ -216,6 +235,13 @@ void cover_free(cover_image_t *img);
 // a dark UI darkens the picture, a light one washes it out towards white.
 // Takes effect the next time a backdrop is built.
 void cover_set_backdrop_light(bool light);
+
+// Backdrop brightness in percent (0..100, default 42), saved as
+// [ui] player_backdrop_dim. In the dark path higher = brighter / less
+// darkened; 100 leaves the picture untouched. The player backdrop uses the
+// dark treatment.
+int cover_backdrop_dim(void);
+void cover_set_backdrop_dim(int pct);
 
 // Whether the blurred backdrop is built the right way up.
 //
