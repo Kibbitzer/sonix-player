@@ -50,10 +50,26 @@ static theme_palette_t palette_light = {
 	.dark = false,
 };
 
-// Whether the dark preset is the chosen one, kept apart from `active` because
+// Metro: pure black panes, accent blue #0078D7. `dark` stays true so every
+// dark-only affordance (knob rings, status bar) treats it as a dark theme.
+// The accent is fixed here and deliberately not overwritten by
+// theme_set_accent(), which only drives the dark/light palettes.
+static theme_palette_t palette_metro = {
+	.screen_bg = LV_COLOR_MAKE(0, 0, 0),
+	.surface = LV_COLOR_MAKE(10, 10, 10),
+	.surface_pressed = LV_COLOR_MAKE(31, 31, 31),
+	.panel = LV_COLOR_MAKE(0, 0, 0),
+	.cover_bg = LV_COLOR_MAKE(10, 10, 10),
+	.text_primary = LV_COLOR_MAKE(255, 255, 255),
+	.text_secondary = LV_COLOR_MAKE(176, 176, 176),
+	.accent = LV_COLOR_MAKE(0, 120, 215),
+	.dark = true,
+};
+
+// Which preset is chosen (THEME_MODE_*), kept apart from `active` because
 // with the dynamic tint on `active` points at a derived copy rather than at
-// either preset.
-static bool dark_selected = true;
+// any preset.
+static int theme_mode = THEME_MODE_DARK;
 
 // The dynamic tint: the neutral colours -- backgrounds, cards, the status bar
 // -- borrow the accent's hue, the way Material You colours a system from one
@@ -146,7 +162,9 @@ static lv_color_t tint_with(lv_color_t c, lv_color_t accent, float strength) {
 
 // Points `active` at the chosen preset, or at a tinted copy of it.
 static void rebuild_active(void) {
-	theme_palette_t *base = dark_selected ? &palette_dark : &palette_light;
+	theme_palette_t *base = theme_mode == THEME_MODE_LIGHT ? &palette_light
+								: theme_mode == THEME_MODE_METRO ? &palette_metro
+																: &palette_dark;
 
 	if (!dynamic_tint) {
 		active = base;
@@ -223,9 +241,18 @@ void theme_init(void) {
 	lv_style_set_radius(&theme_style_slider_track, LV_RADIUS_CIRCLE);
 
 	// Whatever was chosen last time. Dark is the default for a first boot.
-	dark_selected = config_get_bool("ui", "dark_theme", true);
+	// The mode key supersedes the old dark_theme bool, which is still read
+	// (and kept in sync on every switch) for configs predating metro and for
+	// the charge screen, which reads it before this runs.
+	long saved_mode = config_get_int("ui", "theme", -1);
+	if (saved_mode >= 0 && saved_mode < THEME_MODE_COUNT) {
+		theme_mode = (int)saved_mode;
+	} else {
+		theme_mode = config_get_bool("ui", "dark_theme", true) ? THEME_MODE_DARK : THEME_MODE_LIGHT;
+	}
 
-	// The accent as it was left; both palettes carry the same one.
+	// The accent as it was left; the dark/light palettes carry the same one
+	// (metro keeps its fixed blue above).
 	accent_index = (int)config_get_int("ui", "accent", 0);
 	if (accent_index < 0 || accent_index >= THEME_ACCENT_COUNT) {
 		accent_index = 0;
@@ -276,13 +303,36 @@ void theme_register_refresh(theme_refresh_cb_t cb) {
 
 const theme_palette_t *theme(void) { return active; }
 
+static void refresh_all(void);
+
 bool theme_is_dark(void) { return active->dark; }
 
-void theme_set_dark(bool dark) {
-	if (active->dark == dark) {
+int theme_get_mode(void) { return theme_mode; }
+
+bool theme_is_metro(void) { return theme_mode == THEME_MODE_METRO; }
+
+void theme_set_mode(int mode) {
+	if (mode < 0 || mode >= THEME_MODE_COUNT) {
+		mode = THEME_MODE_DARK;
+	}
+	if (theme_mode == mode) {
 		return;
 	}
-	theme_toggle();
+	theme_mode = mode;
+	rebuild_active();
+	apply_palette();
+
+	config_set_int("ui", "theme", mode);
+	config_set_bool("ui", "dark_theme", active->dark);
+	config_save();
+
+	bootlogo_follow(active->dark, accent_index);
+
+	refresh_all();
+}
+
+void theme_set_dark(bool dark) {
+	theme_set_mode(dark ? THEME_MODE_DARK : THEME_MODE_LIGHT);
 }
 
 // Which palette the pages on screen were last walked for.
@@ -375,17 +425,8 @@ static void refresh_all(void) {
 }
 
 void theme_toggle(void) {
-	dark_selected = !dark_selected;
-	rebuild_active();
-	apply_palette();
-
-	config_set_bool("ui", "dark_theme", active->dark);
-	config_save();
-
-	// The boot logo follows the theme and the accent; see bootlogo.h.
-	bootlogo_follow(active->dark, accent_index);
-
-	refresh_all();
+	// Dark <-> light as before; metro has no opposite, so it lands on dark.
+	theme_set_mode(theme_mode == THEME_MODE_DARK ? THEME_MODE_LIGHT : THEME_MODE_DARK);
 }
 
 void theme_set_accent(int index) {

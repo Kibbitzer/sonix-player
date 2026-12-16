@@ -12,6 +12,7 @@
 #include "src/gui/settings/musicsettings.h"
 #include "src/gui/audio/peqpage.h"
 #include "src/gui/library/audiobooks.h"
+#include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/scrolltext.h"
 #include "src/gui/streaming/podcastpage.h"
@@ -71,6 +72,8 @@
 #define CARD_TOP_GAP 12 // between the status bar and the first card
 #define CARD_GAP 16	   // between the two cards
 #define CARD_ROW_GAP 12 // between the blocks inside the controls card
+#define NP_COVER_SIZE 176
+#define NP_COVER_GAP 16 // between the now-playing cover and its info column
 #define HANDLE_ROOM 24	// added under the slider when the card has a handle
 #define BRIGHT_ROW_H 44
 // The dimmest backlight level on the slider: 0 would put the backlight out.
@@ -238,6 +241,13 @@ static lv_obj_t *np_next_icon;
 static lv_obj_t *np_star_btn;
 static lv_obj_t *np_repeat_btn;
 static lv_obj_t *np_star_icon;
+static lv_obj_t *np_secondary; // repeat+star row, hidden when both are hidden (books)
+static lv_obj_t *np_cover_box;
+static lv_obj_t *np_cover;
+static cover_image_t np_cover_image;
+static bool np_cover_has;
+static bool np_cover_waiting;
+static char np_cover_path[512];
 static lv_timer_t *poll_timer;
 
 bool quickpanel_is_open(void) { return panel_open; }
@@ -279,9 +289,65 @@ static void refresh_repeat_icon(void) {
 	lv_obj_set_style_image_recolor_opa(np_repeat_icon, LV_OPA_COVER, 0);
 }
 
+// The now-playing cover, decoded by the coverloader worker (never on this
+// thread) and collected here on the poll/refresh cadence. Only a change of
+// track asks again; the previous buffer is freed when the new one lands or
+// the track goes away. No artwork (or a radio) leaves the box showing the
+// theme's cover_bg.
+static void refresh_np_cover(const device_state_t *state) {
+	if (!np_cover_box || !np_cover) {
+		return;
+	}
+	lv_obj_set_style_bg_color(np_cover_box, theme()->cover_bg, 0);
+
+	const char *path = !state->live && state->current_file[0] ? state->current_file : "";
+	if (strcmp(path, np_cover_path) != 0) {
+		snprintf(np_cover_path, sizeof(np_cover_path), "%s", path);
+		lv_image_set_src(np_cover, NULL);
+		if (np_cover_has) {
+			cover_free(&np_cover_image);
+			np_cover_has = false;
+		}
+		lv_obj_set_hidden(np_cover, true);
+		np_cover_waiting = false;
+		coverloader_release(COVERLOADER_QUICKPANEL);
+		if (path[0]) {
+			coverloader_start();
+			int pw = 0, ph = 0;
+			player_cover_box(&pw, &ph);
+			if (pw > 0 && ph > 0) {
+				coverloader_request_shared(COVERLOADER_QUICKPANEL, path, NP_COVER_SIZE, pw, ph);
+			} else {
+				coverloader_request(COVERLOADER_QUICKPANEL, path, NP_COVER_SIZE);
+			}
+			np_cover_waiting = true;
+		}
+	}
+	if (!np_cover_waiting) {
+		return;
+	}
+	cover_image_t image;
+	bool finished = false;
+	if (coverloader_take(COVERLOADER_QUICKPANEL, &image, &finished)) {
+		lv_image_set_src(np_cover, NULL);
+		if (np_cover_has) {
+			cover_free(&np_cover_image);
+		}
+		np_cover_image = image;
+		np_cover_image.dsc.data = np_cover_image.pixels; // the struct moved, the buffer did not
+		np_cover_has = true;
+		lv_image_set_src(np_cover, &np_cover_image.dsc);
+		lv_obj_set_hidden(np_cover, false);
+		np_cover_waiting = false;
+	} else if (finished) {
+		np_cover_waiting = false; // no artwork: the cover_bg box stays
+	}
+}
+
 static void refresh_now_playing_card(void) {
 	device_state_t state;
 	device_state_get(&state);
+	refresh_np_cover(&state);
 
 	if (state.live) {
 		// A radio: the station on the first line, what it reports on air on the
@@ -385,6 +451,9 @@ static void refresh_now_playing_card(void) {
 		} else {
 			lv_obj_set_hidden(np_star_btn, false);
 		}
+	}
+	if (np_secondary) {
+		lv_obj_set_hidden(np_secondary, book); // both of its buttons are gone on a book
 	}
 
 	// Accent glyph on a disc that is white under the dark theme and the quiet
@@ -1937,8 +2006,8 @@ static void np_card_clicked_cb(lv_event_t *e) {
 		lv_area_t row;
 		lv_indev_get_point(indev, &p);
 		lv_obj_get_coords(np_transport, &row);
-		if (p.y >= row.y1) {
-			return; // under the title and artist: the card's edge round the buttons
+		if (p.x >= row.x1 && p.x <= row.x2 && p.y >= row.y1 && p.y <= row.y2) {
+			return; // on the transport itself: the cover and empty card open Now Playing
 		}
 	}
 
@@ -2233,57 +2302,94 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_shadow_width(expand_pill, 0, 0);
 	lv_obj_set_clickable(expand_pill, false);
 
-	// --- Second card: what is playing, and its transport. ---
+	// --- Second card: cover on the left, what is playing on the right. ---
 	np_card = make_card(panel, card_w, card_h, top_inset + card_h + CARD_GAP);
-	lv_obj_set_flex_flow(np_card, LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_flex_align(np_card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_gap(np_card, 6, 0);
+	lv_obj_set_flex_flow(np_card, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(np_card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(np_card, NP_COVER_GAP, 0);
 	lv_obj_add_event_cb(np_card, np_card_clicked_cb, LV_EVENT_CLICKED, NULL);
 
-	// Title and artist are centred and scroll when too long, the same treatment
-	// as the player's now-playing lines. Each is exactly one line of its own
-	// font high: a scrolling label shorter than its text scrolls it upwards
+	// The cover: a fixed square whose background is the no-artwork fallback.
+	// Takes no press itself, so a tap on it bubbles to the card (Now Playing).
+	np_cover_box = lv_obj_create(np_card);
+	lv_obj_set_size(np_cover_box, NP_COVER_SIZE, NP_COVER_SIZE);
+	lv_obj_set_style_bg_color(np_cover_box, theme()->cover_bg, 0);
+	lv_obj_set_style_radius(np_cover_box, 4, 0);
+	lv_obj_set_style_clip_corner(np_cover_box, true, 0);
+	lv_obj_set_style_border_width(np_cover_box, 0, 0);
+	lv_obj_set_style_shadow_width(np_cover_box, 0, 0);
+	lv_obj_set_style_pad_all(np_cover_box, 0, 0);
+	lv_obj_set_scrollable(np_cover_box, false);
+	lv_obj_set_clickable(np_cover_box, false);
+	lv_obj_set_event_bubble(np_cover_box, true);
+	np_cover = lv_image_create(np_cover_box);
+	lv_obj_center(np_cover);
+	lv_obj_set_clickable(np_cover, false);
+	lv_obj_set_hidden(np_cover, true);
+
+	// The info column beside it: the card's inner width minus the cover and
+	// the gap (218 px on the R1's 450 px card).
+	lv_obj_t *np_info = lv_obj_create(np_card);
+	lv_obj_set_size(np_info, card_w - 2 * CARD_PADDING - NP_COVER_SIZE - NP_COVER_GAP, lv_pct(100));
+	lv_obj_set_style_bg_opa(np_info, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(np_info, 0, 0);
+	lv_obj_set_style_pad_all(np_info, 0, 0);
+	lv_obj_set_scrollable(np_info, false);
+	lv_obj_set_clickable(np_info, false);
+	lv_obj_set_event_bubble(np_info, true);
+	lv_obj_set_flex_flow(np_info, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(np_info, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_row(np_info, 6, 0);
+
+	// Title and artist scroll when too long, the same treatment as the
+	// player's now-playing lines. Each is exactly one line of its own font
+	// high: a scrolling label shorter than its text scrolls it upwards
 	// instead of sideways, which is what a fixed height did to the artist as
 	// soon as the text size was Large.
-	np_title = lv_label_create(np_card);
+	np_title = lv_label_create(np_info);
 	lv_obj_set_width(np_title, lv_pct(100));
 	lv_obj_set_height(np_title, lv_font_get_line_height(&font_ui_26));
 	lv_obj_add_style(np_title, &theme_style_text, 0);
 	lv_obj_set_style_text_font(np_title, &font_ui_26, 0);
-	lv_obj_set_style_text_align(np_title, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_style_text_align(np_title, LV_TEXT_ALIGN_LEFT, 0);
 	scrolltext_apply(np_title);
 
-	np_artist = lv_label_create(np_card);
+	np_artist = lv_label_create(np_info);
 	lv_obj_set_width(np_artist, lv_pct(100));
 	lv_obj_set_height(np_artist, lv_font_get_line_height(&font_ui_22));
 	lv_obj_add_style(np_artist, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(np_artist, &font_ui_22, 0);
-	lv_obj_set_style_text_align(np_artist, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_style_text_align(np_artist, LV_TEXT_ALIGN_LEFT, 0);
 	scrolltext_apply(np_artist);
 
-	lv_obj_t *transport = lv_obj_create(np_card);
+	// np_transport wraps both button rows, so the card-click guard (taps at
+	// or below its top are the buttons') covers repeat/star too.
+	lv_obj_t *transport = lv_obj_create(np_info);
 	np_transport = transport;
-	lv_obj_set_size(transport, lv_pct(100), 96);
+	lv_obj_set_size(transport, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_opa(transport, 0, 0);
 	lv_obj_set_style_border_width(transport, 0, 0);
 	lv_obj_set_style_pad_all(transport, 0, 0);
 	lv_obj_set_scrollable(transport, false);
 	lv_obj_set_event_bubble(transport, true);
-	lv_obj_set_flex_flow(transport, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_flow(transport, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(transport, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_column(transport, 4, 0);
-	lv_obj_set_style_pad_top(transport, 10, 0);
+	lv_obj_set_style_pad_row(transport, 4, 0);
 
-	// Repeat/shuffle pinned left, the star pinned right, transport centred
-	// between them: the player's arrangement.
-	lv_obj_t *repeat_btn = make_flat_button(transport, 56, repeat_cb);
-	np_repeat_btn = repeat_btn;
-	lv_obj_set_ignore_layout(repeat_btn, true);
-	lv_obj_align(repeat_btn, LV_ALIGN_LEFT_MID, 0, 0);
-	np_repeat_icon = lv_image_create(repeat_btn);
-	lv_obj_center(np_repeat_icon);
+	// Sized for the column: 60+72+60 plus gaps in 218. Repeat and star would
+	// not fit this row, so they take the short row under it.
+	lv_obj_t *transport_row = lv_obj_create(transport);
+	lv_obj_set_size(transport_row, lv_pct(100), 72);
+	lv_obj_set_style_bg_opa(transport_row, 0, 0);
+	lv_obj_set_style_border_width(transport_row, 0, 0);
+	lv_obj_set_style_pad_all(transport_row, 0, 0);
+	lv_obj_set_scrollable(transport_row, false);
+	lv_obj_set_event_bubble(transport_row, true);
+	lv_obj_set_flex_flow(transport_row, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(transport_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(transport_row, 8, 0);
 
-	lv_obj_t *prev_btn = make_flat_button(transport, 76, prev_cb);
+	lv_obj_t *prev_btn = make_flat_button(transport_row, 60, prev_cb);
 	np_prev_btn = prev_btn;
 	np_star_icon = NULL; // really created further down, once the star button exists
 	lv_obj_t *prev_icon = lv_image_create(prev_btn);
@@ -2295,7 +2401,7 @@ void quickpanel_init(gui_config_t *cfg) {
 
 	// The play disc keeps the neutral circle colour the other round controls use;
 	// the white disc belongs over artwork, not on a card that follows the theme.
-	lv_obj_t *play_btn = make_flat_button(transport, 84, play_cb);
+	lv_obj_t *play_btn = make_flat_button(transport_row, 72, play_cb);
 	lv_obj_set_style_radius(play_btn, LV_RADIUS_CIRCLE, 0);
 	lv_obj_add_style(play_btn, &theme_style_switch, 0);
 	lv_obj_set_style_bg_opa(play_btn, LV_OPA_COVER, 0);
@@ -2304,7 +2410,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_add_style(np_play_icon, &theme_style_icon, 0);
 	lv_obj_center(np_play_icon);
 
-	lv_obj_t *next_btn = make_flat_button(transport, 76, next_cb);
+	lv_obj_t *next_btn = make_flat_button(transport_row, 60, next_cb);
 	np_next_btn = next_btn;
 	lv_obj_t *next_icon = lv_image_create(next_btn);
 	// The look of the three while a station connects; see the refresh.
@@ -2317,10 +2423,27 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_image_recolor_opa(next_icon, LV_OPA_COVER, 0);
 	lv_obj_center(next_icon);
 
-	lv_obj_t *star_btn = make_flat_button(transport, 56, star_cb);
+	// Repeat/shuffle and the star, under the transport: the short row the
+	// refresh hides whole when both are gone (a book).
+	lv_obj_t *secondary = lv_obj_create(transport);
+	np_secondary = secondary;
+	lv_obj_set_size(secondary, lv_pct(100), 48);
+	lv_obj_set_style_bg_opa(secondary, 0, 0);
+	lv_obj_set_style_border_width(secondary, 0, 0);
+	lv_obj_set_style_pad_all(secondary, 0, 0);
+	lv_obj_set_scrollable(secondary, false);
+	lv_obj_set_event_bubble(secondary, true);
+	lv_obj_set_flex_flow(secondary, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(secondary, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(secondary, 8, 0);
+
+	lv_obj_t *repeat_btn = make_flat_button(secondary, 48, repeat_cb);
+	np_repeat_btn = repeat_btn;
+	np_repeat_icon = lv_image_create(repeat_btn);
+	lv_obj_center(np_repeat_icon);
+
+	lv_obj_t *star_btn = make_flat_button(secondary, 48, star_cb);
 	np_star_btn = star_btn;
-	lv_obj_set_ignore_layout(star_btn, true);
-	lv_obj_align(star_btn, LV_ALIGN_RIGHT_MID, 0, 0);
 	np_star_icon = lv_image_create(star_btn);
 	lv_obj_center(np_star_icon);
 
@@ -2362,4 +2485,6 @@ void quickpanel_init(gui_config_t *cfg) {
 
 	poll_timer = lv_timer_create(poll_cb, PANEL_POLL_MS, NULL);
 	lv_timer_pause(poll_timer);
+
+	theme_register_refresh(refresh_now_playing_card);
 }

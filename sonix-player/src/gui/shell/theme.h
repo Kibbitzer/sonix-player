@@ -5,8 +5,9 @@
 
 #include "lvgl/lvgl.h"
 
-// The handful of colours the whole UI is built from. Two presets (dark and
-// light) live in theme.c; everything on screen pulls from the active one.
+// The handful of colours the whole UI is built from. Three presets (dark,
+// light and metro) live in theme.c; everything on screen pulls from the
+// active one.
 typedef struct {
 	lv_color_t screen_bg;	   // page background
 	lv_color_t surface;		   // list rows, cards
@@ -67,12 +68,24 @@ void theme_notify_screen_shown(lv_obj_t *screen);
 const theme_palette_t *theme(void);
 bool theme_is_dark(void);
 
-// Switches between the two presets and repaints the UI.
+// The three presets. Metro is the black Metro look (dark = true in its
+// palette, accent fixed at #0078D7); dark and light keep their accents.
+#define THEME_MODE_DARK 0
+#define THEME_MODE_LIGHT 1
+#define THEME_MODE_METRO 2
+#define THEME_MODE_COUNT 3
+
+int theme_get_mode(void);
+void theme_set_mode(int mode);
+bool theme_is_metro(void);
+
+// Switches between dark and light (metro goes to dark) and repaints the UI.
 void theme_toggle(void);
 
 // The accent colour, chosen from a fixed set of presets (Appearance > Accent
 // colour): 0 blue (default), 1 orange, 2 yellow, 3 green, 4 purple, 5 pink.
-// Applies to both dark and light palettes, persists in the config.
+// Applies to the dark and light palettes, persists in the config. Metro
+// keeps its own #0078D7.
 #define THEME_ACCENT_COUNT 6
 lv_color_t theme_accent_preset(int index);
 int theme_get_accent(void);

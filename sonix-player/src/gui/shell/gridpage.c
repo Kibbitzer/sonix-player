@@ -1,5 +1,7 @@
 #include "gridpage.h"
 
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "lvgl/lvgl.h"
@@ -45,6 +47,110 @@ static void action_cb(lv_event_t *e) {
 #define TILE_ICON_CHILD 0
 #define TILE_LABEL_CHILD 1
 
+// Metro tile colours, applied by position within the grid. Flat fills only:
+// no texture, shadow or gradient, which is what keeps a tile cheap to draw.
+static const lv_color_t METRO_TILE_COLORS[] = {
+	LV_COLOR_MAKE(0x00, 0x78, 0xD7), // blue
+	LV_COLOR_MAKE(0x00, 0xB2, 0x94), // green
+	LV_COLOR_MAKE(0xF7, 0x63, 0x0C), // orange
+	LV_COLOR_MAKE(0x87, 0x64, 0xB8), // purple
+	LV_COLOR_MAKE(0x00, 0xAB, 0xA9), // teal
+	LV_COLOR_MAKE(0xE8, 0x11, 0x23), // red
+	LV_COLOR_MAKE(0xD8, 0x00, 0x73), // magenta
+	LV_COLOR_MAKE(0x49, 0x82, 0x05), // lime
+};
+#define METRO_TILE_COLOR_COUNT (sizeof(METRO_TILE_COLORS) / sizeof(METRO_TILE_COLORS[0]))
+
+// What paint_tile() needs to repaint a tile later is its index and whether it
+// is a not-yet-available tile. The tile button carries no other user data, so
+// both ride there: index + 1 in the low bits, the flag in the top bit (0
+// remaining means "unset", painted by position in the grid).
+#define TILE_UNAVAILABLE_FLAG ((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 1))
+
+// (Re)paints one tile for the theme in force. Colours are set explicitly in
+// both modes -- surface/surface_pressed outside metro, the tile colour
+// (pressed keeps it, so the tile does not flash grey under a finger) inside
+// it -- so the same call walks a tile back from metro to dark/light when the
+// refresh callback runs on a switch.
+static void paint_tile(lv_obj_t *tile, int index, bool unavailable) {
+	bool metro = theme_is_metro();
+
+	lv_color_t bg = theme()->surface;
+	lv_color_t pressed = theme()->surface_pressed;
+	lv_color_t fg = unavailable ? theme()->text_secondary : theme()->text_primary;
+	if (metro) {
+		lv_color_t colour = METRO_TILE_COLORS[index % (int)METRO_TILE_COLOR_COUNT];
+		bg = colour;
+		pressed = colour;
+		fg = unavailable ? theme()->text_secondary : lv_color_white();
+	}
+
+	lv_obj_set_style_radius(tile, metro ? 0 : TILE_RADIUS, 0);
+	lv_obj_set_style_bg_color(tile, bg, 0);
+	lv_obj_set_style_bg_color(tile, pressed, LV_STATE_PRESSED);
+
+	// The glyph is recoloured white on metro so it reads on any tile colour;
+	// outside metro the artwork keeps its own colours (recolour fully off).
+	lv_obj_t *icon = lv_obj_get_child(tile, TILE_ICON_CHILD);
+	lv_obj_set_style_image_recolor(icon, lv_color_white(), 0);
+	lv_obj_set_style_image_recolor_opa(icon, metro ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+
+	lv_obj_set_style_text_color(lv_obj_get_child(tile, TILE_LABEL_CHILD), fg, 0);
+}
+
+// Every grid gridpage_build() made, so a theme switch can repaint tiles on
+// pages that are not on screen. Grids are built once at startup and never
+// deleted, so the list only grows by a handful of entries.
+static lv_obj_t **tile_grids;
+static int tile_grid_count;
+static int tile_grid_capacity;
+
+static void tiles_refresh_cb(void) {
+	for (int g = 0; g < tile_grid_count; g++) {
+		lv_obj_t *grid = tile_grids[g];
+		if (!grid) {
+			continue;
+		}
+		int count = (int)lv_obj_get_child_count(grid);
+		for (int i = 0; i < count; i++) {
+			lv_obj_t *tile = lv_obj_get_child(grid, i);
+			uintptr_t mark = (uintptr_t)lv_obj_get_user_data(tile);
+			int index = i;
+			bool unavailable = false;
+			if (mark) {
+				index = (int)(mark & ~TILE_UNAVAILABLE_FLAG) - 1;
+				unavailable = (mark & TILE_UNAVAILABLE_FLAG) != 0;
+			}
+			paint_tile(tile, index, unavailable);
+		}
+	}
+}
+
+static void register_tile_grid(lv_obj_t *grid) {
+	if (!grid) {
+		return;
+	}
+	for (int i = 0; i < tile_grid_count; i++) {
+		if (tile_grids[i] == grid) {
+			return;
+		}
+	}
+	if (tile_grid_count == tile_grid_capacity) {
+		int wanted = tile_grid_capacity ? tile_grid_capacity * 2 : 8;
+		lv_obj_t **grown = realloc(tile_grids, (size_t)wanted * sizeof(*grown));
+		if (!grown) {
+			fprintf(stderr, "gridpage: out of memory for tile grid %d\n", tile_grid_count + 1);
+			return;
+		}
+		tile_grids = grown;
+		tile_grid_capacity = wanted;
+	}
+	tile_grids[tile_grid_count++] = grid;
+	if (tile_grid_count == 1) {
+		theme_register_refresh(tiles_refresh_cb);
+	}
+}
+
 void gridpage_set_tile(lv_obj_t *grid, int index, const lv_image_dsc_t *icon, const char *label) {
 	if (!grid || index < 0 || index >= (int)lv_obj_get_child_count(grid)) {
 		return;
@@ -61,12 +167,11 @@ void gridpage_set_tile(lv_obj_t *grid, int index, const lv_image_dsc_t *icon, co
 	}
 }
 
-static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int width, int height) {
+static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int width, int height) {
 	lv_obj_t *tile = lv_btn_create(grid);
 	lv_obj_set_size(tile, width, height);
 	lv_obj_add_style(tile, &theme_style_card, 0);
 	lv_obj_add_style(tile, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(tile, TILE_RADIUS, 0);
 	lv_obj_set_style_shadow_width(tile, 0, 0);
 	lv_obj_set_style_pad_all(tile, 8, 0);
 
@@ -94,6 +199,7 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int width, int h
 	lv_obj_set_width(label, lv_pct(100));
 	lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
 
+	bool unavailable = !entry->target && !entry->action;
 	if (entry->target) {
 		lv_obj_add_event_cb(tile, switch_screen_cb, LV_EVENT_CLICKED, *entry->target);
 	} else if (entry->action) {
@@ -103,6 +209,13 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int width, int h
 		lv_obj_set_style_opa(icon, LV_OPA_40, 0);
 		lv_obj_add_style(label, &theme_style_text_dim, 0);
 	}
+
+	uintptr_t mark = (uintptr_t)(index + 1);
+	if (unavailable) {
+		mark |= TILE_UNAVAILABLE_FLAG;
+	}
+	lv_obj_set_user_data(tile, (void *)mark);
+	paint_tile(tile, index, unavailable);
 }
 
 void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t *entries, int count, int columns,
@@ -120,7 +233,7 @@ void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t 
 	int tile_h = (usable_h - (rows - 1) * GRID_GAP) / rows;
 
 	for (int i = 0; i < count; i++) {
-		add_tile(grid, &entries[i], tile_w, tile_h);
+		add_tile(grid, &entries[i], i, tile_w, tile_h);
 	}
 }
 
@@ -148,6 +261,7 @@ lv_obj_t *gridpage_build(lv_obj_t *screen, gui_config_t *cfg, const grid_entry_t
 	lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
 
 	gridpage_set_entries(grid, cfg, entries, count, columns, rows, clear_corner_buttons);
+	register_tile_grid(grid);
 
 	// The player can be pulled in from any tiled page.
 	player_sheet_attach_drag(grid, true);
