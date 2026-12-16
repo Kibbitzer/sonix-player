@@ -3461,32 +3461,30 @@ static void cover_highlight_sync(void) {
 }
 
 // ---------------------------------------------------------------------------
-// Cover slide on a gesture track change (R5.2)
+// Cover slide on a gesture track change (R5.2): pure horizontal slide.
 //
-// Only the artwork layer moves and fades: cover_img, or Studio's own sleeve.
-// The panel, its letters and the controls stay put. A drag follows the finger
-// with resistance and snaps back below the commit threshold; a committed
-// swipe slides the old sleeve out in the swipe direction and the new one in
-// from the opposite side when apply_cover_result() lands it.
+// Only the artwork layer moves, and only in X (TRANSLATE_X): cover_img, or
+// Studio's own sleeve. No vertical translation, no scale, no fade (opacity)
+// at any stage: drag, snapback, slide-out and slide-in. The panel, its
+// letters and the controls stay put. A drag follows the finger in X with
+// resistance and snaps back below the commit threshold; a committed swipe
+// (dir +1 next / -1 previous) slides the old sleeve out to
+// -dir * COVER_FX_OUT_PX and the new one in from dir * COVER_FX_IN_PX to 0
+// when apply_cover_result() lands it. The placeholder, when there is no
+// cover, slides in the same way.
 // ---------------------------------------------------------------------------
 #define COVER_FX_DRAG_RESIST_NUM 35
 #define COVER_FX_DRAG_RESIST_DEN 100
 #define COVER_FX_DRAG_MAX 60
-#define COVER_FX_DRAG_MIN_OPA 190
-#define COVER_FX_DRAG_MIN_SCALE 240
 #define COVER_FX_SNAP_MS 150
 #define COVER_FX_OUT_MS 170
 #define COVER_FX_OUT_PX 110
 #define COVER_FX_IN_MS 200
 #define COVER_FX_IN_PX 100
-#define COVER_FX_IN_OPA LV_OPA_20
-#define COVER_FX_FADE_MS 160
 
 typedef struct {
 	lv_obj_t *obj;
 	int32_t from_x, to_x;
-	int32_t from_opa, to_opa;
-	int32_t from_scale, to_scale;
 	unsigned epoch;
 	bool active;
 	bool hold; // slide-out: keep the last frame until the new cover lands
@@ -3534,9 +3532,6 @@ static void cover_fx_reset_obj(lv_obj_t *obj) {
 		return;
 	}
 	lv_obj_remove_local_style_prop(obj, LV_STYLE_TRANSLATE_X, 0);
-	lv_obj_remove_local_style_prop(obj, LV_STYLE_OPA, 0);
-	lv_obj_remove_local_style_prop(obj, LV_STYLE_TRANSFORM_SCALE_X, 0);
-	lv_obj_remove_local_style_prop(obj, LV_STYLE_TRANSFORM_SCALE_Y, 0);
 }
 
 static void cover_fx_reset_all(void) {
@@ -3546,14 +3541,11 @@ static void cover_fx_reset_all(void) {
 	cover_fx_reset_obj(cover_placeholder_icon);
 }
 
-static void cover_fx_apply(lv_obj_t *obj, int32_t x, int32_t opa, int32_t scale) {
+static void cover_fx_apply(lv_obj_t *obj, int32_t x) {
 	if (!obj) {
 		return;
 	}
 	lv_obj_set_style_translate_x(obj, x, 0);
-	lv_obj_set_style_opa(obj, (lv_opa_t)opa, 0);
-	lv_obj_set_style_transform_scale_x(obj, scale, 0);
-	lv_obj_set_style_transform_scale_y(obj, scale, 0);
 }
 
 static void cover_fx_exec(void *var, int32_t v) {
@@ -3562,9 +3554,7 @@ static void cover_fx_exec(void *var, int32_t v) {
 		return;
 	}
 	int32_t x = fx->from_x + (fx->to_x - fx->from_x) * v / 1000;
-	int32_t opa = fx->from_opa + (fx->to_opa - fx->from_opa) * v / 1000;
-	int32_t scale = fx->from_scale + (fx->to_scale - fx->from_scale) * v / 1000;
-	cover_fx_apply(fx->obj, x, opa, scale);
+	cover_fx_apply(fx->obj, x);
 }
 
 static void cover_fx_done(lv_anim_t *a) {
@@ -3577,7 +3567,7 @@ static void cover_fx_done(lv_anim_t *a) {
 	lv_obj_t *obj = fx->obj;
 	fx->obj = NULL;
 	if (fx->hold && cover_fx_pending) {
-		// The sleeve keeps its out position and fade while the track changes;
+		// The sleeve keeps its out position while the track changes;
 		// nothing pops back into the middle while a same cover id is asked
 		// for or the deferred reload waits for the slide to finish.
 		if (cover_fx_deferred) {
@@ -3594,18 +3584,14 @@ static void cover_fx_anim_cancel(void) {
 	cover_fx_anim.obj = NULL;
 }
 
-static void cover_fx_start(lv_obj_t *obj, int32_t to_x, int32_t to_opa, int32_t to_scale, uint32_t ms) {
+static void cover_fx_start(lv_obj_t *obj, int32_t to_x, uint32_t ms) {
 	if (!obj) {
 		return;
 	}
 	cover_fx_anim_cancel();
 	cover_fx_anim.obj = obj;
 	cover_fx_anim.from_x = lv_obj_get_style_translate_x(obj, 0);
-	cover_fx_anim.from_opa = lv_obj_get_style_opa(obj, 0);
-	cover_fx_anim.from_scale = lv_obj_get_style_transform_scale_x(obj, 0);
 	cover_fx_anim.to_x = to_x;
-	cover_fx_anim.to_opa = to_opa;
-	cover_fx_anim.to_scale = to_scale;
 	cover_fx_anim.epoch = cover_fx_epoch;
 	cover_fx_anim.active = true;
 	cover_fx_anim.hold = false;
@@ -3645,8 +3631,7 @@ static bool cover_fx_commit(int dir) {
 	if (current_cover.pixels) {
 		lv_obj_t *art = cover_fx_art();
 		if (art) {
-			cover_fx_start(art, -dir * COVER_FX_OUT_PX, LV_OPA_TRANSP, COVER_FX_DRAG_MIN_SCALE + 6,
-						   COVER_FX_OUT_MS);
+			cover_fx_start(art, -dir * COVER_FX_OUT_PX, COVER_FX_OUT_MS);
 			cover_fx_anim.hold = true;
 		}
 	}
@@ -3670,10 +3655,7 @@ static void cover_fx_drag(int dx) {
 	} else if (x < -COVER_FX_DRAG_MAX) {
 		x = -COVER_FX_DRAG_MAX;
 	}
-	int32_t ax = x < 0 ? -x : x;
-	int32_t opa = LV_OPA_COVER - ax * (LV_OPA_COVER - COVER_FX_DRAG_MIN_OPA) / COVER_FX_DRAG_MAX;
-	int32_t scale = LV_SCALE_NONE - ax * (LV_SCALE_NONE - COVER_FX_DRAG_MIN_SCALE) / COVER_FX_DRAG_MAX;
-	cover_fx_apply(art, x, opa, scale);
+	cover_fx_apply(art, x);
 }
 
 static void cover_fx_snapback(void) {
@@ -3684,11 +3666,10 @@ static void cover_fx_snapback(void) {
 	if (!art) {
 		return;
 	}
-	if (lv_obj_get_style_translate_x(art, 0) == 0 && lv_obj_get_style_opa(art, 0) == LV_OPA_COVER &&
-		lv_obj_get_style_transform_scale_x(art, 0) == LV_SCALE_NONE) {
+	if (lv_obj_get_style_translate_x(art, 0) == 0) {
 		return;
 	}
-	cover_fx_start(art, 0, LV_OPA_COVER, LV_SCALE_NONE, COVER_FX_SNAP_MS);
+	cover_fx_start(art, 0, COVER_FX_SNAP_MS);
 }
 
 static void cover_fx_land(bool has_cover) {
@@ -3709,15 +3690,15 @@ static void cover_fx_land(bool has_cover) {
 		if (!art) {
 			return;
 		}
-		cover_fx_apply(art, dir * COVER_FX_IN_PX, COVER_FX_IN_OPA, COVER_FX_DRAG_MIN_SCALE);
-		cover_fx_start(art, 0, LV_OPA_COVER, LV_SCALE_NONE, COVER_FX_IN_MS);
+		cover_fx_apply(art, dir * COVER_FX_IN_PX);
+		cover_fx_start(art, 0, COVER_FX_IN_MS);
 	} else {
 		lv_obj_t *ph = cover_fx_placeholder();
 		if (!ph) {
 			return;
 		}
-		lv_obj_set_style_opa(ph, LV_OPA_TRANSP, 0);
-		cover_fx_start(ph, 0, LV_OPA_COVER, LV_SCALE_NONE, COVER_FX_FADE_MS);
+		cover_fx_apply(ph, dir * COVER_FX_IN_PX);
+		cover_fx_start(ph, 0, COVER_FX_IN_MS);
 	}
 }
 
