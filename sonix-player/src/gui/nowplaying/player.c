@@ -247,6 +247,7 @@ static cover_image_t held_backdrop;	   // the previous backdrop, kept on screen 
 									   // decodes and stays until its layer has faded/slid in
 static bool backdrop_fx_active;		   // that layer is animating over the held one
 static lv_obj_t *backdrop_next;		   // the incoming backdrop's own layer over the controls
+static lv_obj_t *backdrop_held;		   // the outgoing backdrop's layer under it (non-Studio)
 static lv_obj_t *studio_bg_next;	   // ... and over Studio's full-screen one
 static lv_obj_t *cover_next_img;	   // the neighbour sleeve shown beside cover_img on a drag
 static lv_obj_t *studio_cover_next;	   // ... and beside studio_cover
@@ -983,6 +984,7 @@ static void cover_poll_start(void);
 static void prefetch_next_cover(void);
 static void cover_fx_cancel_pending(void); // cover slide, below
 static void backdrop_fx_finalize(void);	   // backdrop arrival, below
+static void backdrop_commit_canonical(void); // ... and its landing, below
 
 // With artwork loaded the controls sit on the always-dark blurred backdrop,
 // so the chrome -- titles, clocks, transport glyphs, the chevron -- must be
@@ -3525,14 +3527,21 @@ static void cover_highlight_sync(void) {
 // far side, proportional to the same displacement: a second artwork layer
 // beside the first, clipped by the panel, loaded once per gesture through
 // the coverloader's neighbour job and dropped the moment the gesture
-// resolves another way. On commit both sleeves ride to their places (the
-// neighbour to the centre) and the backdrop's own second layer rides with
-// them, so when the player's decode lands it swaps under a sleeve already
-// centred instead of popping in over a placeholder. Without a neighbour
-// ready -- end of the queue, a stream, a decode too slow for the finger --
-// everything above is exactly as it was. The backdrop crossfade below
-// (held_backdrop) runs on every track change while gestures are on,
-// buttons included; in Metro layout there is no backdrop to animate.
+// resolves another way. The backdrop pages ride with the sleeves in the
+// same displacement and the same frame: the outgoing backdrop layer moves
+// by the cover's x and the incoming one sits one backdrop width past it,
+// so the two pages are adjacent at every instant -- no static block of the
+// old backdrop between the cover's seam and the new backdrop's, and no
+// strip of panel colour where a page has moved away. On commit both
+// sleeves and both backdrop pages ride to their places in one animation
+// (the neighbour to the centre), so when the player's decode lands it
+// swaps under a sleeve already centred instead of popping in over a
+// placeholder. When no neighbour was ready the sleeve's slide-out holds,
+// and the decode's arrival slides the new sleeve in over the two backdrop
+// pages in that same single animation and duration: the cover and its
+// backdrop never run on separate clocks. Without a neighbour ready and no
+// decode in flight everything above is exactly as it was. In Metro layout
+// there is no backdrop to animate.
 // ---------------------------------------------------------------------------
 #define COVER_FX_DRAG_RESIST_NUM 35
 #define COVER_FX_DRAG_RESIST_DEN 100
@@ -3543,7 +3552,6 @@ static void cover_highlight_sync(void) {
 #define COVER_FX_IN_MS 200
 #define COVER_FX_IN_PX 100
 #define COVER_FX_COMMIT_MS 190 // neighbour already in frame: ride both home
-#define BACKDROP_FX_MS 280	   // the incoming backdrop's fade/slide over the held one
 
 typedef struct {
 	lv_obj_t *obj;
@@ -3552,6 +3560,8 @@ typedef struct {
 	int32_t from_x2, to_x2;
 	lv_obj_t *obj3; // the neighbour backdrop, riding with them
 	int32_t from_x3, to_x3;
+	lv_obj_t *obj4; // the outgoing backdrop page, riding the other way
+	int32_t from_x4, to_x4;
 	unsigned epoch;
 	bool active;
 	bool hold;	   // slide-out: keep the last frame until the new cover lands
@@ -3570,6 +3580,10 @@ static bool cover_fx_preview; // the pending gesture carries a neighbour layer
 static bool cover_fx_preview_land_pending; // the decode landed mid-ride: swap at the end of it
 static bool cover_fx_preview_promoted;	   // the landed buffers are the neighbour's own, moved, not a second decode
 static bool cover_neighbour_promote;	   // reload skipped its decode: the poll promotes the neighbour instead
+static int cover_fx_step_dir = 1;	   // direction the prev/next step that changed track went (+1 next)
+static int cover_fx_refresh_dir = 1; // ... consumed by the refresh it set off, for its arrival slide
+static bool cover_fx_refresh_stepped; // refresh_cover() asked for the load now in flight
+static bool cover_fx_load_stepped;	// ... and that load is the one landing (a direct reload is not)
 
 // The neighbour a drag is heading to: loaded once, shown beside the current
 // sleeve, freed as soon as the gesture goes snapback, a land swaps it out,
@@ -3629,7 +3643,9 @@ static void cover_fx_reset_all(void) {
 	cover_fx_reset_obj(studio_cover_next);
 	if (!backdrop_fx_active) { // the backdrop arrival owns those layers while it runs
 		cover_fx_reset_obj(backdrop_next);
+		cover_fx_reset_obj(backdrop_held);
 		cover_fx_reset_obj(studio_bg_next);
+		cover_fx_reset_obj(studio_bg);
 	}
 }
 
@@ -3637,6 +3653,19 @@ static void cover_fx_reset_all(void) {
 static lv_obj_t *cover_fx_next_art(void) { return layout_studio_now ? studio_cover_next : cover_next_img; }
 
 static lv_obj_t *cover_fx_next_backdrop(void) { return layout_studio_now ? studio_bg_next : backdrop_next; }
+
+// The outgoing backdrop's own page: Studio's full-screen surface itself, or
+// the held layer over the controls block (whose background image cannot be
+// translated). Both ride by the cover's displacement, like the sleeves.
+static lv_obj_t *cover_fx_old_backdrop(void) { return layout_studio_now ? studio_bg : backdrop_held; }
+
+static void backdrop_held_hide(void) {
+	if (!backdrop_held) {
+		return;
+	}
+	cover_fx_reset_obj(backdrop_held);
+	lv_obj_set_hidden(backdrop_held, true);
+}
 
 // How far apart the two sleeves ride: the outgoing one's width (Studio's is
 // the smaller square it draws).
@@ -3650,7 +3679,7 @@ static int32_t cover_fx_art_spacing(void) {
 }
 
 static void backdrop_next_hide(void) {
-	lv_obj_t *const layers[] = {backdrop_next, studio_bg_next};
+	lv_obj_t *const layers[] = {backdrop_next, studio_bg_next, backdrop_held};
 	for (size_t i = 0; i < sizeof(layers) / sizeof(layers[0]); i++) {
 		if (!layers[i]) {
 			continue;
@@ -3678,6 +3707,7 @@ static void neighbour_discard(void) {
 		lv_obj_set_hidden(studio_cover_next, true);
 	}
 	backdrop_next_hide();
+	cover_fx_reset_obj(studio_bg); // Studio's outgoing page rests at 0 with no neighbour out
 	coverloader_release_player_neighbour();
 	cover_free(&neighbour_cover);
 	cover_free(&neighbour_backdrop);
@@ -3686,7 +3716,10 @@ static void neighbour_discard(void) {
 
 // Places the neighbour sleeve and backdrop for outgoing displacement x:
 // the sleeve one spacing past the outgoing one, the backdrop one screen
-// past it, clipped at the panel edge until the finger carries them in.
+// past it, clipped at the panel edge until the finger carries them in. The
+// outgoing backdrop page takes the same x as the outgoing sleeve, so the
+// two backdrop pages meet where the two sleeves meet: no static block of
+// the old backdrop sits between the cover's seam and the new backdrop.
 static void neighbour_place(int32_t x) {
 	if (!neighbour_ready || !neighbour_active || backdrop_fx_active) {
 		return; // the backdrop arrival owns that layer until it lands
@@ -3715,6 +3748,27 @@ static void neighbour_place(int32_t x) {
 		lv_obj_set_style_opa(bd, LV_OPA_COVER, 0);
 		lv_obj_set_hidden(bd, false);
 		lv_obj_set_style_translate_x(bd, neighbour_dir * backdrop_w + x, 0);
+	}
+	// The outgoing page rides with the outgoing sleeve, same x: the pair
+	// of backdrop pages is adjacent exactly like the pair of sleeves. Only
+	// when the incoming page is showing too, exactly as commit/snapback
+	// gate it: with no neighbour backdrop the outgoing page moving would
+	// bare a strip at the trailing edge (Studio's panel colour, the
+	// controls block's elsewhere) for nothing to fill.
+	lv_obj_t *old = cover_fx_old_backdrop();
+	if (old && neighbour_backdrop.pixels && !metro_layout_now()) {
+		if (!layout_studio_now) {
+			const cover_image_t *shown = held_backdrop.pixels ? &held_backdrop
+										   : (current_backdrop.pixels ? &current_backdrop : NULL);
+			if (shown) {
+				lv_image_set_src(old, &shown->dsc);
+				lv_obj_set_style_opa(old, LV_OPA_COVER, 0);
+				lv_obj_set_hidden(old, false);
+			}
+		}
+		if (current_backdrop.pixels || held_backdrop.pixels) {
+			lv_obj_set_style_translate_x(old, x, 0);
+		}
 	}
 }
 
@@ -3855,6 +3909,9 @@ static void cover_fx_exec(void *var, int32_t v) {
 	if (fx->obj3) {
 		cover_fx_apply(fx->obj3, fx->from_x3 + (fx->to_x3 - fx->from_x3) * v / 1000);
 	}
+	if (fx->obj4) {
+		cover_fx_apply(fx->obj4, fx->from_x4 + (fx->to_x4 - fx->from_x4) * v / 1000);
+	}
 }
 
 // The decode landed: the canonical sleeve/backdrop now show the same
@@ -3863,6 +3920,7 @@ static void cover_fx_exec(void *var, int32_t v) {
 static void cover_fx_preview_swap(void) {
 	cover_fx_preview_land_pending = false;
 	cover_fx_preview = false;
+	backdrop_fx_active = false; // the canonical surfaces take over below
 	cover_fx_reset_all();
 	if (!layout_studio_now) {
 		lv_obj_set_style_bg_image_src(player_menu,
@@ -3882,10 +3940,12 @@ static void cover_fx_done(lv_anim_t *a) {
 	lv_obj_t *obj = fx->obj;
 	lv_obj_t *obj2 = fx->obj2;
 	lv_obj_t *obj3 = fx->obj3;
+	lv_obj_t *obj4 = fx->obj4;
 	bool preview = fx->preview;
 	fx->obj = NULL;
 	fx->obj2 = NULL;
 	fx->obj3 = NULL;
+	fx->obj4 = NULL;
 	if (fx->hold && cover_fx_preview_land_pending) {
 		// Landed while the ride was still running: now it is home, swap.
 		if (cover_fx_deferred) {
@@ -3906,9 +3966,16 @@ static void cover_fx_done(lv_anim_t *a) {
 	cover_fx_reset_obj(obj);
 	cover_fx_reset_obj(obj2);
 	cover_fx_reset_obj(obj3);
+	cover_fx_reset_obj(obj4);
 	if (preview) {
 		cover_fx_preview = false;
 		neighbour_discard(); // snapback done: the neighbour goes back off stage
+	} else if (obj3 && backdrop_fx_active) {
+		// The arrival slide is home: the canonical surfaces take the new
+		// backdrop in this same callback and the pages go away.
+		backdrop_fx_active = false;
+		backdrop_commit_canonical();
+		backdrop_next_hide();
 	}
 }
 
@@ -3918,11 +3985,12 @@ static void cover_fx_anim_cancel(void) {
 	cover_fx_anim.obj = NULL;
 	cover_fx_anim.obj2 = NULL;
 	cover_fx_anim.obj3 = NULL;
+	cover_fx_anim.obj4 = NULL;
 	cover_fx_anim.preview = false;
 }
 
 static void cover_fx_start3(lv_obj_t *obj, int32_t to_x, lv_obj_t *obj2, int32_t to_x2, lv_obj_t *obj3,
-							int32_t to_x3, uint32_t ms, bool preview) {
+							int32_t to_x3, lv_obj_t *obj4, int32_t to_x4, uint32_t ms, bool preview) {
 	if (!obj) {
 		return;
 	}
@@ -3936,6 +4004,9 @@ static void cover_fx_start3(lv_obj_t *obj, int32_t to_x, lv_obj_t *obj2, int32_t
 	cover_fx_anim.obj3 = obj3;
 	cover_fx_anim.from_x3 = obj3 ? lv_obj_get_style_translate_x(obj3, 0) : 0;
 	cover_fx_anim.to_x3 = to_x3;
+	cover_fx_anim.obj4 = obj4;
+	cover_fx_anim.from_x4 = obj4 ? lv_obj_get_style_translate_x(obj4, 0) : 0;
+	cover_fx_anim.to_x4 = to_x4;
 	cover_fx_anim.epoch = cover_fx_epoch;
 	cover_fx_anim.active = true;
 	cover_fx_anim.hold = false;
@@ -3953,7 +4024,7 @@ static void cover_fx_start3(lv_obj_t *obj, int32_t to_x, lv_obj_t *obj2, int32_t
 }
 
 static void cover_fx_start(lv_obj_t *obj, int32_t to_x, uint32_t ms) {
-	cover_fx_start3(obj, to_x, NULL, 0, NULL, 0, ms, false);
+	cover_fx_start3(obj, to_x, NULL, 0, NULL, 0, NULL, 0, ms, false);
 }
 
 static void cover_fx_cancel_pending_ex(bool keep_preview) {
@@ -3995,8 +4066,13 @@ static bool cover_fx_commit(int dir) {
 			if (keep) {
 				lv_obj_t *bd = cover_fx_next_backdrop();
 				bool bd_shown = bd && neighbour_backdrop.pixels && !lv_obj_is_hidden(bd);
+				lv_obj_t *old = cover_fx_old_backdrop();
+				bool old_shown = bd_shown && old && !metro_layout_now() &&
+								 (current_backdrop.pixels || held_backdrop.pixels) &&
+								 (layout_studio_now || !lv_obj_is_hidden(old));
 				cover_fx_start3(art, -dir * cover_fx_art_spacing(), cover_fx_next_art(), 0,
-								bd_shown ? bd : NULL, 0, COVER_FX_COMMIT_MS, true);
+								bd_shown ? bd : NULL, 0, old_shown ? old : NULL,
+								-dir * backdrop_w, COVER_FX_COMMIT_MS, true);
 			} else {
 				cover_fx_start(art, -dir * COVER_FX_OUT_PX, COVER_FX_OUT_MS);
 			}
@@ -4057,8 +4133,74 @@ static void cover_fx_snapback(void) {
 	lv_obj_t *next = neighbour_ready ? cover_fx_next_art() : NULL;
 	lv_obj_t *bd = cover_fx_next_backdrop();
 	bool bd_shown = next && bd && neighbour_backdrop.pixels && !lv_obj_is_hidden(bd);
+	lv_obj_t *old = cover_fx_old_backdrop();
+	bool old_shown = bd_shown && old && !metro_layout_now() &&
+					 (current_backdrop.pixels || held_backdrop.pixels) &&
+					 (layout_studio_now || !lv_obj_is_hidden(old));
 	cover_fx_start3(art, 0, next, neighbour_dir * cover_fx_art_spacing(), bd_shown ? bd : NULL,
-					neighbour_dir * backdrop_w, COVER_FX_SNAP_MS, next != NULL);
+					neighbour_dir * backdrop_w, old_shown ? old : NULL, 0, COVER_FX_SNAP_MS,
+					next != NULL);
+}
+
+// The arrival slide, shared by a committed swipe's late decode and by a
+// button/auto step (no swipe pending): one animation, one duration, one
+// easing drives the sleeve in from dir * COVER_FX_IN_PX, the incoming
+// backdrop page in from dir * backdrop_w and the outgoing backdrop page
+// out to -dir * backdrop_w, so sleeve and backdrop pages are adjacent at
+// every progress value and land in the same frame. With no backdrop
+// arrival pending (same picture, no artwork, gestures off) it is exactly
+// the old sleeve-only slide. The caller has already assigned the new
+// picture to current_backdrop; while the arrival runs the canonical
+// surfaces keep showing the held one (backdrop_fx_active), and
+// cover_fx_done() commits them at the end of the slide.
+static void cover_fx_slide_in(bool has_cover, int dir) {
+	bool arrival = backdrop_fx_active && held_backdrop.pixels && current_backdrop.pixels &&
+				   !metro_layout_now();
+	cover_fx_reset_all();
+	if (cover_fx_preview) {
+		cover_fx_preview = false;
+		neighbour_discard();
+	}
+	lv_obj_t *bd = NULL;
+	lv_obj_t *bd_old = NULL;
+	if (arrival) {
+		bd = cover_fx_next_backdrop();
+		bd_old = cover_fx_old_backdrop();
+		if (bd_old && !layout_studio_now) {
+			lv_image_set_src(bd_old, &held_backdrop.dsc);
+			lv_obj_set_style_opa(bd_old, LV_OPA_COVER, 0);
+			lv_obj_set_hidden(bd_old, false);
+		}
+		if (bd_old) {
+			cover_fx_apply(bd_old, 0);
+		}
+		if (bd) {
+			lv_image_set_src(bd, &current_backdrop.dsc);
+			lv_obj_set_style_opa(bd, LV_OPA_COVER, 0);
+			cover_fx_apply(bd, dir * backdrop_w);
+			lv_obj_set_hidden(bd, false);
+			if (layout_studio_now && studio_bg) {
+				lv_obj_move_to_index(bd, lv_obj_get_index(studio_bg) + 1);
+			}
+		} else { // nowhere to arrive on: land the canonical surfaces now
+			bd_old = NULL;
+			backdrop_fx_active = false;
+			backdrop_commit_canonical();
+			backdrop_next_hide();
+		}
+	}
+	lv_obj_t *target = has_cover ? cover_fx_art() : cover_fx_placeholder();
+	if (!target) {
+		if (arrival) {
+			backdrop_fx_active = false;
+			backdrop_commit_canonical();
+			backdrop_next_hide();
+		}
+		return;
+	}
+	cover_fx_apply(target, dir * COVER_FX_IN_PX);
+	cover_fx_start3(target, 0, NULL, 0, bd, 0, bd_old, bd_old ? -dir * backdrop_w : 0, COVER_FX_IN_MS,
+					false);
 }
 
 static void cover_fx_land(bool has_cover) {
@@ -4089,66 +4231,38 @@ static void cover_fx_land(bool has_cover) {
 			cover_fx_preview = false;
 			neighbour_discard();
 		}
+		if (backdrop_fx_active) {
+			backdrop_fx_active = false;
+			backdrop_commit_canonical();
+			backdrop_next_hide();
+		}
 		return;
 	}
 	if (seamless) {
 		cover_fx_preview_swap();
 		return;
 	}
-	cover_fx_reset_all();
-	if (cover_fx_preview) {
-		cover_fx_preview = false;
-		neighbour_discard();
-	}
-	if (has_cover) {
-		lv_obj_t *art = cover_fx_art();
-		if (!art) {
-			return;
-		}
-		cover_fx_apply(art, dir * COVER_FX_IN_PX);
-		cover_fx_start(art, 0, COVER_FX_IN_MS);
-	} else {
-		lv_obj_t *ph = cover_fx_placeholder();
-		if (!ph) {
-			return;
-		}
-		cover_fx_apply(ph, dir * COVER_FX_IN_PX);
-		cover_fx_start(ph, 0, COVER_FX_IN_MS);
-	}
+	cover_fx_slide_in(has_cover, dir);
 }
 
 // ---------------------------------------------------------------------------
-// Backdrop arrival: the incoming blurred backdrop on its own layer, fading
-// (and, on a committed swipe, sliding) in over the held previous one.
+// Backdrop arrival: the incoming blurred backdrop on its own layer,
+// sliding in beside the outgoing page. There is no backdrop animation of
+// its own any more: the arrival rides the cover animation above (its
+// third/fourth objects), so sleeve and backdrop pages share one clock,
+// one duration and one easing in drag, commit, snapback and land alike,
+// and backdrop_fx_active only marks that the arrival slide owns the
+// backdrop layers until cover_fx_done() commits them.
 //
 // The previous backdrop is kept -- current_backdrop moved into
 // held_backdrop -- from the moment its track goes away until the new one
-// has arrived on top of it, so a track change crossfades instead of
-// flashing to the plain panel colour while the decode runs. Only with
-// gestures on, only outside Metro layout (which has no backdrop at all),
-// and never under the lyrics page, which dresses the same surfaces itself.
-// At the end of the ride the canonical surfaces take the new picture, the
-// layer goes away and the held buffer is freed: two backdrops at most, and
-// only while they overlap.
+// has arrived beside it, so a track change never flashes to the plain
+// panel colour while the decode runs. Only with gestures on, only outside
+// Metro layout (which has no backdrop at all), and never under the lyrics
+// page, which dresses the same surfaces itself. At the end of the slide
+// the canonical surfaces take the new picture, the layers go away and the
+// held buffer is freed: two backdrops at most, and only while they overlap.
 // ---------------------------------------------------------------------------
-typedef struct {
-	lv_obj_t *obj;
-	int32_t from_x, to_x;
-	unsigned epoch;
-	bool active;
-} backdrop_fx_anim_t;
-
-static backdrop_fx_anim_t backdrop_fx_anim;
-static unsigned backdrop_fx_epoch;
-
-static void backdrop_fx_exec(void *var, int32_t v) {
-	backdrop_fx_anim_t *fx = (backdrop_fx_anim_t *)var;
-	if (!fx->obj || fx->epoch != backdrop_fx_epoch) {
-		return;
-	}
-	lv_obj_set_style_translate_x(fx->obj, fx->from_x + (fx->to_x - fx->from_x) * v / 1000, 0);
-	lv_obj_set_style_opa(fx->obj, (lv_opa_t)(v * LV_OPA_COVER / 1000), 0);
-}
 
 // Points both canonical surfaces at the new backdrop and drops the held one.
 static void backdrop_commit_canonical(void) {
@@ -4159,110 +4273,54 @@ static void backdrop_commit_canonical(void) {
 		lv_image_set_src(studio_bg, current_backdrop.pixels ? &current_backdrop.dsc : NULL);
 		lv_obj_set_hidden(studio_bg, current_backdrop.pixels == NULL);
 	}
+	cover_fx_reset_obj(studio_bg); // its last ride ends wherever it ended
+	backdrop_held_hide();
 	cover_free(&held_backdrop);
 }
 
-static void backdrop_fx_done(lv_anim_t *a) {
-	(void)a;
-	backdrop_fx_anim_t *fx = &backdrop_fx_anim;
-	fx->active = false;
-	backdrop_fx_active = false;
-	if (!fx->obj || fx->epoch != backdrop_fx_epoch) {
-		return;
-	}
-	fx->obj = NULL;
-	backdrop_commit_canonical();
-	backdrop_next_hide();
-}
-
-static void backdrop_fx_anim_cancel(void) {
-	lv_anim_delete(&backdrop_fx_anim, backdrop_fx_exec);
-	backdrop_fx_anim.active = false;
-	backdrop_fx_anim.obj = NULL;
-	backdrop_fx_active = false;
-	backdrop_fx_epoch++;
-}
-
 // Ends an arrival in place: the canonical surfaces take the incoming
-// picture at full opacity and the layer goes away. The takeover point
-// for whoever owns these layers next (a drag, a committed ride, the
-// lyrics page): the picture does not change, only its fade finishes
-// early, and no other animation is writing the layer afterwards.
+// picture and the layers go away. The takeover point for whoever owns
+// these layers next (a drag, a committed ride, the lyrics page): the
+// picture does not change, only the slide finishes early, and no other
+// animation is writing the layers afterwards.
 static void backdrop_fx_finalize(void) {
-	if (!backdrop_fx_active && !backdrop_fx_anim.obj) {
+	if (!backdrop_fx_active) {
 		return;
 	}
-	backdrop_fx_anim_cancel();
+	cover_fx_anim_cancel();
+	backdrop_fx_active = false;
 	backdrop_commit_canonical();
 	backdrop_next_hide();
 }
 
-// Stops a ride in flight without touching the held picture: the caller
-// repoints the canonical surfaces (a reload moves the current backdrop
-// into held) or clears them (Metro), so the layer only has to go away.
+// Stops an arrival in flight without touching the canonical pictures: the
+// caller repoints the canonical surfaces (a reload moves the current
+// backdrop into held) or clears them (Metro), so the layers only have to
+// go away and the sleeve the arrival was carrying home is put back.
 static void backdrop_fx_cancel(void) {
-	backdrop_fx_anim_cancel();
-	backdrop_next_hide();
-}
-
-// `from_x` is where the layer starts: a screenful to the side on a swipe,
-// centred (a plain fade) on a button or auto-advance change.
-static void backdrop_fx_start(int32_t from_x) {
-	lv_obj_t *obj = cover_fx_next_backdrop();
-	if (!obj || !current_backdrop.pixels || metro_layout_now()) {
-		backdrop_commit_canonical();
+	if (!backdrop_fx_active) {
 		return;
 	}
-	// Single owner: a drag preview on this same layer (the cover ride's
-	// third object, or the neighbour layers held centred/static) ends
-	// here, in this same callback, before the arrival writes the layer
-	// -- the two animations never run against each other and the layer
-	// is never repointed under a running ride. Cancelling the cover
-	// ride and discarding the neighbour hides the layer and frees its
-	// buffers; the canonical sleeve/backdrop for this track are already
-	// assigned and centred, and cover_fx_land() (called right after
-	// this, in the same poll) resets and slides the sleeve in, so
-	// nothing pops between the preview and the canonical pictures.
+	lv_obj_t *obj = cover_fx_anim.obj;
 	cover_fx_anim_cancel();
-	cover_fx_epoch++;
-	if (cover_fx_preview || neighbour_ready || neighbour_active || neighbour_requested) {
-		cover_fx_preview = false;
-		cover_fx_preview_land_pending = false;
-		neighbour_discard();
+	if (obj) {
+		cover_fx_reset_obj(obj);
 	}
-	cover_fx_reset_all();
+	backdrop_fx_active = false;
+	cover_fx_reset_obj(studio_bg);
 	backdrop_next_hide();
-	backdrop_fx_anim_cancel();
-	backdrop_fx_anim.obj = obj;
-	backdrop_fx_anim.from_x = from_x;
-	backdrop_fx_anim.to_x = 0;
-	backdrop_fx_anim.epoch = backdrop_fx_epoch;
-	backdrop_fx_anim.active = true;
-	backdrop_fx_active = true;
-
-	lv_image_set_src(obj, &current_backdrop.dsc);
-	lv_obj_set_style_opa(obj, LV_OPA_TRANSP, 0);
-	lv_obj_set_style_translate_x(obj, from_x, 0);
-	lv_obj_set_hidden(obj, false);
-	if (layout_studio_now && studio_bg) {
-		lv_obj_move_to_index(obj, lv_obj_get_index(studio_bg) + 1);
-	}
-
-	lv_anim_t a;
-	lv_anim_init(&a);
-	lv_anim_set_var(&a, &backdrop_fx_anim);
-	lv_anim_set_exec_cb(&a, backdrop_fx_exec);
-	lv_anim_set_values(&a, 0, 1000);
-	lv_anim_set_duration(&a, BACKDROP_FX_MS);
-	lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-	lv_anim_set_completed_cb(&a, backdrop_fx_done);
-	lv_anim_start(&a);
 }
 
 // Throws away what is on screen and asks for the artwork of `filepath`. The
 // half of refresh_cover() that runs once it is known that the picture really is
 // changing.
 static void reload_cover_now(const char *filepath) {
+	// Whether the load landing from here may slide in on arrival: only one
+	// a refresh_cover() set off (a step, a button, an auto-advance). A
+	// direct reload -- a layout crossing re-asking for the same track --
+	// lands in place instead, and takes the stepped flag with it either way.
+	cover_fx_load_stepped = cover_fx_refresh_stepped;
+	cover_fx_refresh_stepped = false;
 	if (cover_release_cb) {
 		cover_release_cb();
 	}
@@ -4287,10 +4345,13 @@ static void reload_cover_now(const char *filepath) {
 	// too: until the new one is made they are on a plain dark page.
 	lyrics_bg_forget();
 
-	// The outgoing backdrop is held on screen while the next one decodes
-	// (see backdrop_fx_start), unless there is nothing to hold or nothing
-	// to arrive over it -- gestures off, Metro, the lyrics page over the
-	// same surfaces -- in which case it goes away as it always did.
+	// The outgoing backdrop is held on screen while the next one decodes,
+	// unless there is nothing to hold or nothing to arrive over it --
+	// gestures off, Metro, the lyrics page over the same surfaces -- in
+	// which case it goes away as it always did. The held layer (and
+	// Studio's surface) are repointed at the moved buffer in this same
+	// breath and put back at rest: a layer still carrying a finished
+	// ride's displacement must not shift the held picture while it waits.
 	bool hold_backdrop = player_swipe_gestures() && !metro_layout_now() && lyrics_progress == 0 &&
 						 filepath && filepath[0] && current_backdrop.pixels;
 	if (hold_backdrop) {
@@ -4300,11 +4361,21 @@ static void reload_cover_now(const char *filepath) {
 		held_backdrop.dsc.data = held_backdrop.pixels;
 		if (!layout_studio_now) {
 			lv_obj_set_style_bg_image_src(player_menu, &held_backdrop.dsc, 0);
+			if (backdrop_held) {
+				lv_image_set_src(backdrop_held, &held_backdrop.dsc);
+				lv_obj_set_style_opa(backdrop_held, LV_OPA_COVER, 0);
+				lv_obj_set_hidden(backdrop_held, false);
+			}
+			cover_fx_reset_obj(backdrop_held);
+		} else {
+			cover_fx_reset_obj(studio_bg);
 		}
 	} else {
 		cover_free(&held_backdrop);
 		cover_free(&current_backdrop);
 		lv_obj_set_style_bg_image_src(player_menu, NULL, 0);
+		backdrop_held_hide(); // whatever it pointed at is gone now
+		cover_fx_reset_obj(studio_bg);
 		if (layout_studio_now && studio_bg) {
 			lv_image_set_src(studio_bg, NULL); // Studio's points at the backdrop freed above
 		}
@@ -4416,6 +4487,9 @@ static void refresh_cover(const char *filepath) {
 		return;
 
 	cover_refresh_seq++;
+	cover_fx_refresh_dir = cover_fx_step_dir; // this refresh's arrival, if any, slides this way
+	cover_fx_step_dir = 1;
+	cover_fx_refresh_stepped = true; // the load this refresh sets off may slide on landing
 	if (cover_fx_pending) {
 		if (cover_fx_expect_refresh) {
 			cover_fx_expect_refresh = false;
@@ -4462,6 +4536,7 @@ static void apply_cover_id_result(void) {
 	// The same picture: the cover, the backdrop, the sleeve colour and the
 	// chrome all stay exactly as they are. This is the whole point.
 	if (id != 0 && id == cover_shown_id) {
+		cover_fx_refresh_stepped = false; // no load follows: nothing may slide on a later one
 		if (cover_fx_pending) {
 			cover_fx_land(true); // same sleeve: bring it back in from the other side
 		}
@@ -4488,6 +4563,7 @@ static void apply_cover_result(void) {
 	bool has_cover = false;
 	bool promoted = false;		// the buffers are the neighbour's own, moved -- no decode result
 	bool reused_centred = false; // ...and it was centred for this track: no backdrop arrival
+	bool stepped = false;		 // this landing load came from a refresh_cover() step
 
 	if (cover_neighbour_promote) {
 		// reload_cover_now() skipped its decode because this neighbour
@@ -4524,6 +4600,8 @@ static void apply_cover_result(void) {
 		}
 	}
 	cover_request_outstanding = false;
+	stepped = cover_fx_load_stepped; // consumed by this landing, whatever it turns out to be
+	cover_fx_load_stepped = false;
 
 	// The race the other way: the neighbour landed while the player's own
 	// decode was running, so both exist for this track now. Free the
@@ -4616,18 +4694,36 @@ static void apply_cover_result(void) {
 									  strcmp(neighbour_path, cover_shown_path) == 0);
 			if (neighbour_centred) {
 				lv_obj_set_style_bg_image_src(player_menu, &current_backdrop.dsc, 0);
+				backdrop_held_hide();
 				cover_free(&held_backdrop);
 			} else if (held_backdrop.pixels && player_swipe_gestures() && !metro_layout_now() &&
 					   lyrics_progress == 0) {
-				// Over the held backdrop, on its own layer: sliding in on a
-				// committed swipe, a plain fade on any other track change.
-				backdrop_fx_start(cover_fx_pending ? cover_fx_pending_dir * backdrop_w : 0);
+				// The arrival slide owns the backdrop layers from here:
+				// no animation starts yet -- cover_fx_land() below (a
+				// committed swipe) or the same slide with no morph (a
+				// button/auto step) starts it in this same callback, in
+				// one animation with the sleeve. Until it commits, the
+				// canonical surfaces keep showing the held backdrop.
+				// A drag preview on these layers, if any is still up,
+				// ended with this decode: cancelling its ride and
+				// discarding the neighbour here, before anything writes
+				// the layers again, keeps a single owner.
+				cover_fx_anim_cancel();
+				cover_fx_epoch++;
+				if (cover_fx_preview || neighbour_ready || neighbour_active || neighbour_requested) {
+					cover_fx_preview = false;
+					cover_fx_preview_land_pending = false;
+					neighbour_discard();
+				}
+				backdrop_fx_active = true;
 			} else {
 				cover_free(&held_backdrop);
+				backdrop_held_hide();
 				lv_obj_set_style_bg_image_src(player_menu, &current_backdrop.dsc, 0);
 			}
 		} else {
 			cover_free(&held_backdrop);
+			backdrop_held_hide();
 			if (!layout_studio_now) {
 				lv_obj_set_style_bg_image_src(player_menu, NULL, 0);
 			}
@@ -4658,6 +4754,7 @@ static void apply_cover_result(void) {
 		if (!layout_studio_now) {
 			lv_obj_set_style_bg_image_src(player_menu, NULL, 0);
 		}
+		backdrop_fx_active = false;
 		backdrop_next_hide();
 	}
 	bar_over_player_update();
@@ -4674,6 +4771,20 @@ static void apply_cover_result(void) {
 	}
 	if (cover_fx_pending) {
 		cover_fx_land(has_cover);
+	} else if (backdrop_fx_active && has_cover) {
+		if (stepped) {
+			// No swipe morph to land: a button or auto-advance step. Its
+			// arrival slides in with the sleeve, in the step's direction,
+			// in the same single animation.
+			cover_fx_slide_in(true, cover_fx_refresh_dir);
+		} else {
+			// Not a step: a layout crossing (or backdrop rebuild) re-asked
+			// for this same track by a direct reload, which never captured
+			// a direction. Land in place -- no sleeve slide, no stale dir.
+			backdrop_fx_active = false;
+			backdrop_commit_canonical();
+			backdrop_next_hide();
+		}
 	}
 	if (promoted && !cover_fx_preview_land_pending && !backdrop_fx_active) {
 		// No gesture land owns the tidy (a button/auto change, or the
@@ -5631,9 +5742,12 @@ static bool live_step(int step) {
 }
 
 void player_screen_prev(void) {
+	cover_fx_step_dir = -1;
 	if (live_step(-1)) {
+		cover_fx_step_dir = 1; // connecting/stuck: no refresh consumed the -1; clear it
 		return;
 	}
+	cover_fx_step_dir = 1; // a live step consumed it; the steps below set their own
 
 	device_state_t state;
 	device_state_get(&state);
@@ -5654,6 +5768,7 @@ void player_screen_prev(void) {
 	if (state.progress_current_secs > 3.0) {
 		device_state_seek(0); // far enough in -> restart current track
 	} else if (device_state_prev(NULL, 0)) {
+		cover_fx_step_dir = -1;
 		refresh_now_playing(); // near the start -> go to previous track
 	} else {
 		device_state_seek(0); // no queue -> just restart
@@ -5663,6 +5778,7 @@ void player_screen_prev(void) {
 }
 
 void player_screen_next(void) {
+	cover_fx_step_dir = 1;
 	if (live_step(1)) {
 		return;
 	}
@@ -6799,16 +6915,34 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_style_pad_gap(player_menu, menu_gap, 0);
 	lv_obj_set_scrollable(player_menu, false);
 
-	// The incoming backdrop's own layer: first child, so behind every
-	// control, over the panel's blurred background. Hidden until a track
-	// change rides it in (backdrop_fx_start); taking no presses.
+	// The backdrop pages: the outgoing one's layer first, then the
+	// incoming one's, both behind every control, over the panel's blurred
+	// background. Hidden until a track change rides them. A child's
+	// coordinates are relative to the parent's content area, so at (0, 0)
+	// a layer this size sits pad_left/pad_top inside the panel and leaves
+	// a strip of the panel's own colour along the top and left edges --
+	// the fixed seam between the cover and the blurred background. Offset
+	// by padding and border, the layers pixel-coincide with the panel box
+	// and with the canonical background image when at rest.
+	int32_t bd_dx = -(lv_obj_get_style_pad_left(player_menu, 0) +
+					  lv_obj_get_style_border_width(player_menu, 0));
+	int32_t bd_dy = -(lv_obj_get_style_pad_top(player_menu, 0) +
+					  lv_obj_get_style_border_width(player_menu, 0));
+	backdrop_held = lv_image_create(player_menu);
+	lv_obj_set_ignore_layout(backdrop_held, true);
+	lv_obj_set_size(backdrop_held, backdrop_w, backdrop_h);
+	lv_obj_set_pos(backdrop_held, bd_dx, bd_dy);
+	lv_image_set_inner_align(backdrop_held, LV_IMAGE_ALIGN_COVER);
+	lv_obj_set_clickable(backdrop_held, false);
+	lv_obj_set_hidden(backdrop_held, true);
+
 	backdrop_next = lv_image_create(player_menu);
 	lv_obj_set_ignore_layout(backdrop_next, true);
 	lv_obj_set_size(backdrop_next, backdrop_w, backdrop_h);
-	lv_obj_set_pos(backdrop_next, 0, 0);
+	lv_obj_set_pos(backdrop_next, bd_dx, bd_dy);
 	lv_image_set_inner_align(backdrop_next, LV_IMAGE_ALIGN_COVER);
 	lv_obj_set_clickable(backdrop_next, false);
-	lv_obj_set_style_opa(backdrop_next, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_opa(backdrop_next, LV_OPA_COVER, 0);
 	lv_obj_set_hidden(backdrop_next, true);
 
 	// Track info: the text on the left, the star and the format on the right.
