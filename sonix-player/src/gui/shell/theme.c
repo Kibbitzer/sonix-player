@@ -50,16 +50,18 @@ static theme_palette_t palette_light = {
 	.dark = false,
 };
 
-// Metro: pure black panes, accent blue #0078D7. `dark` stays true so every
+// Metro: Windows/Metro dark. Black canvas, dark-gray app chrome and bars
+// (#1D1D1D), slightly lighter cards/control boxes (#2B2B2B) and a lighter
+// pressed step (#3A3A3A). Accent blue #0078D7. `dark` stays true so every
 // dark-only affordance (knob rings, status bar) treats it as a dark theme.
-// The accent is fixed here and deliberately not overwritten by
-// theme_set_accent(), which only drives the dark/light palettes.
+// Both the accent and the palette are fixed: theme_set_accent() and the
+// dynamic tint only drive the dark/light palettes.
 static theme_palette_t palette_metro = {
 	.screen_bg = LV_COLOR_MAKE(0, 0, 0),
-	.surface = LV_COLOR_MAKE(10, 10, 10),
-	.surface_pressed = LV_COLOR_MAKE(31, 31, 31),
-	.panel = LV_COLOR_MAKE(0, 0, 0),
-	.cover_bg = LV_COLOR_MAKE(10, 10, 10),
+	.surface = LV_COLOR_MAKE(43, 43, 43),
+	.surface_pressed = LV_COLOR_MAKE(58, 58, 58),
+	.panel = LV_COLOR_MAKE(29, 29, 29),
+	.cover_bg = LV_COLOR_MAKE(29, 29, 29),
 	.text_primary = LV_COLOR_MAKE(255, 255, 255),
 	.text_secondary = LV_COLOR_MAKE(176, 176, 176),
 	.accent = LV_COLOR_MAKE(0, 120, 215),
@@ -166,7 +168,7 @@ static void rebuild_active(void) {
 								: theme_mode == THEME_MODE_METRO ? &palette_metro
 																: &palette_dark;
 
-	if (!dynamic_tint) {
+	if (!dynamic_tint || theme_mode == THEME_MODE_METRO) {
 		active = base;
 		return;
 	}
