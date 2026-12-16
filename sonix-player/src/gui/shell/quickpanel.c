@@ -1614,6 +1614,16 @@ static void refresh_audio_buttons(void) {
 	circle_button_set_on(gapless_btn, gapless);
 }
 
+// What is coloured by hand when the palette moves while the sheet is up: the
+// brightness fill and the active circles, neither of which lives in a shared
+// style. Called from the theme refresh; the poll covers the states themselves.
+static void refresh_theme_colours(void) {
+	if (brightness_slider) {
+		lv_obj_set_style_bg_color(brightness_slider, theme()->accent, LV_PART_INDICATOR);
+	}
+	refresh_audio_buttons();
+}
+
 // After a button has switched something: the circles repaint, and the page
 // under the sheet is told, since it may be the very page that setting lives on
 // and must not go on showing the old state. Pages that carry one of these
@@ -2526,5 +2536,6 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_timer_pause(poll_timer);
 
 	theme_register_refresh(refresh_now_playing_card);
+	theme_register_refresh(refresh_theme_colours);
 	main_menu_register_icon_refresh(refresh_now_playing_card);
 }
