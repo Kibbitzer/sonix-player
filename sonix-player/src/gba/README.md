@@ -85,10 +85,18 @@ G3 (robustness/perf) state:
 - RTC: the core exposes it (`rtc_frame_update` runs every frame) but
   the facade never sets a calendar, so games see the core's
   deterministic host-time base. Games that use RTC: **VERIFICAR**.
-- BIOS: the built-in SWI handling is partial (div SWIs emulated, the
-  rest fall into a zeroed BIOS buffer), so games waiting in IntrWait
-  or decompressing via BIOS SWIs can hang. HLE completeness and the
-  optional user BIOS path (never wired by the runtime): **VERIFICAR**.
+- BIOS: project-authored clean-room HLE (`core/bios_hle.c`, GBATEK
+  spec) covers the SWI set games boot with (SoftReset,
+  RegisterRamReset, Halt/Sleep, IntrWait/VBlankIntrWait, Div/DivArm,
+  Sqrt/ArcTan/ArcTan2, CpuSet/CpuFastSet, affine set, BitUnPack,
+  LZ77/Huff/RL/Diff decompressors, SoundBias), the IRQ vector
+  trampoline at 0x18 and the 0x03007FF8 flags word, on both the
+  interpreter and the MIPS dynarec. Verified on the host with a
+  synthetic SWI ROM (ARM+Thumb, conditional SWI, all decompressors)
+  and a Pokemon ROM reaching its title screen; an optional user BIOS
+  (path or `gba_bios.bin` beside the ROM) keeps the classic path.
+  Remaining **VERIFICAR**: dynarec HLE on device, affine/BitUnPack/
+  Huff edge layouts.
 - `make target` was not run in this worktree: `rockbox-toolchain/` is
   absent (`ls: cannot access 'rockbox-toolchain/bin/mipsel*'`) and the
   dry run (`make -n target`) first bootstraps it via
@@ -139,8 +147,8 @@ G4 (device/packaging) state, host-verified only:
 - Still needs a physical R1: 30 min of play (fps and RSS with 16/32 MB
   ROMs, audio underruns at 32768 to 44100 Hz, battery/thermal), touch
   with up to 5 fingers (the R1 contact count itself **VERIFICAR**),
-  RTC-using games, and BIOS-HLE-dependent games (IntrWait and
-  decompression SWIs).
+  RTC-using games, and BIOS-HLE-dependent games on the dynarec
+  (host interpreter verified; see PATCHES.md known limits).
 
 ## Pending TODOs / VERIFICAR
 
@@ -166,5 +174,5 @@ G4 (device/packaging) state, host-verified only:
   type (`gba_core_load/save_battery` in `gbacore.h`), one save-state slot
   bound to the ROM CRC32 and refused for other cartridges; RTC is wired
   internally with the deterministic time base (no calendar is ever set)
-  and BIOS SWI coverage is partial — both **VERIFICAR** with test games
-  that use them.
+  and BIOS HLE coverage is host-verified — both **VERIFICAR** on device
+  with test games that use them.

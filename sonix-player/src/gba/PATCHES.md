@@ -5,8 +5,9 @@ Upstream: <https://github.com/libretro/gpsp> at commit
 registers in LDM/STM ^"). Vendored under `core/`; `core/LICENSE` is the
 upstream `COPYING` file, verbatim.
 
-No vendored file is modified. Everything project-authored lives outside
-`core/` and is listed at the bottom.
+Vendored files were unmodified until the HLE BIOS work: the minimal
+patches that work needs are listed under "Vendored patches" below.
+Everything else project-authored lives outside `core/`.
 
 ## Licence audit (per file)
 
@@ -36,8 +37,11 @@ RetroArch-team statement in its header.
   only; the root location also satisfies `mips_stub.S`'s
   `#include "../gpsp_config.h"` via `-Isrc/gba/core`).
 - `bios_data.S`, `bios/` — embedded BIOS blob, no licence header. The core
-  boots the game directly (`selected_boot_mode = boot_game`) and emulates
-  BIOS SWIs (HLE); an optional user-supplied BIOS loads via `load_bios()`.
+  boots the game directly (`selected_boot_mode = boot_game`). BIOS SWIs
+  are handled by the project-authored clean-room HLE in `core/bios_hle.c`
+  (from the public GBATEK spec, no Nintendo code/data); an optional
+  user-supplied BIOS (`bios_path`, or `gba_bios.bin` beside the ROM)
+  loads via `load_bios()` and restores the classic 0x08 path.
 - `x86/`, `arm/` dynarecs, `3ds/`, `jni/`, `tests/`, `tools/`, upstream
   `Makefile*` — other arches/frontends; only `mips/` (MIPS32r2 LE o32
   dynarec) is kept.
@@ -62,9 +66,54 @@ RetroArch-team statement in its header.
 - `gbacore.cpp` facade integration and Makefile core rules — see the
   Makefile `GBA_CORE_*` lists; the host builds the interpreter, the target
   adds the MIPS dynarec.
+- `core/bios_hle.c` / `core/bios_hle.h` — project-authored HLE BIOS
+  (inside `core/` for linkage, not upstream code): SoftReset,
+  RegisterRamReset, Halt/Sleep, IntrWait/VBlankIntrWait, Div/DivArm,
+  Sqrt, ArcTan/ArcTan2, CpuSet/CpuFastSet, GetBiosChecksum,
+  BgAffineSet/ObjAffineSet, BitUnPack, LZ77UnCompWram/Vram,
+  HuffUnComp, RLUnCompWram/Vram, Diff8/16bitUnFilterWram/Vram,
+  SoundBias; unknown SWIs (incl. the 0x1B-0x27 sound-driver calls)
+  return safely and log once. The IRQ vector at 0x18 is a small
+  hand-assembled trampoline (push regs, load the handler from
+  0x03007FFC, `bx` it with r0 = IE&IF, return via `subs pc, lr, #4`);
+  `bios_hle_irq_raised()` ORs IE&IF into the BIOS flags word at
+  0x03007FF8 at raise time. VRAM decompressor variants emit buffered
+  16-bit stores (byte stores would duplicate across the halfword).
+
+## Vendored patches (minimal, HLE BIOS)
+
+- `core/common.h` — include `bios_hle.h`.
+- `core/cpu.cc` — interpreter ARM/Thumb SWI calls `bios_hle_swi()`
+  when HLE is active (after the ARM condition guard; flags preserved,
+  SoftReset goes to `arm_loop`); IRQ flag update in
+  `check_for_interrupts`/`check_and_raise_interrupts`; halt wake on
+  (IE&IF) regardless of IME/CPSR-I while halted; Thumb `POP {pc}`
+  interworking to ARM when the loaded PC is even (was: Thumb decode
+  continued at the ARM address).
+- `core/cpu_threaded.c` — SWI is not a block exit when HLE is active
+  (Div/DivArm keep their inline macros); other SWIs emit
+  `arm_swi_hle`/`thumb_swi_hle` with the SWI immediate.
+- `core/mips/mips_emit.h` — `arm_swi_hle`/`thumb_swi_hle` macros and
+  the `execute_swi_hle` declaration.
+- `core/mips/mips_stub.S` — `execute_swi_hle` stub (return PC + SWI
+  number in, `collapse_flags` + `save_registers`, C call, RAM-flush
+  on writes, halt via `cpu_sleep_loop`, resume via `lookup_pc`;
+  never the supervisor/LRsvc path) and fnptr entry 12.
+- `core/serial.c` — NORMAL-mode transfers with no peer handler (e.g.
+  the RFU-init poll under `SERIAL_MODE_SERIAL_POKE` on a padded
+  Pokemon ROM) now schedule the completion IRQ instead of never
+  firing it.
 
 ## Known limits
 
+- HLE BIOS: cycle costs are approximate (dynarec subtracts an estimate
+  from `REG_SAVE4`); Sleep is a Stop-mode approximation; BgAffineSet /
+  ObjAffineSet / BitUnPack / HuffUnComp follow GBATEK but are
+  best-effort on structured-field layouts; the dynarec Div macros keep
+  MIPS divide-by-zero semantics while the interpreter HLE returns
+  -1/dividend; dynarec HLE paths are **VERIFICAR** on device (no MIPS
+  toolchain here: `mips_stub.S` is clang-assembled for MIPS32r2 and
+  `cpu_threaded.c` syntax-checked, neither was run).
 - `gba_core_load_rom_data()` returns false: upstream `load_gamepak_raw`
   reads from a file only; a borrowed-buffer load needs a vendored patch.
 - Dynarec cache mapping, `cacheflush` and W^X on the target kernel;
