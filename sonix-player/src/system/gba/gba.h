@@ -4,31 +4,92 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Runtime skeleton for the Game Boy Advance emulator. See gba.c for the design
-// notes and TODO(G1) list. No UI calls these yet; every entry point is a stub
-// that reports "not available".
+// The running Game Boy Advance emulator: a thread producing frames, a
+// framebuffer to look at, ten buttons to press. Same contract as
+// src/system/gearboy/gearboy.h, over the gpSP core (src/gba/gbacore.h).
+//
+// Pacing comes from the audio, not from a clock. Each emulated frame
+// produces ~549 stereo samples at the native 32768 Hz; the runtime
+// resamples them (statefully, across frames) to the DAC's 44100 Hz and
+// writing them to an ALSA PCM opened with a short buffer blocks until
+// the card has consumed them, so video and sound cannot drift apart.
+// Without a PCM the loop paces itself with a ~16 ms sleep instead.
+//
+// The core emits RGB565 (see gbacore.h for the evidence), so there is
+// no colour conversion, only the 2x upscale to 480x320. That upscale
+// runs on the UI thread inside gba_present(), reading the small
+// 240x160 buffer the emulation thread has just finished; the
+// emulation thread copies each frame out of the core's single live
+// framebuffer into its own double buffer first, so it never writes
+// the buffer the UI is reading.
 
-// Panel framebuffer after the 2x upscale: 240x160 -> 480x320 RGB565.
 #define GBA_SCREEN_W 480
 #define GBA_SCREEN_H 320
 
 #define GBA_TITLE_MAX 128
 
-// Starts a game. False until the G1 runtime and real gpSP core exist.
+// Starts a game. `rom_path` is the file on the card, `title` the name
+// to show. False when the path is empty, a game is already running,
+// or memory for the buffers runs out. Stops music playback first: a
+// PCM has one writer.
 bool gba_start(const char *rom_path, const char *title);
 
-// Stops the emulation thread and frees its buffers. Safe when not running.
+// Stops the game: the thread ends, the battery save is flushed next
+// to the ROM, the core is destroyed and the buffers are freed. Safe
+// to call when nothing is running, and more than once. Anyone holding
+// the framebuffer (gba_screen()) must drop it before calling this.
 void gba_stop(void);
 
 bool gba_running(void);
 
-// Finished 480x320 RGB565 frame. NULL until a game is running.
+// The game did not start: the ROM does not load, or memory ran out.
+// False until that is known, since startup happens on the thread.
+bool gba_failed(void);
+
+// The running game's title, for the page. Empty when not running.
+const char *gba_title(void);
+
+// The framebuffer, 480x320 RGB565. NULL until a game is running.
+// Only the UI thread writes it, inside gba_present().
 const uint16_t *gba_screen(void);
 
-// Copies the latest finished frame into gba_screen() on the UI thread.
+// Takes the emulation thread's last finished frame and upscales it
+// 2x into the framebuffer above. Call from the UI thread, immediately
+// before invalidating. False when there is nothing to show yet.
 bool gba_present(void);
 
-// Button state as a mask of GBA_KEY_* (src/gba/gbacore.h).
+// Frames produced so far. The UI watches it to redraw only when
+// there is something new.
+uint32_t gba_frame_count(void);
+
+// All button states at once, as a mask of GBA_KEY_* (src/gba/gbacore.h).
+// Written by the UI/input side; the emulation thread copies the mask
+// into the core between frames, and only there.
 void gba_set_keys(uint16_t mask);
+
+// ---------------------------------------------------------------------------
+// Pausing, and what can be done while paused
+// ---------------------------------------------------------------------------
+
+// Stops emulation without tearing anything down: the thread stays
+// alive, the core stays in memory, the ROM stays loaded. The PCM
+// stays open and is fed silence, one frame at a time, which paces
+// the loop and keeps the DAC from underrunning. Pausing clears the
+// key mask, so no direction stays pressed behind a menu.
+void gba_set_paused(bool paused);
+bool gba_paused(void);
+
+// Saves or reloads machine state (the single slot, `<rom>.state1`
+// next to the ROM). Neither call does the work: they post a request
+// that the emulation thread services between frames while paused.
+// Call these with emulation paused.
+void gba_request_savestate(void);
+void gba_request_loadstate(void);
+
+// The outcome of the last request, once: reading it consumes it.
+//   0  nothing new
+//  +1  saved    +2  loaded
+//  -1  save failed    -2  load failed
+int gba_take_state_result(void);
 
 #endif /* GBA_H */
