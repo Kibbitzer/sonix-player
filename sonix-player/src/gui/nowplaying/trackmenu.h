@@ -10,6 +10,7 @@
 // and the details page (everything known about the playing file).
 extern lv_obj_t *queue_screen;
 extern lv_obj_t *details_screen;
+extern lv_obj_t *sleep_screen;
 
 void trackmenu_init(gui_config_t *cfg);
 

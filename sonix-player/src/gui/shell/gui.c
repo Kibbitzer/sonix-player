@@ -613,6 +613,7 @@ void gui_init(gui_config_t *cfg) {
 	lyricsearch_screen = lv_obj_create(NULL);
 	queue_screen = lv_obj_create(NULL);
 	details_screen = lv_obj_create(NULL);
+	sleep_screen = lv_obj_create(NULL);
 	wireless_screen = lv_obj_create(NULL);
 	streaming_screen = lv_obj_create(NULL);
 	radiopage_screen = lv_obj_create(NULL);
@@ -756,7 +757,7 @@ void gui_init(gui_config_t *cfg) {
 		devoptions_screen, processespage_screen, musicsettings_screen, powersettings_screen, appearance_screen,
 		language_screen,
 		medialist_screen,  medialist_tracks_screen, medialist_albums_screen, audiobooks_screen, audiobooksettings_screen,
-		queue_screen,	  chapters_screen,		 details_screen,   audiobookcontrols_screen,
+		queue_screen,	  chapters_screen,		 details_screen,   sleep_screen,		   audiobookcontrols_screen,
 		lyricsearch_screen,
 		wireless_screen,
 		wifisettings_screen,

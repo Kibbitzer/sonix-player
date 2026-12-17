@@ -33,6 +33,8 @@
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/tidalcache.h"
 #include "src/system/library/library.h"
+#include "src/system/playback/audiobook.h"
+#include "src/system/playback/sleeptimer.h"
 #include "src/system/playback/playlist.h"
 #include "src/system/core/utils.h"
 #include "src/system/device/system.h"
@@ -40,6 +42,7 @@
 
 lv_obj_t *queue_screen;
 lv_obj_t *details_screen;
+lv_obj_t *sleep_screen;
 
 // The queue is windowed like every other long list here: a fixed pool of row
 // widgets rides the scroll position, and each row looks up its title (one
@@ -1806,6 +1809,104 @@ static void open_album_cb(void *user) {
 	}
 }
 
+// The artist of the playing track, when there is a local one to open. Streams
+// have no artist page in the app yet, and an audiobook or podcast has no
+// artist at all, so the caller hides the entry instead of opening nothing.
+static bool local_artist_name(const device_state_t *state, char *out, size_t size) {
+	if (state->live || !state->current_file[0] || audiobook_is_playing()) {
+		return false;
+	}
+	if (podcastcache_is_episode(state->current_file) || qobuzcache_owns(state->current_file) ||
+		tidalcache_owns(state->current_file)) {
+		return false;
+	}
+	const char *artist = state->metadata.artist[0] ? state->metadata.artist : state->metadata.album_artist;
+	if (!artist[0]) {
+		return false;
+	}
+	snprintf(out, size, "%s", artist);
+	return true;
+}
+
+// "Go to artist": the artist's page in the local library, reached from the
+// player's menu. Backing out returns to the player, as Show album does.
+static void open_artist_cb(void *user) {
+	(void)user;
+
+	device_state_t state;
+	device_state_get(&state);
+	char artist[256];
+	if (!local_artist_name(&state, artist, sizeof(artist))) {
+		return;
+	}
+	if (!library_is_open()) {
+		gui_notify_no_card();
+		return;
+	}
+
+	player_sheet_close(false);
+	medialist_open_artist(artist);
+	if (!medialist_step_back_to_player()) {
+		switcher_set_player_return(medialist_artist_screen());
+	}
+}
+
+// The sleep timer for music, shared with Music settings and the control centre.
+// This page is the same pair of wheels: off or any length up to 23:59.
+static settingsrow_duration_t sleep_row;
+
+static void sleep_refresh(void) {
+	settingsrow_duration_expanded(&sleep_row, sleeptimer_enabled(SLEEPTIMER_MUSIC));
+	settingsrow_duration_repaint(&sleep_row);
+}
+
+static void sleep_toggle_cb(lv_event_t *e) {
+	(void)e;
+	sleeptimer_set_enabled(SLEEPTIMER_MUSIC, lv_obj_has_state(sleep_row.toggle, LV_STATE_CHECKED));
+	sleep_refresh();
+}
+
+static void sleep_wheel_cb(lv_event_t *e) {
+	(void)e;
+	sleeptimer_set_minutes(SLEEPTIMER_MUSIC, settingsrow_duration_minutes(&sleep_row));
+}
+
+static void sleep_loaded_cb(lv_event_t *e) {
+	(void)e;
+	settingsrow_duration_set_minutes(&sleep_row, sleeptimer_minutes(SLEEPTIMER_MUSIC));
+	sleep_refresh();
+}
+
+static void open_sleep_cb(void *user) {
+	(void)user;
+	player_sheet_close(false);
+	switch_screen(sleep_screen);
+	switcher_set_player_return(sleep_screen);
+}
+
+static void build_sleep_page(gui_config_t *cfg) {
+	lv_obj_t *container = settingsrow_page(sleep_screen, cfg, "sleep_timer");
+	settingsrow_title_corner_slots(settingsrow_page_title(sleep_screen), cfg, 0);
+
+	settingsrow_toggle_duration(container, "quickpanel_sleep_music", sleep_toggle_cb, sleep_wheel_cb, &sleep_row);
+	settingsrow_duration_set_minutes(&sleep_row, sleeptimer_minutes(SLEEPTIMER_MUSIC));
+	sleep_refresh();
+	theme_register_refresh(sleep_refresh);
+	lv_obj_add_event_cb(sleep_screen, sleep_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
+	lv_obj_add_event_cb(sleep_screen, sleep_loaded_cb, LV_EVENT_REFRESH, NULL);
+}
+
+// The menu entry shows the timer's state: the static name when off, otherwise
+// how much is left (or the chosen length when nothing is counting).
+static void sleep_menu_label(char *out, size_t size) {
+	if (!sleeptimer_enabled(SLEEPTIMER_MUSIC) || sleeptimer_minutes(SLEEPTIMER_MUSIC) <= 0) {
+		return;
+	}
+	int seconds = sleeptimer_remaining(SLEEPTIMER_MUSIC);
+	int minutes = seconds > 0 ? (seconds + 59) / 60 : sleeptimer_minutes(SLEEPTIMER_MUSIC);
+	snprintf(out, size, tr("sleep_in_minutes"), minutes);
+}
+
 static void open_settings_cb(void *user) {
 	(void)user;
 	player_sheet_close(false);
@@ -1839,6 +1940,8 @@ void trackmenu_open(lv_obj_t *anchor) {
 		{"trackmenu_queue", open_queue_cb, NULL},
 		{"add_to_playlist", add_to_playlist_cb, NULL},
 		{"show_album", open_album_cb, NULL},
+		{"show_artist", open_artist_cb, NULL},
+		{"sleep_timer", open_sleep_cb, NULL},
 		{"details", open_details_cb, NULL},
 		{"settings", open_settings_cb, NULL},
 	};
@@ -1853,8 +1956,38 @@ void trackmenu_open(lv_obj_t *anchor) {
 	device_state_t state;
 	device_state_get(&state);
 	bool podcast = state.current_file[0] && podcastcache_is_episode(state.current_file);
+	if (podcast) {
+		popover_show(anchor, ITEMS_PODCAST, 5);
+		return;
+	}
 
-	popover_show(anchor, podcast ? ITEMS_PODCAST : ITEMS, 5);
+	// Filter what this source cannot do: no artist page for streams and
+	// audiobooks, and the sleep timer is for music only, not the radio.
+	char artist[256];
+	bool has_artist = library_is_open() && local_artist_name(&state, artist, sizeof(artist));
+	bool has_sleep = !state.live && state.current_file[0] && !audiobook_is_playing();
+	char label_buf[96] = "";
+	bool armed = sleeptimer_enabled(SLEEPTIMER_MUSIC) && sleeptimer_minutes(SLEEPTIMER_MUSIC) > 0;
+	if (armed) {
+		sleep_menu_label(label_buf, sizeof(label_buf));
+	}
+
+	popover_item_t shown[7];
+	int count = 0;
+	for (size_t i = 0; i < sizeof(ITEMS) / sizeof(ITEMS[0]); i++) {
+		if (ITEMS[i].action == open_artist_cb && !has_artist) {
+			continue;
+		}
+		if (ITEMS[i].action == open_sleep_cb && !has_sleep) {
+			continue;
+		}
+		shown[count] = ITEMS[i];
+		if (ITEMS[i].action == open_sleep_cb && armed) {
+			shown[count].label = label_buf;
+		}
+		count++;
+	}
+	popover_show(anchor, shown, count);
 }
 
 void trackmenu_init(gui_config_t *cfg) {
@@ -1862,4 +1995,5 @@ void trackmenu_init(gui_config_t *cfg) {
 	(void)g_cfg;
 	build_queue_page(cfg);
 	build_details_page(cfg);
+	build_sleep_page(cfg);
 }
