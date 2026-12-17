@@ -82,7 +82,13 @@ int miniplayer_inset_h(void) {
 static void mini_anim_y_cb(void *obj, int32_t value) { lv_obj_set_y((lv_obj_t *)obj, (int)value); }
 
 static bool onboarding_open(void) {
-	return language_needed() || timeset_needed() || timeset_is_open();
+	// "Needed" only means the question was never answered. On the simulator
+	// there is no RTC so the clock is never set, and on a device without backup
+	// power it can stay unset for the whole session: using those flags here
+	// would hide the bar forever, even after the panels were dismissed. The
+	// clock panel is the only setup page that can be up while a track plays
+	// (it also opens from Settings), so check whether it is actually on screen.
+	return timeset_is_open();
 }
 
 static bool blocked(void) {
