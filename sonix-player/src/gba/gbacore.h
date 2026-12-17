@@ -54,15 +54,22 @@ typedef struct gba_core gba_core_t;
 gba_core_t *gba_core_create(void);
 void gba_core_destroy(gba_core_t *core);
 
-// Initialises the core. `bios_path` may be NULL to use HLE BIOS; a real BIOS
-// is optional and user-supplied, never shipped. False on allocation error.
+// Initialises the core. `bios_path` may be NULL for the core's built-in
+// SWI handling; that handling is partial (VERIFICAR: games waiting in
+// IntrWait or using CpuFastSet/LZ77 decompression SWIs can hang with a
+// zeroed BIOS buffer), and a real BIOS is optional and user-supplied,
+// never shipped. The runtime passes NULL today. False on allocation
+// error.
 bool gba_core_init(gba_core_t *core, const char *bios_path);
 
 // Loads a ROM from a file path. False on error, including a file that
-// cannot be a cartridge: under 256 bytes (no room for a GBA header) or
+// cannot be a cartridge: under 256 bytes (no room for a GBA header),
 // over 32 MB (the 32 MB ROM space at 0x08000000, and ROM_BUFFER_SIZE in
-// gpsp_config.h). The size is checked before the core sees the file, so
-// an invalid ROM fails without disturbing core state.
+// gpsp_config.h), or a header the ROM list page would also reject (the
+// Nintendo logo at 0x04 and the fixed 0x96 at 0xB2; the core's
+// load_gamepak accepts non-cartridges, so the gate lives here). Size and
+// header are checked before the core sees the file, so an invalid ROM
+// fails without disturbing core state.
 // The memory variant always returns false: upstream load_gamepak_raw reads
 // from a file only, and a borrowed-buffer load would need a vendored patch.
 bool gba_core_load_rom_file(gba_core_t *core, const char *path);
@@ -71,10 +78,20 @@ bool gba_core_load_rom_data(gba_core_t *core, const void *data, size_t size);
 // Runs one emulated frame (240x160, 59.73 Hz). False without a loaded ROM.
 bool gba_core_run_frame(gba_core_t *core);
 
+// Runs one frame rendering straight into caller-owned `fb` (240x160
+// RGB565, GBA_FRAME_PIXELS pixels), so the emulation thread never copies
+// the core's frame out between frames. `fb` must stay valid until the
+// next run on this core; NULL renders into the facade's own buffer (the
+// gba_core_run_frame behaviour). The runtime hands over the double
+// buffer it is about to publish; the UI upscales the published one.
+bool gba_core_run_frame_buffer(gba_core_t *core, uint16_t *fb);
+
 // Full button state as a mask of GBA_KEY_*.
 void gba_core_set_input(gba_core_t *core, uint16_t keys);
 
-// Finished framebuffer, 240x160 RGB565. NULL until initialised.
+// Finished framebuffer, 240x160 RGB565. NULL until initialised. The
+// facade's own buffer unless the last frame ran via
+// gba_core_run_frame_buffer(), then the caller's buffer for that frame.
 const uint16_t *gba_core_framebuffer(gba_core_t *core);
 
 // Drains up to `max_frames` stereo frames of s16 interleaved audio into
@@ -93,7 +110,14 @@ unsigned gba_core_audio_rate(gba_core_t *core);
 // Load must happen after gba_core_load_rom_file(), which is where the
 // type is detected; a missing file is not an error on load (first boot
 // of that cartridge). Both are false without a loaded ROM. Must be
-// called on the emulation thread, like the save states.
+// called on the emulation thread, like the save states. Saves are
+// written through a `<path>.tmp` sibling renamed over `path`, so an
+// interrupted write keeps the previous save instead of truncating it.
+//
+// The battery file stays the raw gamepak_backup bytes under the name
+// the runtime derives from the ROM path (`<rom>.sav`); the save state
+// below additionally carries the loaded ROM's CRC32 up front, so a
+// state left behind by a different cartridge is refused, not loaded.
 bool gba_core_load_battery(gba_core_t *core, const char *path);
 bool gba_core_save_battery(gba_core_t *core, const char *path);
 
