@@ -643,10 +643,10 @@ static void build_menu(void) {
 	lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
 	menu_row(card, "gba_resume_the_game", menu_dismiss_cb);
-	menu_row(card, "gba_create_save_state", menu_savestate_cb);
-	menu_row(card, "gba_load_save_state", menu_loadstate_cb);
-	menu_row(card, "gba_settings", menu_settings_cb);
-	menu_row(card, "gba_quit_the_game", menu_exit_cb);
+	menu_row(card, "gearboy_create_save_state", menu_savestate_cb);
+	menu_row(card, "gearboy_load_save_state", menu_loadstate_cb);
+	menu_row(card, "settings", menu_settings_cb);
+	menu_row(card, "gearboy_quit_the_game", menu_exit_cb);
 }
 
 #define BADGE_SIZE 56
@@ -695,7 +695,7 @@ static void set_veil(veil_state_t want) {
 	lv_obj_set_hidden(game_image, true);
 	lv_obj_set_hidden(pause_veil, false);
 	lv_label_set_text(veil_label,
-					  want == VEIL_FAILED ? tr("gba_start_failed") : tr("gba_starting_the_game"));
+					  want == VEIL_FAILED ? tr("gearboy_start_failed") : tr("gearboy_starting_the_game"));
 }
 
 static void report_state_result(void) {
@@ -723,10 +723,10 @@ static void report_state_result(void) {
 		badge_show(&icon_load_state);
 		break;
 	case -1:
-		gui_notify_popup("gba_state_save_failed");
+		gui_notify_popup("gearboy_state_save_failed");
 		break;
 	case -2:
-		gui_notify_popup("gba_no_saved_state");
+		gui_notify_popup("gearboy_no_saved_state");
 		break;
 	default:
 		break;
@@ -916,7 +916,7 @@ static void build_children(void) {
 	lv_obj_set_style_bg_opa(pause_veil, LV_OPA_COVER, 0);
 
 	veil_label = lv_label_create(pause_veil);
-	lv_label_set_text(veil_label, tr("gba_starting_the_game"));
+	lv_label_set_text(veil_label, tr("gearboy_starting_the_game"));
 	lv_label_set_long_mode(veil_label, LV_LABEL_LONG_WRAP);
 	lv_obj_set_width(veil_label, game_w - 64);
 	lv_obj_set_style_text_align(veil_label, LV_TEXT_ALIGN_CENTER, 0);
@@ -961,10 +961,9 @@ static void build_children(void) {
 		}
 	}
 
+	// The legends printed on the machine, not translated.
 	build_button(gbaplay_screen, b_x, b_y, "B", GBA_KEY_B, opa);
 	build_button(gbaplay_screen, a_x, a_y, "A", GBA_KEY_A, opa);
-
-	// The legends printed on the machine, not translated.
 	build_pill(gbaplay_screen, l_x, lr_y, lr_w, lr_h, "L", GBA_KEY_L, opa);
 	build_pill(gbaplay_screen, r_x, lr_y, lr_w, lr_h, "R", GBA_KEY_R, opa);
 	build_pill(gbaplay_screen, pill_x0, pill_y, pill_w, PILL_H, "SELECT", GBA_KEY_SELECT, opa);

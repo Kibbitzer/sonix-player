@@ -60,7 +60,7 @@ follow the guise on every entry.
   on = landscape 270, off = portrait, and it reflects a 90 choice as
   on.
 
-Strings: `gba*`/`gearboy_gba` keys in all 14 languages,
+Strings: `gba*`/`gearboy_gba`/`gearboy_shader_*` keys in all 14 languages,
 `sonix-packer/assets/{R1,R3PII}/.../language/*.ini` (tracked) plus
 the host mirror under `sonix-player/usr/resource/sonix/language/`.
 The in-game menu's old landscape toggle rows (`gba_landscape_mode_*`)

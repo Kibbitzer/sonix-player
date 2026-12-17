@@ -16,9 +16,9 @@
 
 lv_obj_t *gearboysettings_screen;
 
-// The two pill rows: 5 palettes and 4 shaders. Same shape as the MSEB radius
-// and keyboard-type pills, but wrapped over several lines: five names do not
-// fit across 480 pixels.
+// The pill rows: 5 palettes, 4 shaders, 3 orientations. Same shape as the
+// MSEB radius and keyboard-type pills, but wrapped over several lines: five
+// names do not fit across 480 pixels.
 static lv_obj_t *palette_pills[5];
 static lv_obj_t *shader_pills[4];
 static lv_obj_t *orient_pills[3];
@@ -41,25 +41,29 @@ void gearboysettings_set_for_gba(bool gba) { for_gba = gba; }
 static const char *const PALETTE_NAMES[5] = {
 	"gearboy_palette_original", "gearboy_palette_sharp", "gearboy_palette_bw", "gearboy_palette_autumn", "gearboy_palette_soft",
 };
-static const char *const SHADER_NAMES[4] = {
-	"Pixel perfect",
-	"GBC",
-	"GBC Dot matrix",
-	"GB Dot matrix",
-};
-// The same four shader slots under their GBA names (the grid drawn
-// into the 2x upscale, not the 3x): pixel perfect is shared wording.
-static const char *const SHADER_NAMES_GBA[4] = {
-	"Pixel perfect",
-	"gba_shader_lcd",
-	"gba_shader_dot_matrix",
-	"gba_shader_scanlines",
-};
 static const char *const ORIENT_NAMES[3] = {
 	"gba_orientation_portrait",
 	"gba_orientation_land270",
 	"gba_orientation_land90",
 };
+
+// The four shader slots: Gearboy's names or the GBA names (the grid drawn
+// into the 2x upscale, not the 3x). Pixel perfect is shared wording. The tr()
+// calls stay explicit here so check-languages.py sees every key.
+static const char *shader_label(bool gba, int i) {
+	switch (i) {
+	case 0:
+		return tr("gearboy_shader_pixel");
+	case 1:
+		return gba ? tr("gba_shader_lcd") : tr("gearboy_shader_gbc");
+	case 2:
+		return gba ? tr("gba_shader_dot_matrix") : tr("gearboy_shader_gbc_dot");
+	case 3:
+		return gba ? tr("gba_shader_scanlines") : tr("gearboy_shader_gb_dot");
+	default:
+		return tr("gearboy_shader_pixel");
+	}
+}
 
 // Repaints the pills: accent on the selected one, quiet on the rest.
 static void refresh_pills(void) {
@@ -143,7 +147,7 @@ static lv_obj_t *make_pill(lv_obj_t *parent, const char *text, lv_event_cb_t cb,
 	lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, (void *)(intptr_t)value);
 
 	lv_obj_t *label = lv_label_create(btn);
-	lv_label_set_text(label, tr(text));
+	lv_label_set_text(label, text);
 	lv_obj_set_style_text_font(label, &font_ui_22, 0);
 	lv_obj_center(label);
 	return btn;
@@ -206,10 +210,9 @@ static void refresh_page(void) {
 	if (title_label) {
 		lv_label_set_text(title_label, tr(for_gba ? "gba_settings" : "gearboy_settings"));
 	}
-	const char *const *names = for_gba ? SHADER_NAMES_GBA : SHADER_NAMES;
 	for (int i = 0; i < 4; i++) {
 		if (shader_pills[i]) {
-			lv_label_set_text(lv_obj_get_child(shader_pills[i], 0), tr(names[i]));
+			lv_label_set_text(lv_obj_get_child(shader_pills[i], 0), shader_label(for_gba, i));
 		}
 	}
 	refresh_pills();
@@ -223,29 +226,28 @@ static void screen_loaded_cb(lv_event_t *e) {
 void gearboysettings_init(gui_config_t *cfg) {
 	gearboysettings_screen = lv_obj_create(NULL);
 	lv_obj_t *container = settingsrow_page(gearboysettings_screen, cfg, "gearboy_settings");
-	// settingsrow_page's title is the screen's first child; the guise
-	// swaps its text on entry.
-	title_label = lv_obj_get_child(gearboysettings_screen, 0);
+	// The guise swaps the page title on entry.
+	title_label = settingsrow_page_title(gearboysettings_screen);
 
 	// Palette: applies to original Game Boy games only, since GBC titles carry
 	// their own colours.
 	lv_obj_t *pal_pills = make_pill_card(container, "gearboy_palette");
 	palette_card = lv_obj_get_parent(pal_pills);
 	for (int i = 0; i < 5; i++) {
-		palette_pills[i] = make_pill(pal_pills, PALETTE_NAMES[i], palette_pick_cb, i);
+		palette_pills[i] = make_pill(pal_pills, tr(PALETTE_NAMES[i]), palette_pick_cb, i);
 	}
 
 	// Shaders: the real panels' grid, drawn inside the upscale.
 	lv_obj_t *sh_pills = make_pill_card(container, "gearboy_shaders");
 	for (int i = 0; i < 4; i++) {
-		shader_pills[i] = make_pill(sh_pills, SHADER_NAMES[i], shader_pick_cb, i);
+		shader_pills[i] = make_pill(sh_pills, shader_label(false, i), shader_pick_cb, i);
 	}
 
 	// Orientation (GBA guise only): portrait, or a landscape rotation.
 	lv_obj_t *or_pills = make_pill_card(container, "gba_orientation");
 	orient_card = lv_obj_get_parent(or_pills);
 	for (int i = 0; i < 3; i++) {
-		orient_pills[i] = make_pill(or_pills, ORIENT_NAMES[i], orient_pick_cb, i);
+		orient_pills[i] = make_pill(or_pills, tr(ORIENT_NAMES[i]), orient_pick_cb, i);
 	}
 
 	correction_card = settingsrow_toggle(container, "gearboy_gbc_color_correction", &correction_switch, correction_toggle_cb);
