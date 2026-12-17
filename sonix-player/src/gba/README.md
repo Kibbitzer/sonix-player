@@ -94,6 +94,54 @@ G3 (robustness/perf) state:
   dry run (`make -n target`) first bootstraps it via
   `./rockboxdev/rockboxdev.sh`. No cross-build or `check-abi` evidence.
 
+G4 (device/packaging) state, host-verified only:
+
+- Cross build not run: the toolchain is absent in this worktree and at
+  the usual host paths. Verbatim:
+  `ls: cannot access 'rockbox-toolchain/bin/mipsel-rockbox-linux-gnu-gcc': No such file or directory`;
+  no `mipsel-rockbox-linux-gnu-{gcc,g++,readelf,strip}` on PATH;
+  `make -n target` bootstraps via `./rockboxdev/rockboxdev.sh` (see the
+  `$(CROSS_CC)` rule in the Makefile), which downloads/builds the whole
+  toolchain — deliberately not run. Once it exists: `make target`
+  (already `-march=mips32r2` with
+  `-DMIPS_ARCH -DHAVE_DYNAREC -DMMAP_JIT_CACHE` for the gpSP core), then
+  `make check-abi`. `check-abi` no longer passes silently when the
+  binary exists but `readelf` does not — it fails; with no binary at all
+  it still skips. Device glibc remains 2.22.
+- Dynarec cache sync for the target build exists
+  (`__builtin___clear_cache` under `MIPS_ARCH` in `core/cpu_threaded.c`),
+  and the dynarec cache is an RWX `mmap` (`core/memmap.c`): whether
+  kernel 4.4 accepts that mapping (W^X) and keeps the icache coherent
+  on the X1600 is **VERIFICAR** on device. No fix is guessed without a
+  target build.
+- Packer not run: `../../../sonix-packer/sonix_firmware_packer.sh` needs,
+  beside itself, the MIPS `sonix_player` (and optionally `sonix_launch`),
+  a stock `r1_original.upt`/`r3proii_original.upt`, `kernel/xImage-*`
+  (present) and `assets/{R1,R3PII}` (present, both trees carry the
+  `gba*` strings in all 14 languages), plus host tools `7z unsquashfs
+  mksquashfs` and an ISO writer. In this worktree the `.upt` inputs and
+  both binaries are absent and `unsquashfs`/`mksquashfs` are missing on
+  the host, so the script stops at its own presence checks. Manual
+  steps once `make target` succeeds: copy `sonix_player` and
+  `sonix_launch` into `sonix-packer/`, place the stock `.upt` there,
+  install `squashfs-tools`, run `./sonix_firmware_packer.sh`, and flash
+  the resulting `r1.upt` (its rootfs must fit the script's
+  `ROOTFS_MAX`). GBA needs no extra files in the image beyond the
+  language strings already in both asset trees; ROMs live in
+  `Games/GBA` on the card. ROMs and BIOS images never enter the repo
+  or the image.
+- Fallback: `GBA_CORE` in the Makefile, default 1, following `GB_CORE`.
+  `make host GBA_CORE=0` builds with the stub runtime in
+  `src/system/gba/gba.c`, no gpSP objects linked and no More tile,
+  while GB/GBC (`GB_CORE=1`) is untouched — host ON and OFF both build
+  and smoke clean. Removing the feature outright is deleting
+  `src/gba/`, `src/system/gba/`, `src/gui/gba/` and the tile.
+- Still needs a physical R1: 30 min of play (fps and RSS with 16/32 MB
+  ROMs, audio underruns at 32768 to 44100 Hz, battery/thermal), touch
+  with up to 5 fingers (the R1 contact count itself **VERIFICAR**),
+  RTC-using games, and BIOS-HLE-dependent games (IntrWait and
+  decompression SWIs).
+
 ## Pending TODOs / VERIFICAR
 
 - gpSP dynarec on MIPS32r2 little-endian o32 with GCC 9 / Rockbox toolchain:

@@ -69,3 +69,11 @@ RetroArch-team statement in its header.
   reads from a file only; a borrowed-buffer load needs a vendored patch.
 - Dynarec cache mapping, `cacheflush` and W^X on the target kernel;
   RSS and fps on R1: pending device verification (see README.md).
+- Target-only risks not exercised here (no toolchain, no device):
+  the RWX dynarec-cache `mmap` (`core/memmap.c`) and the
+  `__builtin___clear_cache` sync (`core/cpu_threaded.c`, `MIPS_ARCH`)
+  on kernel 4.4 — **VERIFICAR** on R1, no fix guessed (see README.md G4).
+- `GBA_CORE=0` (Makefile, default 1) excludes the gpSP objects and
+  stubs `src/system/gba/gba.c`; the `src/gui/gba/` pages still compile
+  (they use only `GBA_KEY_*` constants) but have no More tile.
+  GB/GBC is unaffected.
