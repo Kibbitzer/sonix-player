@@ -1494,6 +1494,24 @@ static void player_backdrop_released_cb(lv_event_t *e) {
 	player_refresh_backdrop();
 }
 
+static lv_obj_t *player_backdrop_blur_value;
+static lv_obj_t *player_backdrop_blur_slider;
+
+// Like the brightness above: the value (and its persisted setting) follows the
+// drag and the label shows it at once, but the backdrop is only rebuilt -- on
+// the loader thread, via player_refresh_backdrop() -- when the slider is let go.
+static void player_backdrop_blur_cb(lv_event_t *e) {
+	(void)e;
+	int pct = (int)lv_slider_get_value(player_backdrop_blur_slider);
+	cover_set_backdrop_blur(pct);
+	lv_label_set_text_fmt(player_backdrop_blur_value, "%d%%", pct);
+}
+
+static void player_backdrop_blur_released_cb(lv_event_t *e) {
+	(void)e;
+	player_refresh_backdrop();
+}
+
 // ---------------------------------------------------------------------------
 // Which arrangement the now-playing page uses
 //
@@ -1687,6 +1705,15 @@ static void build_nowplaying_page(gui_config_t *cfg) {
 	lv_label_set_text_fmt(player_backdrop_value, "%d%%", cover_backdrop_dim());
 	lv_obj_add_event_cb(player_backdrop_slider, player_backdrop_released_cb, LV_EVENT_RELEASED, NULL);
 	option_note(container, "musicsettings_player_backdrop_brightness_note");
+
+	// How strong the blur on that backdrop is: 0..100%, 50% the old fixed look.
+	// Grouped with the brightness: both rebuild the same backdrop, on release.
+	settingsrow_slider(container, "musicsettings_player_backdrop_blur", 101, &player_backdrop_blur_value,
+					   &player_backdrop_blur_slider, player_backdrop_blur_cb);
+	lv_slider_set_value(player_backdrop_blur_slider, cover_backdrop_blur(), LV_ANIM_OFF);
+	lv_label_set_text_fmt(player_backdrop_blur_value, "%d%%", cover_backdrop_blur());
+	lv_obj_add_event_cb(player_backdrop_blur_slider, player_backdrop_blur_released_cb, LV_EVENT_RELEASED, NULL);
+	option_note(container, "musicsettings_player_backdrop_blur_note");
 
 	// Whose name goes under the title on the now-playing page, in the control
 	// centre and on the screensaver: the album's artist, as the record is
