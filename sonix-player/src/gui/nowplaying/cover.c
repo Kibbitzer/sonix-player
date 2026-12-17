@@ -839,11 +839,31 @@ static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool fro
 	if (box_w < 1 || box_h < 1)
 		return false;
 
-	crop_t crop = crop_to_aspect(src->w, src->h, box_w, box_h);
+	// Flip while shrinking, so the stretch back up only has to interpolate and
+	// no separate flip pass is needed. Not for a bottom band: that one stands
+	// in for the pixels underneath it and has to face the same way. Nor when
+	// the backdrop is the whole screen with the sleeve shown over it, where the
+	// two are plainly the same picture and one of them being upside down is the
+	// only thing anybody sees.
+	bool flip = !from_bottom && !backdrop_upright;
+
+	// The whole cover, stretched to the box and centred in it: the backdrop
+	// is a copy of the sleeve as shown (mirrored for the controls panel,
+	// upright behind the Studio sleeve), so it is framed like the sleeve.
+	// A centre crop to the box's aspect instead showed only the middle band
+	// of the sleeve -- starting at its middle, zoomed, and not mirroring
+	// the cover on screen -- which read as the backdrop being offset by
+	// half. The screensaver strip is the exception: it sits over the
+	// picture itself, so it keeps the bottom band, unflipped, as the
+	// continuation of the part it covers.
+	crop_t crop;
 	if (from_bottom) {
+		crop = crop_to_aspect(src->w, src->h, box_w, box_h);
 		crop.y = src->h - crop.h; // the band the block will be drawn over
 		if (crop.y < 0)
 			crop.y = 0;
+	} else {
+		crop = (crop_t){0, 0, src->w, src->h};
 	}
 
 	int small_w = box_w / BACKDROP_SCALE_DIVISOR;
@@ -852,14 +872,6 @@ static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool fro
 		small_w = 2;
 	if (small_h < 2)
 		small_h = 2;
-
-	// Flip while shrinking, so the stretch back up only has to interpolate and
-	// no separate flip pass is needed. Not for a bottom band: that one stands
-	// in for the pixels underneath it and has to face the same way. Nor when
-	// the backdrop is the whole screen with the sleeve shown over it, where the
-	// two are plainly the same picture and one of them being upside down is the
-	// only thing anybody sees.
-	bool flip = !from_bottom && !backdrop_upright;
 	uint8_t *small = resample_rgb(src, &crop, small_w, small_h, flip);
 	if (!small)
 		return false;
@@ -1732,7 +1744,10 @@ bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image
 		return false;
 	}
 	raw_image_t whole_img = {.pixels = rgb, .w = w, .h = h};
-	crop_t whole = crop_to_aspect(w, h, out_w, out_h);
+	// The whole cover, centred in the box, as in make_backdrop(): a centre
+	// crop to the box's aspect zoomed the middle of the sleeve and offset
+	// it against the cover on screen.
+	crop_t whole = {0, 0, w, h};
 	int small_w = out_w / BACKDROP_SCALE_DIVISOR;
 	int small_h = out_h / BACKDROP_SCALE_DIVISOR;
 	if (small_w < 2) {
