@@ -130,12 +130,22 @@ static int scale(int value, int lo, int hi, int size) {
 // Glass coordinates to screen coordinates, rotation included. The rotation has
 // to be applied by hand because lv_evdev_set_calibration() only does it for
 // LVGL, which is not in this path: without it, on a flipped screen the D-pad
-// would answer to the A/B buttons.
+// would answer to the A/B buttons. glass_w/glass_h are the PHYSICAL panel
+// (gbaplay passes the original, unrotated resolution): raw scales onto
+// those first, then the mode transposes -- 180 inverts both axes as
+// before, 90 applies the inverse of LVGL's rotate_point (logical x is
+// the physical height minus y). Gearboy never leaves 0/180, so its
+// portrait path here is untouched.
 static void to_screen(int raw_x, int raw_y, int *out_x, int *out_y) {
 	int x = scale(raw_x, abs_min_x, abs_max_x, glass_w);
 	int y = scale(raw_y, abs_min_y, abs_max_y, glass_h);
 
-	if (display_get_rotated()) {
+	if (display_get_rotation_mode() == LV_DISPLAY_ROTATION_90) {
+		int lx = glass_h - 1 - y;
+		int ly = x;
+		x = lx;
+		y = ly;
+	} else if (display_get_rotated()) {
 		x = glass_w - 1 - x;
 		y = glass_h - 1 - y;
 	}
