@@ -65,18 +65,21 @@ void display_wake_begin(lv_display_t *disp);
 void display_wake_end(lv_display_t *disp);
 
 // Screen rotation, as a mode: 0 (portrait), 180 ("Rotate screen", the
-// persisted preference) and 270 (the GBA landscape page, which replaces
-// 180 for as long as it is up and restores the preference on leaving).
+// persisted preference) and 270/90 (the GBA landscape page, which
+// replaces 180 for as long as it is up and restores the preference on
+// leaving).
 // Also implemented by main.c, for the same reason -- only the display
 // owner knows how the framebuffer is being fed. 180 switches rendering
 // to RAM pages copied into the framebuffer upside down; 270 uses LVGL's
 // own rotation (lv_display_set_rotation) with the page-flipping flush
 // turning the logical frame into the portrait framebuffer (see main.c).
+// 90 is the same landscape held the other way up: same logical layout,
+// the mirrored transpose everywhere (fb blit, gbinput).
 // display_get_rotated()/display_set_rotated() are the old 180-only
 // pair, kept for the settings page and the Gearboy touch reader.
 //
 // display_rotation_supported() is the 180 question (page flipping
-// only); display_landscape_supported() is the 270 one: page flipping,
+// only); display_landscape_supported() is the 90/270 one: page flipping,
 // the plain fbdev driver (which rotates in its own flush) or the host
 // SDL window all qualify.
 bool display_rotation_supported(void);

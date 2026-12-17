@@ -1398,7 +1398,7 @@ static void area_merge(lv_area_t *into, const lv_area_t *add) {
 // for 0/180 (LVGL rotation stays 0 there, the flip is the blit below),
 // transposed for 270 (LVGL rotation does the transposing for layout).
 static void area_set_full(lv_area_t *a) {
-	bool swapped = fb_rot_mode == LV_DISPLAY_ROTATION_270;
+	bool swapped = fb_rot_mode == LV_DISPLAY_ROTATION_270 || fb_rot_mode == LV_DISPLAY_ROTATION_90;
 	a->x1 = 0;
 	a->y1 = 0;
 	a->x2 = (int32_t)(swapped ? fb_var.yres : fb_var.xres) - 1;
@@ -1445,6 +1445,26 @@ static void blit_rotated_270(uint16_t *dst, const uint16_t *src, const lv_area_t
 	}
 }
 
+// Copies one dirty rectangle into `dst` (a whole framebuffer page)
+// turned 90 degrees the LVGL way, the inverse of the 270 map above:
+// logical -> physical is (ly, phys_h-1-lx), so physical->logical is
+// lx = phys_h-1-py, ly = px (the map lv_display_rotate_point applies
+// for 90). Strides differ exactly as for 270.
+static void blit_rotated_90(uint16_t *dst, const uint16_t *src, const lv_area_t *area, int32_t src_stride,
+							int32_t phys_w, int32_t phys_h) {
+	int32_t x1 = area->x1 < 0 ? 0 : area->x1;
+	int32_t y1 = area->y1 < 0 ? 0 : area->y1;
+	int32_t x2 = area->x2 >= phys_h ? phys_h - 1 : area->x2;
+	int32_t y2 = area->y2 >= phys_w ? phys_w - 1 : area->y2;
+
+	for (int32_t ly = y1; ly <= y2; ly++) {
+		const uint16_t *src_row = src + (size_t)ly * src_stride;
+		for (int32_t lx = x1; lx <= x2; lx++) {
+			dst[(size_t)(phys_h - 1 - lx) * phys_w + ly] = src_row[lx];
+		}
+	}
+}
+
 static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
 	bool second_page;
 
@@ -1469,6 +1489,9 @@ static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *
 			if (fb_rot_mode == LV_DISPLAY_ROTATION_270) {
 				blit_rotated_270(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.yres,
 								 (int32_t)fb_var.xres, (int32_t)fb_var.yres);
+			} else if (fb_rot_mode == LV_DISPLAY_ROTATION_90) {
+				blit_rotated_90(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.yres,
+								(int32_t)fb_var.xres, (int32_t)fb_var.yres);
 			} else {
 				blit_rotated_180(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.xres,
 								 (int32_t)fb_var.yres);
@@ -1691,9 +1714,10 @@ void display_set_rotation_mode(lv_display_rotation_t mode) {
 	// The plain fbdev fallback has no page flipping to rework: its own
 	// flush rotates (lv_display_rotate_area + lv_draw_rotate), so LVGL
 	// rotation alone is the whole job there. 180 stays unsupported on
-	// it, as before: only 270 is asked of this path (GBA landscape).
+	// it, as before: only the two landscapes (GBA 90/270) are asked
+	// of this path.
 	if (!fb_display) {
-		if (panel_disp && mode == LV_DISPLAY_ROTATION_270) {
+		if (panel_disp && (mode == LV_DISPLAY_ROTATION_270 || mode == LV_DISPLAY_ROTATION_90)) {
 			lv_display_set_rotation(panel_disp, mode);
 			if (fb_touch) {
 				lv_evdev_set_calibration(fb_touch, 0, 0, (int)lv_display_get_original_horizontal_resolution(panel_disp) - 1,
@@ -1701,8 +1725,9 @@ void display_set_rotation_mode(lv_display_rotation_t mode) {
 				lv_evdev_set_swap_axes(fb_touch, false);
 			}
 			fb_rot_mode = mode;
-			printf("fb: rotation 270 (fbdev driver)\n");
-		} else if (panel_disp && mode == LV_DISPLAY_ROTATION_0 && fb_rot_mode == LV_DISPLAY_ROTATION_270) {
+			printf("fb: rotation %d (fbdev driver)\n", (int)mode);
+		} else if (panel_disp && mode == LV_DISPLAY_ROTATION_0 &&
+				   (fb_rot_mode == LV_DISPLAY_ROTATION_270 || fb_rot_mode == LV_DISPLAY_ROTATION_90)) {
 			lv_display_set_rotation(panel_disp, mode);
 			fb_rot_mode = mode;
 			printf("fb: rotation off (fbdev driver)\n");
@@ -1728,8 +1753,9 @@ void display_set_rotation_mode(lv_display_rotation_t mode) {
 	// 270 is LVGL's own rotation: layout, resolutions and indev points
 	// transpose in the core, and the flush above turns the logical
 	// frame into the portrait pages. 180 stays the manual blit it was.
-	lv_display_set_rotation(fb_display,
-							mode == LV_DISPLAY_ROTATION_270 ? mode : LV_DISPLAY_ROTATION_0);
+	lv_display_set_rotation(fb_display, (mode == LV_DISPLAY_ROTATION_270 || mode == LV_DISPLAY_ROTATION_90)
+											? mode
+											: LV_DISPLAY_ROTATION_0);
 	fb_rot_mode = mode;
 
 	if (mode != LV_DISPLAY_ROTATION_0) {
@@ -1768,15 +1794,17 @@ void display_set_rotation_mode(lv_display_rotation_t mode) {
 	lv_obj_invalidate(lv_layer_top());
 	lv_obj_invalidate(lv_layer_sys());
 
-	printf("fb: rotation %s\n",
-		   mode == LV_DISPLAY_ROTATION_270 ? "270 (landscape)" : mode == LV_DISPLAY_ROTATION_180 ? "on (180 degrees)" : "off");
+	printf("fb: rotation %s\n", mode == LV_DISPLAY_ROTATION_270	? "270 (landscape)"
+								: mode == LV_DISPLAY_ROTATION_90	? "90 (landscape)"
+								: mode == LV_DISPLAY_ROTATION_180 ? "on (180 degrees)"
+																  : "off");
 }
 
 void display_set_rotated(bool rotated) {
 	// A 270 in force belongs to the GBA page, which restores the
 	// preference itself when it leaves; the 180 switch is not for
 	// sale while it is up.
-	if (fb_rot_mode == LV_DISPLAY_ROTATION_270) {
+	if (fb_rot_mode == LV_DISPLAY_ROTATION_270 || fb_rot_mode == LV_DISPLAY_ROTATION_90) {
 		return;
 	}
 	display_set_rotation_mode(rotated ? LV_DISPLAY_ROTATION_180 : LV_DISPLAY_ROTATION_0);

@@ -1667,19 +1667,32 @@ static void handle_key_press(const char *node, int code, bool headset) {
 // (headset) is never captured. Portrait, paused, screen off, menu or
 // system overlay up: the keys are exactly what they always were.
 // ---------------------------------------------------------------------------
+// The shoulder bit a captured key carries. In rotation 90 the
+// player is held the other way up, so the case keys swap hands:
+// volume up is under the right thumb (R) and next under the left
+// (L). The release path asks the same question, so a key still
+// matches the bit it set even if the mode changed under it.
+static uint16_t gba_shoulder_for_code(int code) {
+	bool swapped = display_get_rotation_mode() == LV_DISPLAY_ROTATION_90;
+	if (code == KEY_VOLUMEUP) {
+		return swapped ? GBA_KEY_R : GBA_KEY_L;
+	}
+	if (code == KEY_NEXTSONG) {
+		return swapped ? GBA_KEY_L : GBA_KEY_R;
+	}
+	return 0;
+}
+
 static bool gba_shoulder_bit(int code, bool headset, uint16_t *bit) {
 	if (headset || !gba_keys_armed() || !gba_running() || gba_paused() || !power_screen_is_on()) {
 		return false;
 	}
-	if (code == KEY_VOLUMEUP) {
-		*bit = GBA_KEY_L;
-		return true;
+	uint16_t b = gba_shoulder_for_code(code);
+	if (!b) {
+		return false;
 	}
-	if (code == KEY_NEXTSONG) {
-		*bit = GBA_KEY_R;
-		return true;
-	}
-	return false;
+	*bit = b;
+	return true;
 }
 
 // Carries out what the clicks on the cable remote's centre button added up to
@@ -1979,12 +1992,7 @@ static void *input_thread_func(void *arg) {
 			// or a mode swap already cleared the mask; clearing again
 			// is harmless, and deferred/dbl_first were never set, so
 			// the release below stays a non-event).
-			uint16_t shoulder_bit = 0;
-			if (ev.code == KEY_VOLUMEUP) {
-				shoulder_bit = GBA_KEY_L;
-			} else if (ev.code == KEY_NEXTSONG) {
-				shoulder_bit = GBA_KEY_R;
-			}
+			uint16_t shoulder_bit = gba_shoulder_for_code(ev.code);
 			if (shoulder_bit && (phys_gba_mask & shoulder_bit)) {
 				gba_phys_key(shoulder_bit, false);
 				phys_gba_mask &= (uint16_t)~shoulder_bit;

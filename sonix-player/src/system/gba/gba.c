@@ -8,7 +8,41 @@
 #define GBA_CORE 0
 #endif
 
+// Orientation preference: lives above the GBA_CORE split because the
+// settings pages write it even in a stub build, and the play page is
+// the only reader of the rotation itself. GUI thread only.
+#include "src/system/core/config.h"
+
+gba_orientation_t gba_orientation_get(void) {
+	long v = config_get_int("screen", "gba_orientation", -1);
+	if (v >= 0) {
+		if (v > GBA_ORIENT_LAND90) {
+			v = GBA_ORIENT_LAND90;
+		}
+		return (gba_orientation_t)v;
+	}
+	// Old config: only the bool. True was landscape 270; persist the
+	// enum (and its mirror) so the migration happens exactly once.
+	if (config_get_bool("screen", "gba_landscape", false)) {
+		gba_orientation_set(GBA_ORIENT_LAND270);
+		return GBA_ORIENT_LAND270;
+	}
+	return GBA_ORIENT_PORTRAIT;
+}
+
+void gba_orientation_set(gba_orientation_t orient) {
+	if (orient != GBA_ORIENT_PORTRAIT && orient != GBA_ORIENT_LAND270 && orient != GBA_ORIENT_LAND90) {
+		orient = GBA_ORIENT_PORTRAIT;
+	}
+	config_set_int("screen", "gba_orientation", (long)orient);
+	config_set_bool("screen", "gba_landscape", orient != GBA_ORIENT_PORTRAIT);
+	config_save();
+}
+
 #if !GBA_CORE
+
+void gba_refresh_video_settings(void) {}
+void gba_set_shader_portrait(bool portrait) { (void)portrait; }
 
 #include <stddef.h>
 
@@ -114,6 +148,16 @@ static char title[GBA_TITLE_MAX];
 static char sav_path[640];   // <rom>.sav, next to the ROM
 static char state_path[640]; // <rom>.state1, the single save-state slot
 
+// The shader, read only by the UI thread (the upscale runs there),
+// written by the settings page on that same thread (see gearboy.c).
+static int g_shader; // 0 pixel perfect, 1 LCD grid, 2 dot matrix, 3 scanlines
+static bool g_shader_portrait = true;
+
+static int clamp_shader(long v) { return v < 0 ? 0 : v > 3 ? 3 : (int)v; }
+
+void gba_refresh_video_settings(void) { g_shader = clamp_shader(config_get_int("gba", "shader", 0)); }
+void gba_set_shader_portrait(bool portrait) { g_shader_portrait = portrait; }
+
 bool gba_running(void) { return running_flag; }
 bool gba_failed(void) { return failed_flag; }
 const char *gba_title(void) { return title; }
@@ -180,6 +224,50 @@ static void blit2x(const uint16_t *src, uint16_t *dst) {
 	}
 }
 
+// The "shaders": the pixel grid of the real panel, drawn into the 2x
+// upscale, the same technique as blit3x_grid in gearboy.c. Each game
+// pixel is a 2x2 square; the right column and bottom row are the grid
+// lines between cells. Portrait only (see gba.h).
+//
+//   LCD grid    light grid (75%): the dense colour panel
+//   Dot matrix  strong grid (50%), corner darker (25%)
+//   Scanlines   bottom row only (50%): columns stay full
+//
+// RGB565 arithmetic without splitting channels (gearboy.c).
+static inline uint16_t dim75(uint16_t p) { return (uint16_t)(((p >> 1) & 0x7BEF) + ((p >> 2) & 0x39E7)); }
+static inline uint16_t dim50(uint16_t p) { return (uint16_t)((p >> 1) & 0x7BEF); }
+static inline uint16_t dim25(uint16_t p) { return (uint16_t)((p >> 2) & 0x39E7); }
+
+static void blit2x_grid(const uint16_t *src, uint16_t *dst, int shader) {
+	const int dst_w = GBA_SCREEN_W;
+
+	for (int y = 0; y < GBA_HEIGHT; y++) {
+		const uint16_t *s = src + (size_t)y * GBA_WIDTH;
+		uint16_t *row0 = dst + (size_t)(y * 2) * dst_w;
+		uint16_t *row1 = row0 + dst_w;
+
+		for (int x = 0; x < GBA_WIDTH; x++) {
+			uint16_t p = s[x];
+			uint16_t *d0 = row0 + x * 2;
+			uint16_t *d1 = row1 + x * 2;
+			if (shader == 3) { // scanlines: bottom row dimmed, columns full
+				uint16_t dimmed = dim50(p);
+				d0[0] = p;
+				d0[1] = p;
+				d1[0] = dimmed;
+				d1[1] = dimmed;
+			} else {
+				uint16_t side = shader == 2 ? dim50(p) : dim75(p);
+				uint16_t corner = shader == 2 ? dim25(p) : side;
+				d0[0] = p;
+				d0[1] = side;
+				d1[0] = side;
+				d1[1] = corner;
+			}
+		}
+	}
+}
+
 bool gba_present(void) {
 	if (!screen || gba_ready_index < 0) {
 		return false;
@@ -195,7 +283,11 @@ bool gba_present(void) {
 			return false;
 		}
 		__sync_synchronize();
-		blit2x(gba_frames[index], screen);
+		if (g_shader != 0 && g_shader_portrait) {
+			blit2x_grid(gba_frames[index], screen, g_shader);
+		} else {
+			blit2x(gba_frames[index], screen);
+		}
 		__sync_synchronize();
 		if (frame_count - before < GBA_FRAME_BUFFERS) {
 			return true;
@@ -465,6 +557,8 @@ bool gba_start(const char *rom_path_in, const char *title_in) {
 		failed_flag = true;
 		return false;
 	}
+
+	gba_refresh_video_settings();
 
 	snprintf(rom_path, sizeof(rom_path), "%s", rom_path_in);
 	snprintf(title, sizeof(title), "%s", title_in && title_in[0] ? title_in : rom_path_in);

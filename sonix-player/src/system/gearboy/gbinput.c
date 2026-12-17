@@ -147,6 +147,13 @@ static void to_screen(int raw_x, int raw_y, int *out_x, int *out_y) {
 		int ly = glass_w - 1 - x;
 		x = lx;
 		y = ly;
+	} else if (display_get_rotation_mode() == LV_DISPLAY_ROTATION_90) {
+		// The inverse transpose: logical x is the physical height
+		// minus y, logical y is the physical x.
+		int lx = glass_h - 1 - y;
+		int ly = x;
+		x = lx;
+		y = ly;
 	} else if (display_get_rotated()) {
 		x = glass_w - 1 - x;
 		y = glass_h - 1 - y;

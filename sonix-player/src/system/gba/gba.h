@@ -31,6 +31,31 @@
 
 #define GBA_TITLE_MAX 128
 
+// Display orientation for the play page, persisted as [screen]
+// gba_orientation (0/1/2). The legacy [screen] gba_landscape bool is
+// the mirror of "not portrait", kept written for older readers:
+// gba_orientation_set writes both, and gba_orientation_get migrates
+// an old bool-only config (true reads as landscape 270) without
+// deleting anything. 1 is the original landscape (rotation 270);
+// 2 is rotation 90, the same logical layout held the other way up.
+typedef enum {
+	GBA_ORIENT_PORTRAIT = 0,
+	GBA_ORIENT_LAND270 = 1,
+	GBA_ORIENT_LAND90 = 2,
+} gba_orientation_t;
+
+gba_orientation_t gba_orientation_get(void);
+void gba_orientation_set(gba_orientation_t orient); // writes enum + bool mirror, saves
+
+// The shader (the real panel's pixel grid, as in gearboy.c): [gba]
+// shader, 0 pixel perfect (default) .. 3. Reread by the settings page
+// on the GUI thread, which is also where the upscale runs. The grid
+// is drawn in portrait only: landscape shows the native 480x320
+// picture with no upscale for a grid to live in, so the play page
+// reports its mode with gba_set_shader_portrait(!landscape).
+void gba_refresh_video_settings(void);
+void gba_set_shader_portrait(bool portrait);
+
 // Starts a game. `rom_path` is the file on the card, `title` the name
 // to show. False when the path is empty, a game is already running,
 // or memory for the buffers runs out. Stops music playback first: a
