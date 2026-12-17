@@ -1,0 +1,133 @@
+# TO-DO — Revisões 7 a 12
+
+Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
+
+## Revisão 7 — Sleep no Now Playing e atalhos artista/álbum
+
+- **Objetivo:** adicionar Sleep no menu Now Playing (timer de música, reutilizando `sleeptimer`); completar atalhos "Go to artist" e preservar "Show album".
+- **Status:** em andamento
+- **Arquivos-alvo:** `src/system/playback/sleeptimer.c/.h`, `src/gui/nowplaying/trackmenu.c`, `src/gui/settings/musicsettings.c`, `player.c`, `medialist.c`, `tools/check-languages.py`, INIs 14 idiomas × R1/R3PII + mirror host.
+- **Commits:** a preencher
+
+### Critérios de aceite
+
+- [ ] No menu Now Playing, Sleep permite escolher Off ou qualquer duração (minutos/horas) e reflete o estado do timer de música já existente; quickpanel e Settings ▸ Music mostram o mesmo estado.
+- [ ] Com música tocando, armar N minutos conta imediatamente; ao expirar, a reprodução para pelo caminho existente; cancelar/zerar desarma e persiste em `[player] sleep_timer`/`sleep_minutes`.
+- [ ] O item "Go to artist" no overflow "..." do Now Playing abre a página do artista; "Show album" existente continua abrindo a página correta do álbum; voltar retorna ao player com fila e reprodução preservadas. Atalho direto nos labels, se implementado, faz o mesmo.
+- [ ] Metadados ausentes ou fonte sem página de artista desabilitam/ocultam o atalho com segurança (sem crash/popup de erro ao tocar).
+- [ ] `make host -j$(nproc)` exit 0 sem warnings novos; smoke headless `SDL_VIDEODRIVER=dummy SONIX_NO_MOUNT=1 SONIX_NO_SYSSERVER=1 SONIX_SD_ROOT=/tmp/opencode/sonix-sd timeout 6 ./sonix_player_host` exit 124; `python3 tools/check-languages.py` OK nos dois devices; `git diff --check` limpo.
+- [ ] Sem segredos/ROMs/BIOS/saves no repo; commits no branch atual sem push; não tocar `/home/lucas/Projetos/hiby-sonix-ytm`.
+
+### Pendências VERIFICAR
+
+- Semântica exata de `sleeptimer_set_enabled/set_minutes` enquanto já está tocando e sincronização com quickpanel/Settings (`sleep_refresh`, `playback_loaded_cb`).
+- API existente de página de artista em Qobuz/Tidal (ou ausência dela) e como o `switcher`/`medialist` devolve do artista/álbum para o player.
+- Quais layouts exibem labels separados de artista/álbum e se tocar nesses labels conflita com gestos/scroll/edição existente.
+- Strings `sleep_timer`/`show_album` já existentes nos 14 INIs e novos textos necessários (menu, estado restante, ir para artista); extrator de strings do popover (`LABEL_STRUCTS`).
+
+## Revisão 8 — Screensaver de grade de capas com animação 3D/pan
+
+- **Objetivo:** screensaver opcional com grid de capas, flip pseudo-3D aleatório e pan lento contínuo; só com carregador conectado e tela em uso.
+- **Status:** em andamento
+- **Arquivos-alvo:** `src/gui/settings/screensavergrid.c/.h`, `src/gui/settings/settings.c`, `screensaver.c`, `tools/check-languages.py`, INIs 14 idiomas × R1/R3PII + mirror host.
+- **Commits:** a preencher
+
+### Critérios de aceite
+
+- [ ] Opção "Grade de capas" em Settings ▸ Display persiste default ligada e pode ser desligada; largura em colunas configurável (2–5, clamp) e aplicada ao vivo; textos nos 14 idiomas.
+- [ ] Quando habilitado e com carregador conectado em uso, o overlay aparece com grid quadrado de capas; em bateria ou com carregador desconectado nunca aparece; toque/tecla dispensa e volta à tela anterior.
+- [ ] Capas carregam assíncronas da biblioteca, trocam lentamente com flip pseudo-3D aleatório e o grid todo faz pan lento aleatório contínuo sem saltos/bordas vazias; RNG reproduzível em teste.
+- [ ] Sem crash/leak ao abrir/fechar repetidamente; sem regressão dos screensavers existentes (`Album`/`Images`), wake/standby, player/quickpanel, GB/GBC/GBA; não decodifica capa na thread GUI nem aloca por frame.
+- [ ] `make host -j$(nproc)` exit 0 sem warnings novos; smoke headless exit 124; `python3 tools/check-languages.py` OK; `git diff --check`; commits no branch atual sem push; não tocar `/home/lucas/Projetos/hiby-sonix-ytm`.
+
+### Pendências VERIFICAR
+
+- API pública exata de "carregador conectado" (`power`/bateria; limite de carga/DAC em uso) e condição "enquanto em uso": idle com tela ligada? tempo? relação com `[power] screen_off_seconds`/standby.
+- APIs de enumeração de álbuns/capas e reutilização de thumbnails do cache/DB sem decodificar na GUI; custo de memória de um pool de capas 128–192 px no R1.
+- Custo real de transforms/imagens LVGL no X1600 (sem GPU) para pan + flips simultâneos; FPS/colunas viáveis no R1; possibilidade de usar canvas/image cache.
+- Lista de overlays que devem pausar/ocultar o screensaver (quickpanel, volume, menu, GBA/GB, player) e comportamento ao rotacionar tela.
+- Se versos/backface deve ser capa espelhada, placeholder ou cor neutra; direção/velocidade/duração iniciais após teste visual.
+
+## Revisão 9 — Mini-player persistente ao minimizar o Now Playing
+
+- **Objetivo:** mini-player fixo na base da visão anterior ao minimizar Now Playing (capa borrada, título à esquerda, play/pause à direita); gestos coerentes (baixo minimiza, cima restaura).
+- **Status:** em andamento
+- **Arquivos-alvo:** `miniplayer.c/.h`, `player.c/.h`, `cover.c`, `sheets`/`switcher`, páginas com inset inferior (home, gridpage, medialist, fila, busca, Settings, streaming), `tools/check-languages.py`.
+- **Commits:** a preencher
+
+### Critérios de aceite
+
+- [ ] Ao minimizar o Now Playing, o mini-player aparece na base da visão anterior com fundo da capa borrada, nome da música à esquerda e somente play/pause à direita; ao abrir o Now Playing ele some.
+- [ ] Tocar no painel reabre o Now Playing; tocar no play/pause alterna a reprodução sem abrir o player; ícone e título sincronizam com mudanças externas (quickpanel, teclas físicas, troca de faixa).
+- [ ] Com `player_swipe_gestures` ligado, swipe para baixo minimiza e swipe para cima no mini-player restaura; o antigo swipe lateral para abrir o player não atua nesse modo; com a opção desligada o comportamento legado continua funcionando.
+- [ ] Mini-player oculto sem faixa, com Now Playing aberto, quickpanel/modal/overlay, GBA/GB, screensaver/standby/tela apagada; sem conflito com rolagem/voltar/controles; último item das listas acessível com o inset.
+- [ ] Sem crash/leak em ciclos repetidos de abrir/minimizar/trocar faixa; sem decode/cover na thread GUI; RAM extra medida/limitada e sem regressão de blur/backdrop configurável.
+- [ ] `make host -j$(nproc)` exit 0 sem warnings novos; smoke headless exit 124; `python3 tools/check-languages.py` OK (se tocar INIs/strings); `git diff --check`; commits no branch atual sem push; não tocar `/home/lucas/Projetos/hiby-sonix-ytm`; nunca commitar ROM/BIOS/saves.
+
+### Pendências VERIFICAR
+
+- Hooks exatos de estado de reprodução/título/playback e se o mini-player deve usar `player_backdrop_image()` emprestado ou cache borrado pequeno próprio; formato ideal do fundo (faixa horizontal cover vs tile).
+- Z-order/lista de overlays que cobrem ou escondem o mini-player; comportamento com `quickpanel`, volume, popover, toasts, power menu e durante drag do player.
+- Todas as páginas roláveis que precisam de inset inferior e possíveis conflitos com `coverflow`/`pulldown`/gesto de voltar/edge.
+- Comportamento em rádio/podcast/streaming sem metadados completos e em rotação/landscape GBA.
+- Animação vertical de abrir/fechar no modo gestos vs animação slide existente do sheet; strings de acessibilidade necessárias (se houver, 14 idiomas × R1/R3PII + mirror host).
+
+## Revisão 10 — Contraste adaptativo do foreground do Now Playing
+
+- **Objetivo:** detectar luminância do backdrop exibido e alternar ícones/textos do Now Playing entre preto e branco por maior contraste WCAG, sem alterar tema global.
+- **Status:** em andamento
+- **Arquivos-alvo:** `cover.c/.h`, `player.c/.h` (`apply_backdrop_dim`, `player_refresh_backdrop`, `apply_cover_result`), layouts do Now Playing.
+- **Commits:** a preencher
+
+### Critérios de aceite
+
+- [ ] Helper de luminância efetiva do backdrop + escolha preto/branco; testes unitários/GDB com capas sintéticas claras/escuras/médias e brilho 0/42/100.
+- [ ] Aplicar tokens de foreground ao vivo no Now Playing (todos os layouts e R1/R3PII), sem mudar tema global; atualizar em troca de capa/brilho/tema/layout; manter destaque de acento legível.
+- [ ] Verificar `make host -j$(nproc)` exit 0 sem warnings novos, smoke headless exit 124, `git diff --check`, GDB/frame em capa clara com brilho máximo (foreground preto) e escura (branco), sem regressão de blur/backdrop/acento/Metro; sem push, não tocar `/home/lucas/Projetos/hiby-sonix-ytm`.
+
+### Pendências VERIFICAR
+
+- Onde a luminância do backdrop pós-blur/pós-dim fica disponível com menor custo (`cover.c` worker vs amostragem no GUI) e se o brilho altera pixels ou só o desenho; API exata de estilo/recolor dos widgets do player em cada layout.
+- Se `lyrics`/`Studio`/`Metro` usam o mesmo backdrop e como tratar o painel de letras e controles com cores fixas existentes.
+
+## Revisão 11 — Auditoria de localização (raw keys na UI GBA/emulador)
+
+- **Objetivo:** nenhuma chave `tr()`/label crua na UI do emulador em nenhum dos 14 idiomas, R1/R3PII e mirror host.
+- **Status:** pendente
+- **Arquivos-alvo:** `src/gui/{gba,gearboy,shell,settings}`, `tools/extract_strings.py`, `tools/check-languages.py`, 28 INIs tracked (`sonix-packer/assets/{R1,R3PII}/usr/resource/sonix/language/*.ini`), mirror host `sonix-player/usr/resource/sonix/language/*.ini`.
+- **Commits:** a preencher
+
+### Critérios de aceite
+
+- [ ] Nenhuma chave crua (`*_*`) visível na UI do emulador/menu/configurações em Português BR, English e demais 14 idiomas testados.
+- [ ] `check-languages.py` acusa ausência/vazio/chave-como-valor e passa OK em R1/R3PII após correções.
+- [ ] 28 INIs tracked + mirror host atualizados e sincronizados no stinkpad; build/execução remotos usam o recurso atualizado.
+- [ ] `make host -j$(nproc)` exit 0 sem warnings novos; smoke headless exit 124; `git diff --check` limpo.
+- [ ] Sem segredos/ROMs/BIOS/saves no repo; commits lógicos no branch correspondente sem push; não tocar `/home/lucas/Projetos/hiby-sonix-ytm`.
+
+### Pendências VERIFICAR
+
+- Nomes exatos das chaves cruas vistas pelo usuário (`gearboy_gba`, `gb_empty_note`, outras) e em qual tela/idioma.
+- Se o problema está no runtime host/stinkpad (`usr/resource/sonix/language` desatualizado) ou em alguma língua/chave ainda faltante no branch GBA.
+- Em qual branch/build o usuário testou (worktree GBA `gba-gpsp-skeleton` vs branch principal `metro-theme-cover-control-centre`, que não tem GBA).
+- Cobertura de chaves para textos de estado/erro e caminhos dinâmicos no extractor atual.
+
+## Revisão 12 — Relógio `--:--`, lockscreen inesperada, backdrop desalinhado
+
+- **Objetivo:** corrigir relógio `--:--`, rastrear lockscreen não habilitada e realinhar/espelhar backdrop borrado conforme intenção do usuário.
+- **Status:** bloqueado (aguarda confirmação do usuário)
+- **Arquivos-alvo:** topbar/relógio, `cover.c` (`make_backdrop`, `cover_blur_fill`, `backdrop_dim`), pipeline de renderização do backdrop, layouts, Settings ▸ Screen/Display.
+- **Commits de referência:** principal `metro-theme-cover-control-centre` = `3430c184924c678d72f830c36b54b2348429c076`; worktree GBA `gba-gpsp-skeleton` = `7a6b65d427ed7b7c87b58ed32ef33a0e29748a71`
+
+### Critérios de aceite (após confirmação)
+
+- [ ] Relógio mostra hora corrente e atualiza corretamente em host e device; `--:--` somente em indisponibilidade real documentada.
+- [ ] Lockscreen: origem identificada; não aparece inesperadamente sem ativação, existe controle claro (ou comportamento padrão corrigido) e não quebra wake/standby/telas de proteção existentes.
+- [ ] Backdrop borrado alinhado/espelhado conforme intenção confirmada, verificado com capa de marcadores e blur 0/50/100 nos dois tamanhos e layouts; blur configurável preservado; sem regressão visual/memória.
+- [ ] `make host -j$(nproc)` exit 0 sem warnings novos; smoke headless exit 124; `git diff --check`; i18n `check-languages.py` se tocar INIs; commits no branch atual sem push; não tocar `/home/lucas/Projetos/hiby-sonix-ytm`; preservar untracked e nunca commitar ROM/BIOS/saves.
+
+### Pendências VERIFICAR (antes de codar)
+
+- Causa exata do `--:--` (código da topbar vs ambiente do host/device, RTC/timezone).
+- Origem exata da lockscreen e configuração existente; confirmar com o usuário em qual tela/gesto ela surgiu.
+- Semântica visual desejada do "espelho" do backdrop (alinhamento/reflexão/recorte) e causa do desalinhamento residual nos commits atuais.
