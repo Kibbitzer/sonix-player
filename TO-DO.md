@@ -5,9 +5,9 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 ## Revisão 7 — Sleep no Now Playing e atalhos artista/álbum
 
 - **Objetivo:** adicionar Sleep no menu Now Playing (timer de música, reutilizando `sleeptimer`); completar atalhos "Go to artist" e preservar "Show album".
-- **Status:** em andamento
+- **Status:** concluída
 - **Arquivos-alvo:** `src/system/playback/sleeptimer.c/.h`, `src/gui/nowplaying/trackmenu.c`, `src/gui/settings/musicsettings.c`, `player.c`, `medialist.c`, `tools/check-languages.py`, INIs 14 idiomas × R1/R3PII + mirror host.
-- **Commits:** a preencher
+- **Commits:** `d56e3f0`
 
 ### Critérios de aceite
 
@@ -28,9 +28,9 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 ## Revisão 8 — Screensaver de grade de capas com animação 3D/pan
 
 - **Objetivo:** screensaver opcional com grid de capas, flip pseudo-3D aleatório e pan lento contínuo; só com carregador conectado e tela em uso.
-- **Status:** em andamento
+- **Status:** concluída
 - **Arquivos-alvo:** `src/gui/settings/screensavergrid.c/.h`, `src/gui/settings/settings.c`, `screensaver.c`, `tools/check-languages.py`, INIs 14 idiomas × R1/R3PII + mirror host.
-- **Commits:** a preencher
+- **Commits:** `330e899`
 
 ### Critérios de aceite
 
