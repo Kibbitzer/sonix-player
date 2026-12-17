@@ -443,6 +443,32 @@ defsymbl(execute_swi)
   jr $ra                          # return
   sw $2, REG_BUS_VALUE($16)
 
+# HLE SWI (no real BIOS): $4 = return pc, $5 = SWI number. Saves the
+# guest registers, collapses flags into CPSR, runs bios_hle_swi() in C
+# and resumes at reg[REG_PC] via lookup_pc (never returns here, and
+# never enters supervisor mode). Halted calls go to cpu_sleep_loop;
+# RAM-writing calls flush the RAM translation cache first. The C call
+# leaves its approximate cycle cost in REG_SAVE4.
+defsymbl(execute_swi_hle)
+  sw $4, REG_PC($16)
+  sw $ra, REG_SAVE3($16)
+  collapse_flags
+  save_registers
+  move $4, $5
+  cfncall bios_hle_swi, 12
+  lw $1, REG_SAVE4($16)
+  subu reg_cycles, reg_cycles, $1
+  andi $1, $2, 1                  # BIOS_HLE_HALTED
+  bnez $1, cpu_sleep_loop
+  nop
+  andi $1, $2, 4                  # BIOS_HLE_MEMWROTE
+  beqz $1, 1f
+  nop
+  cfncall flush_translation_cache_ram, 4
+1:
+  b lookup_pc
+  lw $4, REG_PC($16)              # delay slot
+
 # An LDM/STM ^ that transfers the user registers (see arm_block_memory_s)
 # $4: opcode
 # $5: pc
@@ -654,6 +680,7 @@ fnptrs:
   .long check_and_raise_interrupts     # 9
   .long execute_arm_vram               # 10
   .long execute_arm_block_user         # 11
+  .long bios_hle_swi                   # 12
 
 #if !defined(MMAP_JIT_CACHE)
 

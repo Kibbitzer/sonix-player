@@ -1772,6 +1772,10 @@ void translate_icache_sync() {
         cycle_count += 64;   /* Big under-estimation here */                  \
         arm_hle_div_arm(arm);                                                 \
       }                                                                       \
+      else if (bios_hle_enabled) {                                            \
+        cycle_count += 16;                                                    \
+        arm_swi_hle(swinum);                                                  \
+      }                                                                       \
       else {                                                                  \
         arm_swi();                                                            \
       }                                                                       \
@@ -2343,6 +2347,10 @@ void translate_icache_sync() {
         cycle_count += 64;   /* Big under-estimation here */                  \
         arm_hle_div_arm(thumb);                                               \
       }                                                                       \
+      else if (bios_hle_enabled) {                                            \
+        cycle_count += 16;                                                    \
+        thumb_swi_hle(swinum);                                                \
+      }                                                                       \
       else {                                                                  \
         thumb_swi();                                                          \
       }                                                                       \
@@ -2862,7 +2870,8 @@ u8 function_cc *block_lookup_address_thumb(u32 pc)
   ((opcode & 0x12FFF10) == 0x12FFF10) ||                                      \
   ((opcode & 0x8108000) == 0x8108000) ||                                      \
   ((opcode >= 0xA000000) && (opcode < 0xF000000)) ||                          \
-  ((opcode >= 0xF000000) && (!is_div_swi((opcode >> 16) & 0xFF))))            \
+  ((opcode >= 0xF000000) && (!is_div_swi((opcode >> 16) & 0xFF)) &&           \
+   (!bios_hle_enabled)))                                                      \
 
 #define arm_opcode_branch                                                     \
   ((opcode & 0xE000000) == 0xA000000)                                         \
@@ -2954,7 +2963,7 @@ u8 function_cc *block_lookup_address_thumb(u32 pc)
 #define thumb_exit_point                                                      \
   (((opcode >= 0xD000) && (opcode < 0xDF00)) ||                               \
    (((opcode & 0xFF00) == 0xDF00) &&                                          \
-    (!is_div_swi(opcode & 0xFF))) ||                                          \
+    (!is_div_swi(opcode & 0xFF)) && (!bios_hle_enabled)) ||                   \
    ((opcode >= 0xE000) && (opcode < 0xE800)) ||                               \
    ((opcode & 0xFF00) == 0x4700) ||                                           \
    ((opcode & 0xFF00) == 0xBD00) ||                                           \

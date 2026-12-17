@@ -60,6 +60,7 @@ void execute_vram_thumb(u32 address);
 u32 execute_read_cpsr();
 u32 execute_read_spsr();
 void execute_swi(u32 pc);
+void execute_swi_hle(u32 pc, u32 swinum);
 void mips_cheat_hook(void);
 
 u32 execute_spsr_restore(u32 address);
@@ -1841,6 +1842,13 @@ u32 execute_store_cpsr_body(u32 _cpsr, u32 address)
   generate_load_pc(reg_a0, (pc + 4));                                         \
   generate_function_call_swap_delay(execute_swi);                             \
   generate_branch()                                                           \
+                                                                              \
+/* HLE SWI: stub saves guest regs, runs bios_hle_swi() in C and resumes
+ * via lookup_pc at the return PC (never falls through to 0x08). */
+#define arm_swi_hle(swinum)                                                   \
+  generate_load_pc(reg_a0, (pc + 4));                                         \
+  generate_load_imm(reg_a1, (swinum));                                        \
+  generate_function_call_swap_delay(execute_swi_hle)                          \
 
 #define thumb_b()                                                             \
   generate_branch_cycle_update(                                               \
@@ -1909,7 +1917,12 @@ u32 execute_store_cpsr_body(u32 _cpsr, u32 address)
   generate_branch_cycle_update(                                               \
    block_exits[block_exit_position].branch_source,                            \
    block_exits[block_exit_position].branch_target);                           \
-  block_exit_position++                                                       \
+  block_exit_position++
+
+#define thumb_swi_hle(swinum)                                                 \
+  generate_load_pc(reg_a0, (pc + 2));                                         \
+  generate_load_imm(reg_a1, (swinum));                                        \
+  generate_function_call_swap_delay(execute_swi_hle)                          \
 
 /* Match ARM32 dynarec Div and DivArm cycle costs (11 + 32 and 14 + 32
  * cycles on top of the 64 the translator adds). */
