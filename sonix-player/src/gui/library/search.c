@@ -904,6 +904,7 @@ void search_init(gui_config_t *cfg) {
 	lv_obj_set_scrollbar_mode(results, LV_SCROLLBAR_MODE_AUTO);
 	lv_obj_set_event_bubble(results, true);
 	lv_obj_add_event_cb(results, scroll_cb, LV_EVENT_SCROLL, NULL);
+	miniplayer_attach_scroll(results);
 	lv_obj_set_hidden(results, true);
 
 	// The rows are placed by hand, at index * pitch, on a body as tall as the

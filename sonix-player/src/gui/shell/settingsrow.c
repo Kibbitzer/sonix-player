@@ -147,6 +147,7 @@ lv_obj_t *settingsrow_page(lv_obj_t *screen, gui_config_t *cfg, const char *titl
 	// would drag it over the option being adjusted. The swipe-back gesture must
 	// still be able to start on the page body.
 	switcher_attach_back_gesture(container);
+	miniplayer_attach_scroll(container);
 
 	lv_obj_add_event_cb(screen, page_scroll_top_cb, LV_EVENT_SCREEN_UNLOADED, container);
 

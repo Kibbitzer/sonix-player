@@ -8,6 +8,7 @@
 #include "lvgl/lvgl.h"
 
 #include "src/gui/fonts/fonts.h"
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
@@ -268,5 +269,6 @@ void chapters_init(gui_config_t *cfg) {
 	// No player-sheet swipe here, for the queue page's reason: it would slide
 	// the sheet over the list being read. The swipe-back still works.
 	switcher_attach_back_gesture(chapter_list);
+	miniplayer_attach_scroll(chapter_list);
 	lv_obj_add_event_cb(chapters_screen, loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 }

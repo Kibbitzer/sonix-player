@@ -1282,7 +1282,7 @@ static void sel_buttons_show(panel_t *p, bool on) {
 		lv_obj_move_foreground(p->sel_delete_btn);
 		// Room under the last row while the bin is up, so that row can be
 		// scrolled clear of it.
-		lv_obj_set_style_pad_bottom(p->list, bin ? p->cfg->padding + DELETE_FAB_SIZE + 12 : 0, 0);
+		miniplayer_scroll_set_base(p->list, bin ? p->cfg->padding + DELETE_FAB_SIZE + 12 : 0);
 		if (!bin) {
 			// The room gone, a list scrolled into it goes back to its end.
 			int limit = body_height(p) - lv_obj_get_height(p->list);
@@ -3701,6 +3701,7 @@ static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_
 	lv_obj_set_scroll_dir(p->list, LV_DIR_VER);
 	lv_obj_set_scrollbar_mode(p->list, LV_SCROLLBAR_MODE_AUTO);
 	lv_obj_add_event_cb(p->list, scroll_cb, LV_EVENT_SCROLL, p);
+	miniplayer_attach_scroll(p->list);
 
 	// The bar behind the heading row for an album under its head (see
 	// head_follow). Only the track lists have albums.

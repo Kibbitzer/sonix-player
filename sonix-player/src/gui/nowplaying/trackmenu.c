@@ -1263,6 +1263,7 @@ static void build_queue_page(gui_config_t *cfg) {
 	lv_obj_add_event_cb(queue_list, queue_scroll_cb, LV_EVENT_SCROLL, NULL);
 	lv_obj_add_event_cb(queue_list, queue_scroll_cb, LV_EVENT_SCROLL_END, NULL);
 	lv_obj_add_event_cb(queue_list, queue_scroll_cb, LV_EVENT_RELEASED, NULL);
+	miniplayer_attach_scroll(queue_list);
 
 	queue_body = lv_obj_create(queue_list);
 	lv_obj_set_width(queue_body, width);
@@ -1665,6 +1666,7 @@ static void build_details_page(gui_config_t *cfg) {
 	lv_obj_set_style_pad_ver(scroll, 0, 0);
 	lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
 	details_scroll = scroll;
+	miniplayer_attach_scroll(scroll);
 
 	details_card = lv_obj_create(scroll);
 	lv_obj_set_width(details_card, lv_pct(100));

@@ -410,6 +410,7 @@ void gridpage_set_scrolling(lv_obj_t *grid) {
 	// the bottom edge, which belongs to the album carousel
 	// (coverflow_attach_edge).
 	lv_obj_set_scroll_elastic(grid, false);
+	miniplayer_attach_scroll(grid);
 }
 
 // How long the scrollbar stays up when a page that scrolls is shown: long

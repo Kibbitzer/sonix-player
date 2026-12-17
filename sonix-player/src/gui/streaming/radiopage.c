@@ -950,6 +950,7 @@ static void build_list_page(gui_config_t *cfg) {
 	// player in. Attached to the list and not only to the screen behind it,
 	// because the list covers the screen and would otherwise eat the drag.
 	player_sheet_attach_drag(list_view, true);
+	miniplayer_attach_scroll(list_view);
 
 	list_body = lv_obj_create(list_view);
 	lv_obj_set_width(list_body, width);

@@ -3079,6 +3079,7 @@ static void build_page(gui_config_t *cfg) {
 	lv_obj_set_style_pad_hor(list_container, cfg->padding, 0);
 	lv_obj_set_style_pad_ver(list_container, 0, 0);
 	lv_obj_set_scroll_dir(list_container, LV_DIR_VER);
+	miniplayer_attach_scroll(list_container);
 
 	// The body: no layout, no background, and exactly as tall as the whole list.
 	// It is the only child the container has, and the twelve rows are placed

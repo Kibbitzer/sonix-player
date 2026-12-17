@@ -12,6 +12,7 @@
 #include "lvgl/lvgl.h"
 
 #include "src/gui/shell/confirm.h"
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
@@ -1218,6 +1219,7 @@ void filespage_init(gui_config_t *cfg) {
 	// the page still has to answer the swipe back.
 	lv_obj_set_event_bubble(file_list, true);
 	lv_obj_add_event_cb(file_list, list_scrolled_cb, LV_EVENT_SCROLL, NULL);
+	miniplayer_attach_scroll(file_list);
 
 	// --- the naming dialog, in the shape the playlist page uses
 	name_layer = lv_obj_create(filespage_screen);

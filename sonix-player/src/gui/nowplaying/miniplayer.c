@@ -165,9 +165,6 @@ static void hide_panel(void) {
 	lv_obj_set_hidden(panel, true);
 	visible = false;
 	miniplayer_apply_insets();
-	if (tick_timer) {
-		lv_timer_pause(tick_timer);
-	}
 }
 
 static void show_panel(void) {
@@ -187,9 +184,6 @@ static void show_panel(void) {
 	lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
 	lv_anim_start(&a);
 	miniplayer_apply_insets();
-	if (tick_timer) {
-		lv_timer_resume(tick_timer);
-	}
 }
 
 void miniplayer_cover_release(void) {
@@ -213,6 +207,14 @@ void miniplayer_refresh(void) {
 	device_state_t state;
 	device_state_get(&state);
 	has_track = state.live || state.current_file[0] != 0;
+	if (tick_timer) {
+		bool paused = lv_timer_get_paused(tick_timer);
+		if (has_track && paused) {
+			lv_timer_resume(tick_timer);
+		} else if (!has_track && !paused) {
+			lv_timer_pause(tick_timer);
+		}
+	}
 
 	bool show = false;
 	if (has_track && !blocked()) {
@@ -335,7 +337,7 @@ bool miniplayer_is_visible(void) { return visible; }
 
 static void visibility_tick_cb(lv_timer_t *timer) {
 	(void)timer;
-	if (visible) {
+	if (has_track) {
 		miniplayer_refresh();
 	}
 }
