@@ -53,8 +53,9 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 - **Objetivo:** mini-player fixo na base da visão anterior ao minimizar Now Playing (capa borrada, título à esquerda, play/pause à direita); gestos coerentes (baixo minimiza, cima restaura).
 - **Status:** concluída
 - **Arquivos-alvo:** `miniplayer.c/.h`, `player.c/.h`, `cover.c`, `sheets`/`switcher`, páginas com inset inferior (home, gridpage, medialist, fila, busca, Settings, streaming), `tools/check-languages.py`.
-- **Commits:** `5c991e1`, `d60f7c9`, `d459b79`
+- **Commits:** `5c991e1`, `d60f7c9`, `d459b79`, `5eaf158`
 - **Resultado:** swipe para baixo minimiza e mostra o mini-player também com `player_swipe_gestures` desligado (default do host sem `SONIX_CONFIG`, caso do stinkpad); swipe horizontal legado preservado quando desligado e troca de faixa quando ligado; verificado em GDB host nos modos ON/OFF, layouts 0–3 e painéis 480x800/720x1280, `make host`, smoke headless e `git diff --check`.
+- **Reabertura (`5eaf158`):** com gestos ON o harness GDB via `miniplayer_is_visible=1`, mas a barra ficava invisível: painel criado primeiro em `lv_layer_top()` ficava sob qualquer overlay full-screen criado depois (painel de welcome, véu de quickpanel/modal), que o cobria mesmo com `visible=1`. `show_panel()` agora faz `lv_obj_move_foreground(panel)` ao mostrar. Captura real no host (`display_capture_frame`/`png_write_rgb565`) confirma barra visível com welcome ainda aberto e em grid/home, files, medialist, settings, search, fila, chapters, rádio e audiobook; ON via swipe-down e OFF via close; 480x720/480x800/720x1280; quickpanel oculta e restaura. `make host` exit 0, smoke headless exit 124, `git diff --check` limpo. Rebuild do stinkpad necessário para validar no device.
 
 ### Critérios de aceite
 
