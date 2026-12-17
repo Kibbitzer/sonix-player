@@ -29,4 +29,7 @@ void popover_show(lv_obj_t *anchor, const popover_item_t *items, int count);
 // Closes it (the veil tap and every item do this on their own).
 void popover_close(void);
 
+// True while the menu is on screen.
+bool popover_is_open(void);
+
 #endif /* POPOVER_H */

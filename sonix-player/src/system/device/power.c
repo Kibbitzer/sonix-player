@@ -1694,6 +1694,8 @@ void power_toggle_screen(void) {
 
 bool power_screen_is_on(void) { return g_screen_on; }
 
+uint32_t power_get_input_idle_ms(void) { return input_idle_ms(lv_tick_get()); }
+
 // Powers the Bluetooth chip down. Called once at startup, on a player whose
 // Bluetooth switch is off: the init scripts leave the whole stack running even
 // though nothing here talks to it.

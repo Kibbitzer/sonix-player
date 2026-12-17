@@ -25,6 +25,8 @@ void popover_close(void) {
 	}
 }
 
+bool popover_is_open(void) { return veil && !lv_obj_is_hidden(veil); }
+
 static void veil_clicked_cb(lv_event_t *e) {
 	(void)e;
 	popover_close();

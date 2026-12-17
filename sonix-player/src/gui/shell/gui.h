@@ -63,6 +63,9 @@ void gui_notify_no_card(void);
 // player.
 void gui_notify_popup_icon(const char *text, const lv_image_dsc_t *icon, lv_color_t color);
 
+// True while a notice card is on screen.
+bool gui_popup_visible(void);
+
 // ---------------------------------------------------------------------------
 // The modal notice
 //

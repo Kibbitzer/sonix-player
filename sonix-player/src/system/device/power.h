@@ -99,6 +99,11 @@ void power_screen_off(void);
 void power_toggle_screen(void);
 bool power_screen_is_on(void);
 
+// Milliseconds since the last touch, physical key or remote activity. The same
+// combined clock the screen-off timeout uses; for UI idle timers that must not
+// count a finger or a button as inactivity.
+uint32_t power_get_input_idle_ms(void);
+
 // For the main loop, after every pass of lv_timer_handler(). LVGL starts its
 // animation timer again whenever an animation is created or ends, so the pause
 // put on it at the blank lasts only until the first animation started in the

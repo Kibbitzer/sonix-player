@@ -17,6 +17,7 @@
 #include "src/gui/settings/powersettings.h"
 #include "src/gui/settings/remap.h"
 #include "src/gui/settings/screensaver.h"
+#include "src/gui/settings/screensavergrid.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/settings/systempage.h"
@@ -65,6 +66,10 @@ static lv_obj_t *screensaver_switch;
 static lv_obj_t *screensaver_pills;
 static lv_obj_t *screensaver_album_pill;
 static lv_obj_t *screensaver_images_pill;
+static lv_obj_t *covers_switch;
+static lv_obj_t *covers_cols_card;
+static lv_obj_t *covers_cols_pills;
+static lv_obj_t *covers_col_pill[4];
 static lv_obj_t *rotate_switch;
 
 static void doubletap_toggle_cb(lv_event_t *e) {
@@ -121,6 +126,39 @@ static void screensaver_source_cb(lv_event_t *e) {
 
 	screensaver_set_source(chosen);
 	screensaver_refresh();
+}
+
+// The cover grid's switch and its column count. The columns card goes away
+// with the grid off, like the screensaver source pills above.
+static void covers_refresh(void) {
+	if (!covers_switch) {
+		return;
+	}
+	bool on = screensavergrid_get_enabled();
+	if (on) {
+		lv_obj_add_state(covers_switch, LV_STATE_CHECKED);
+	} else {
+		lv_obj_remove_state(covers_switch, LV_STATE_CHECKED);
+	}
+	lv_obj_set_hidden(covers_cols_card, !on);
+	int cols = screensavergrid_cols();
+	for (int i = 0; i < 4; i++) {
+		settingsrow_pill_active(covers_col_pill[i], cols == i + 2);
+	}
+}
+
+static void covers_toggle_cb(lv_event_t *e) {
+	(void)e;
+	screensavergrid_set_enabled(lv_obj_has_state(covers_switch, LV_STATE_CHECKED));
+	covers_refresh();
+}
+
+static void covers_cols_cb(lv_event_t *e) {
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	screensavergrid_set_cols((int)(intptr_t)lv_event_get_user_data(e));
+	covers_refresh();
 }
 
 // Rotate screen: the picture turns 180 degrees and the touch panel with it.
@@ -322,6 +360,17 @@ static void build_screen_page(gui_config_t *cfg) {
 		settingsrow_pill(screensaver_pills, "screensaver_source_images", SCREENSAVER_SOURCE_IMAGES, screensaver_source_cb);
 	screensaver_refresh();
 
+	// The charger-only cover grid: its own switch, and how many columns wide
+	// it is laid out. The columns card is hidden while the grid is off.
+	settingsrow_toggle(container, "screensaver_covers", &covers_switch, covers_toggle_cb);
+	covers_cols_card = settingsrow_pills(container, "screensaver_covers_cols", &covers_cols_pills);
+	for (int i = 0; i < 4; i++) {
+		static const char *labels[4] = {"2", "3", "4", "5"};
+		covers_col_pill[i] =
+			settingsrow_pill_text(covers_cols_pills, labels[i], 2 + i, covers_cols_cb);
+	}
+	covers_refresh();
+
 	// Upside down, for holding the player the other way up.
 	settingsrow_toggle(container, "settings_rotate_screen", &rotate_switch, rotate_toggle_cb);
 	if (config_get_int("screen", "rotate_180", 0)) {
@@ -333,6 +382,7 @@ static void build_screen_page(gui_config_t *cfg) {
 	theme_register_refresh(refresh_brightness_slider);
 	// The pills carry hand-set colours, so a theme change has to repaint them.
 	theme_register_refresh(screensaver_refresh);
+	theme_register_refresh(covers_refresh);
 }
 
 // The developer options row is kept in a global because it appears and

@@ -26,10 +26,13 @@
 // album carousel takes 84..89; and the cover at the head of an album's tracks
 // takes 90; the podcasts on the card take 91..102 for their twelve rows, 103
 // for the cover at the head of one of them and 104..107 for the episodes being
-// listened to; and the control centre's now-playing cover takes 108 -- so the
-// pools never trample each other's requests.
-#define COVERLOADER_SLOTS 109
+// listened to; the control centre's now-playing cover takes 108; and the cover
+// grid screensaver takes 109..172, one slot per grid cell -- so the pools never
+// trample each other's requests.
+#define COVERLOADER_SLOTS 173
 #define COVERLOADER_QUICKPANEL 108
+#define COVERLOADER_GRID_BASE 109
+#define COVERLOADER_GRID_COUNT 64
 #define COVERLOADER_SEARCH_BASE 36
 #define COVERLOADER_SEARCH_COUNT 24
 #define COVERLOADER_AUDIOBOOKS_BASE 60
@@ -140,5 +143,24 @@ bool coverloader_take_screensaver(cover_image_t *image, cover_image_t *strip, bo
 
 // Abandons anything in flight and frees anything already decoded for it.
 void coverloader_release_screensaver(void);
+
+// ---------------------------------------------------------------------------
+// The album paths the cover grid layers over the screen.
+//
+// Enumerating a large library walks the album table and takes long enough to
+// stall the interface, so it happens on the worker too. A bounded sample is
+// kept (reservoir sampling over every album), which is all the tile pool can
+// show at once anyway. The caller owns the result and copies it out.
+// ---------------------------------------------------------------------------
+#define COVERLOADER_ALBUM_PATHS_MAX 96
+#define COVERLOADER_ALBUM_PATH_LEN 512
+
+// Asks the worker for a bounded sample of album representative tracks. Returns
+// immediately; any earlier request is abandoned.
+void coverloader_request_album_paths(void);
+
+// Collects a finished list. Returns false while the worker is still busy; on
+// true, *count is the number of paths (0..max_paths) copied to out.
+bool coverloader_take_album_paths(char out[][COVERLOADER_ALBUM_PATH_LEN], int max_paths, int *count, bool *finished);
 
 #endif /* COVERLOADER_H */

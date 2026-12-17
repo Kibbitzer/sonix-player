@@ -2,10 +2,12 @@
 
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "src/system/device/power.h"
 #include "src/system/core/utils.h"
+#include "src/system/library/library.h"
 
 // One slot's worth of state. `generation` is what makes abandoning safe: the
 // worker records the generation it started with and throws its result away if
@@ -81,6 +83,20 @@ static struct {
 static dual_job_t player_job;
 static dual_job_t neighbour_job;
 static dual_job_t saver_job;
+
+// The cover grid's album list: one bounded sample of album representative
+// tracks, collected in one piece. The paths stay in the job until taken, so
+// nothing is allocated per album or freed on the worker side.
+typedef struct {
+	bool pending;
+	bool running;
+	bool done;
+	uint32_t generation;
+	int count;
+	char paths[COVERLOADER_ALBUM_PATHS_MAX][COVERLOADER_ALBUM_PATH_LEN];
+} album_job_t;
+
+static album_job_t album_job;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wakeup = PTHREAD_COND_INITIALIZER;
@@ -169,6 +185,70 @@ static void answer_id(void) {
 	pthread_mutex_unlock(&lock);
 }
 
+typedef struct {
+	char (*paths)[COVERLOADER_ALBUM_PATH_LEN];
+	int count;
+	int seen;
+	uint32_t rng;
+} album_collect_t;
+
+// Reservoir sampling over every album row: the grid gets a bounded sample from
+// the whole library rather than only the first page of it. The walk cannot
+// stop early if it wants a uniform sample, but copying one path per row is
+// cheap next to the database query itself.
+static bool album_collect_cb(const char *name, const char *path, const char *artist, void *user) {
+	(void)name;
+	(void)artist;
+	album_collect_t *c = user;
+	if (!path || !path[0]) {
+		return true;
+	}
+	if (c->count < COVERLOADER_ALBUM_PATHS_MAX) {
+		snprintf(c->paths[c->count], COVERLOADER_ALBUM_PATH_LEN, "%s", path);
+		c->count++;
+	} else {
+		c->rng = c->rng * 1664525u + 1013904223u;
+		uint32_t j = c->rng % (uint32_t)(c->seen + 1);
+		if (j < COVERLOADER_ALBUM_PATHS_MAX) {
+			snprintf(c->paths[j], COVERLOADER_ALBUM_PATH_LEN, "%s", path);
+		}
+	}
+	c->seen++;
+	return true;
+}
+
+static void run_album_job(void) {
+	pthread_mutex_lock(&lock);
+	if (!album_job.pending || album_job.running) {
+		pthread_mutex_unlock(&lock);
+		return;
+	}
+	uint32_t generation = album_job.generation;
+	album_job.pending = false;
+	album_job.running = true;
+	pthread_mutex_unlock(&lock);
+
+	char (*tmp)[COVERLOADER_ALBUM_PATH_LEN] = malloc((size_t)COVERLOADER_ALBUM_PATHS_MAX * COVERLOADER_ALBUM_PATH_LEN);
+	int count = 0;
+	if (tmp) {
+		album_collect_t c = {.paths = tmp, .rng = 1u};
+		library_for_each(LIBRARY_LIST_ALBUMS, LIBRARY_FILTER_NONE, NULL, album_collect_cb, &c);
+		count = c.count;
+	}
+
+	pthread_mutex_lock(&lock);
+	album_job.running = false;
+	if (album_job.generation == generation) {
+		if (tmp && count > 0) {
+			memcpy(album_job.paths, tmp, (size_t)count * COVERLOADER_ALBUM_PATH_LEN);
+		}
+		album_job.count = tmp ? count : 0;
+		album_job.done = true;
+	}
+	pthread_mutex_unlock(&lock);
+	free(tmp);
+}
+
 static void *worker(void *arg) {
 	(void)arg;
 
@@ -196,7 +276,8 @@ static void *worker(void *arg) {
 
 		while (next_pending() < 0 && !(id_on_worker && player_id_job.pending && !player_id_job.running) &&
 			   !(player_job.pending && !player_job.running) && !(neighbour_job.pending && !neighbour_job.running) &&
-			   !(saver_job.pending && !saver_job.running) && !prefetch_job.pending) {
+			   !(album_job.pending && !album_job.running) && !(saver_job.pending && !saver_job.running) &&
+			   !prefetch_job.pending) {
 			pthread_cond_wait(&wakeup, &lock);
 		}
 
@@ -219,6 +300,13 @@ static void *worker(void *arg) {
 		// artwork the player itself is changing to.
 		if (neighbour_job.pending && !neighbour_job.running) {
 			run_dual_job(&neighbour_job, cover_load_player_images); // returns unlocked
+			continue;
+		}
+
+		// The cover grid's list of albums: a single walk, then the grid's own
+		// tile thumbnails below it.
+		if (album_job.pending && !album_job.running) {
+			run_album_job();
 			continue;
 		}
 
@@ -601,4 +689,47 @@ void coverloader_release_screensaver(void) {
 	pthread_mutex_lock(&lock);
 	dual_discard(&saver_job);
 	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_request_album_paths(void) {
+	pthread_mutex_lock(&lock);
+	album_job.generation++;
+	album_job.done = false;
+	album_job.count = 0;
+	album_job.pending = true;
+	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+bool coverloader_take_album_paths(char out[][COVERLOADER_ALBUM_PATH_LEN], int max_paths, int *count, bool *finished) {
+	if (finished) {
+		*finished = false;
+	}
+	if (!out || max_paths <= 0) {
+		return false;
+	}
+	pthread_mutex_lock(&lock);
+	if (!album_job.done) {
+		pthread_mutex_unlock(&lock);
+		return false;
+	}
+	int n = album_job.count;
+	if (n > max_paths) {
+		n = max_paths;
+	}
+	if (n > COVERLOADER_ALBUM_PATHS_MAX) {
+		n = COVERLOADER_ALBUM_PATHS_MAX;
+	}
+	for (int i = 0; i < n; i++) {
+		memcpy(out[i], album_job.paths[i], COVERLOADER_ALBUM_PATH_LEN);
+	}
+	if (count) {
+		*count = n;
+	}
+	if (finished) {
+		*finished = true;
+	}
+	album_job.done = false;
+	pthread_mutex_unlock(&lock);
+	return true;
 }

@@ -23,6 +23,7 @@
 #include "src/gui/settings/bootlogopage.h"
 #include "src/gui/settings/kblayoutpage.h"
 #include "src/gui/settings/screensaver.h"
+#include "src/gui/settings/screensavergrid.h"
 #include "src/gui/library/audiobookextras.h"
 #include "src/gui/library/audiobooks.h"
 #include "src/gui/settings/devoptions.h"
@@ -275,6 +276,8 @@ static void popup_veil_cb(lv_event_t *e) {
 }
 
 static void popup_show_icon(const char *text, const lv_image_dsc_t *icon, lv_color_t color);
+
+bool gui_popup_visible(void) { return popup_veil && !lv_obj_is_hidden(popup_veil); }
 
 void popup_show(const char *text) { popup_show_icon(text, NULL, lv_color_black()); }
 
@@ -649,6 +652,7 @@ void gui_init(gui_config_t *cfg) {
 	// config. Built the other way round, a screensaver saved as on comes up
 	// showing an off switch.
 	screensaver_init(cfg);
+	screensavergrid_init(cfg);
 
 	// The rounded screen corners, if they are on: above everything, including
 	// the screensaver, which is why they live on the system layer.
