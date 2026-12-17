@@ -140,6 +140,24 @@ static void rotate_toggle_cb(lv_event_t *e) {
 	}
 }
 
+// GBA landscape: the preference only. The rotation itself happens on
+// the GBA play page (display_set_rotation_mode replaces the 180 above
+// for as long as a game runs landscape and restores it on leaving);
+// this switch just persists it, beside rotate_180 under [screen].
+static lv_obj_t *gba_land_switch;
+
+static void gba_land_toggle_cb(lv_event_t *e) {
+	(void)e;
+	bool on = lv_obj_has_state(gba_land_switch, LV_STATE_CHECKED);
+
+	config_set_bool("screen", "gba_landscape", on);
+	config_save();
+
+	if (on && !display_landscape_supported()) {
+		gui_notify_popup("settings_rotation_unavailable");
+	}
+}
+
 // The lowest level offered. The stock player never writes below 5 of its
 // Blanking this panel powers its touch controller down with it, so the only
 // way back is the power key. Thirty seconds is the default; "never" is there
@@ -221,6 +239,15 @@ static void screensettings_loaded_cb(lv_event_t *e) {
 	}
 	lv_slider_set_value(brightness_slider, (int32_t)value, LV_ANIM_OFF);
 	brightness_show_value(value, max);
+
+	// The GBA in-game menu writes the same key: resync from it.
+	if (gba_land_switch) {
+		if (config_get_bool("screen", "gba_landscape", false)) {
+			lv_obj_add_state(gba_land_switch, LV_STATE_CHECKED);
+		} else {
+			lv_obj_remove_state(gba_land_switch, LV_STATE_CHECKED);
+		}
+	}
 }
 
 // The slider's fill re-reads the palette after a theme/accent change.
@@ -326,6 +353,13 @@ static void build_screen_page(gui_config_t *cfg) {
 	settingsrow_toggle(container, "settings_rotate_screen", &rotate_switch, rotate_toggle_cb);
 	if (config_get_int("screen", "rotate_180", 0)) {
 		lv_obj_add_state(rotate_switch, LV_STATE_CHECKED);
+	}
+
+	// The GBA page sideways. The in-game menu has the same switch:
+	// either writes the same [screen] gba_landscape key.
+	settingsrow_toggle(container, "settings_gba_landscape", &gba_land_switch, gba_land_toggle_cb);
+	if (config_get_bool("screen", "gba_landscape", false)) {
+		lv_obj_add_state(gba_land_switch, LV_STATE_CHECKED);
 	}
 
 	lv_obj_add_event_cb(screensettings_screen, screensettings_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
