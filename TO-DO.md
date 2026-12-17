@@ -53,7 +53,7 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 - **Objetivo:** mini-player fixo na base da visão anterior ao minimizar Now Playing (capa borrada, título à esquerda, play/pause à direita); gestos coerentes (baixo minimiza, cima restaura).
 - **Status:** concluída
 - **Arquivos-alvo:** `miniplayer.c/.h`, `player.c/.h`, `cover.c`, `sheets`/`switcher`, páginas com inset inferior (home, gridpage, medialist, fila, busca, Settings, streaming), `tools/check-languages.py`.
-- **Commits:** `5c991e1`
+- **Commits:** `5c991e1`, `d60f7c9`
 
 ### Critérios de aceite
 
