@@ -6679,12 +6679,13 @@ void player_sheet_attach_drag(lv_obj_t *obj, bool opening) {
 // ---------------------------------------------------------------------------
 // Swipe gestures on the player sheet (R3.2)
 //
-// When enabled, a horizontal swipe on the player changes track, a downward
-// swipe puts the player away, and a tap on the cover toggles the lyrics page.
+// A downward swipe puts the player away and shows the mini-player in both
+// modes. When swipe gestures are enabled, a horizontal swipe on the player
+// changes track and a tap on the cover toggles the lyrics page; with them off
+// the legacy horizontal open/close drag is left to the original handlers.
 // The detector lives on the screen so it can see the cover, the info area and
 // the background, but it refuses presses that start in the transport, the
-// progress slider, the scrollable lyrics column and the top panel strip. The
-// original cover drag handlers bow out while this is on.
+// progress slider, the scrollable lyrics column and the top panel strip.
 // ---------------------------------------------------------------------------
 
 #define PLAYER_SWIPE_DRAG_PX 10
@@ -6767,9 +6768,6 @@ static void player_swipe_cb(lv_event_t *e) {
 	static int32_t vx, vy; // 16.16 px/ms
 	static bool tracking, engaged, horiz, on_cover;
 
-	if (!player_swipe_gestures()) {
-		return;
-	}
 	lv_indev_t *indev = lv_indev_active();
 	if (!indev) {
 		return;
@@ -6811,6 +6809,10 @@ static void player_swipe_cb(lv_event_t *e) {
 				return;
 			}
 			if (adx >= ady) {
+				if (!player_swipe_gestures()) {
+					tracking = false; // the legacy cover drag owns horizontal swipes
+					return;
+				}
 				horiz = true;
 				engaged = true;
 			} else if (dy > 0) {
@@ -6846,8 +6848,8 @@ static void player_swipe_cb(lv_event_t *e) {
 	if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
 		tracking = false;
 		if (!engaged) {
-			if (code == LV_EVENT_RELEASED && on_cover && !player_sheet_drag_active() &&
-				!switcher_back_drag_active()) {
+			if (code == LV_EVENT_RELEASED && player_swipe_gestures() && on_cover &&
+				!player_sheet_drag_active() && !switcher_back_drag_active()) {
 				lyrics_commit(!lyrics_now);
 			}
 			engaged = false;
