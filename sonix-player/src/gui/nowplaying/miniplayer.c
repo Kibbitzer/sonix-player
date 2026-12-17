@@ -173,6 +173,10 @@ static void show_panel(void) {
 	}
 	visible = true;
 	lv_obj_set_hidden(panel, false);
+	// The bar is the oldest child of the top layer, so any full-screen overlay
+	// created after it (a first-boot panel, a veil left showing, a modal) would
+	// cover it even though visible is true. Raise it above them on every show.
+	lv_obj_move_foreground(panel);
 	lv_anim_delete(panel, mini_anim_y_cb);
 	lv_obj_set_y(panel, screen_h);
 	lv_anim_t a;
