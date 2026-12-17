@@ -1242,7 +1242,10 @@ static void host_card_root(char *out, size_t size) {
 // the switch behaves the same way, it just has nothing to turn upside
 // down. LVGL's own 90 rotation, though, the SDL flush does for real
 // (the window stays portrait; the texture inside turns), which is what
-// makes the GBA landscape testable here.
+// makes the GBA landscape testable here. That takes the SDL backend's
+// PARTIAL render mode (lv_conf.h): its flush rotates each area into the
+// portrait texture, where DIRECT would upload the logical frame with
+// the portrait stride and shear it.
 static lv_display_rotation_t host_rot_mode;
 bool display_rotation_supported(void) { return false; }
 bool display_landscape_supported(void) { return host_display != NULL; }
