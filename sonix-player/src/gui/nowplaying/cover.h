@@ -243,6 +243,14 @@ void cover_set_backdrop_light(bool light);
 int cover_backdrop_dim(void);
 void cover_set_backdrop_dim(int pct);
 
+// Backdrop blur strength in percent (0..100, default 50), saved as
+// [ui] player_backdrop_blur: 0 = no blur passes, 50 = the old fixed look
+// (radius 9, 3 passes), 100 = radius 18, 3 passes. The setter only stores
+// the value; it takes effect the next time a backdrop is built (loader /
+// worker thread), like the brightness above.
+int cover_backdrop_blur(void);
+void cover_set_backdrop_blur(int pct);
+
 // Whether the blurred backdrop is built the right way up.
 //
 // Behind the controls it is turned over: it stands below the sleeve and reads

@@ -32,7 +32,17 @@
 
 // Box blur radius, in pixels of the half-size image. Repeated passes of a box
 // blur approximate a gaussian closely enough that nothing looks boxy.
-#define BACKDROP_BLUR_RADIUS 9
+//
+// Strength is configurable ([ui] player_backdrop_blur, 0..100, default 50):
+// radius = (v * 18 + 50) / 100 gives exactly 0 at 0, 9 at the default 50 (the
+// old fixed look) and 18 at 100, monotonically. 0 passes run at radius 0, so
+// 0 is sharp apart from the shrink/stretch every backdrop already goes
+// through; any radius > 0 runs BACKDROP_BLUR_PASSES passes. A box pass costs
+// O(w*h) whatever the radius (running sum), so 18 costs about the same as 9
+// -- and every caller here already runs on the loader/worker thread, never
+// the GUI thread or per frame.
+#define BACKDROP_BLUR_DEFAULT 50
+#define BACKDROP_BLUR_MAX_RADIUS 18
 #define BACKDROP_BLUR_PASSES 3
 
 // How far the backdrop is pushed towards black (dark theme) or white (light
@@ -44,8 +54,10 @@ static bool backdrop_light;
 static bool backdrop_upright;
 static int backdrop_dim = BACKDROP_BRIGHTNESS_DEFAULT;
 static bool backdrop_dim_loaded;
+static int backdrop_blur = BACKDROP_BLUR_DEFAULT;
+static bool backdrop_blur_loaded;
 
-static int clamp_backdrop_dim(int pct) {
+static int clamp_percent(int pct) {
 	if (pct < 0) {
 		return 0;
 	}
@@ -57,17 +69,40 @@ static int clamp_backdrop_dim(int pct) {
 
 int cover_backdrop_dim(void) {
 	if (!backdrop_dim_loaded) {
-		backdrop_dim = clamp_backdrop_dim((int)config_get_int("ui", "player_backdrop_dim", BACKDROP_BRIGHTNESS_DEFAULT));
+		backdrop_dim = clamp_percent((int)config_get_int("ui", "player_backdrop_dim", BACKDROP_BRIGHTNESS_DEFAULT));
 		backdrop_dim_loaded = true;
 	}
 	return backdrop_dim;
 }
 
 void cover_set_backdrop_dim(int pct) {
-	backdrop_dim = clamp_backdrop_dim(pct);
+	backdrop_dim = clamp_percent(pct);
 	backdrop_dim_loaded = true;
 	config_set_int("ui", "player_backdrop_dim", backdrop_dim);
 	config_save();
+}
+
+int cover_backdrop_blur(void) {
+	if (!backdrop_blur_loaded) {
+		backdrop_blur = clamp_percent((int)config_get_int("ui", "player_backdrop_blur", BACKDROP_BLUR_DEFAULT));
+		backdrop_blur_loaded = true;
+	}
+	return backdrop_blur;
+}
+
+void cover_set_backdrop_blur(int pct) {
+	// Store + persist only: the blur itself runs when a backdrop is next
+	// built on the loader/worker thread (see backdrop_blur_params()).
+	backdrop_blur = clamp_percent(pct);
+	backdrop_blur_loaded = true;
+	config_set_int("ui", "player_backdrop_blur", backdrop_blur);
+	config_save();
+}
+
+// Radius/passes for the strength in force; see the scale note at the top.
+static void backdrop_blur_params(int *radius, int *passes) {
+	*radius = (cover_backdrop_blur() * BACKDROP_BLUR_MAX_RADIUS + 50) / 100;
+	*passes = *radius > 0 ? BACKDROP_BLUR_PASSES : 0;
 }
 
 // Which family of a sleeve becomes its accent (cover_accent_method_t in
@@ -829,10 +864,12 @@ static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool fro
 	if (!small)
 		return false;
 
-	uint8_t *scratch = malloc((size_t)small_w * small_h * 3);
+	int blur_radius, blur_passes;
+	backdrop_blur_params(&blur_radius, &blur_passes);
+	uint8_t *scratch = blur_passes ? malloc((size_t)small_w * small_h * 3) : NULL;
 	if (scratch) {
-		for (int i = 0; i < BACKDROP_BLUR_PASSES; i++) {
-			box_blur_pass(small, scratch, small_w, small_h, BACKDROP_BLUR_RADIUS);
+		for (int i = 0; i < blur_passes; i++) {
+			box_blur_pass(small, scratch, small_w, small_h, blur_radius);
 		}
 		free(scratch);
 	}
@@ -1695,10 +1732,12 @@ bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image
 		return false;
 	}
 
-	uint8_t *scratch = malloc((size_t)small_w * small_h * 3);
+	int blur_radius, blur_passes;
+	backdrop_blur_params(&blur_radius, &blur_passes);
+	uint8_t *scratch = blur_passes ? malloc((size_t)small_w * small_h * 3) : NULL;
 	if (scratch) {
-		for (int i = 0; i < BACKDROP_BLUR_PASSES; i++) {
-			box_blur_pass(small, scratch, small_w, small_h, BACKDROP_BLUR_RADIUS);
+		for (int i = 0; i < blur_passes; i++) {
+			box_blur_pass(small, scratch, small_w, small_h, blur_radius);
 		}
 		free(scratch);
 	}
