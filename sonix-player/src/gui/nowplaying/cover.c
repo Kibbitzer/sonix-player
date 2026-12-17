@@ -847,15 +847,17 @@ static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool fro
 	// only thing anybody sees.
 	bool flip = !from_bottom && !backdrop_upright;
 
-	// The whole cover, stretched to the box and centred in it: the backdrop
-	// is a copy of the sleeve as shown (mirrored for the controls panel,
-	// upright behind the Studio sleeve), so it is framed like the sleeve.
-	// A centre crop to the box's aspect instead showed only the middle band
-	// of the sleeve -- starting at its middle, zoomed, and not mirroring
-	// the cover on screen -- which read as the backdrop being offset by
-	// half. The screensaver strip is the exception: it sits over the
-	// picture itself, so it keeps the bottom band, unflipped, as the
-	// continuation of the part it covers.
+	// The whole cover, stretched to fill the backdrop box edge to edge
+	// (mirrored for the controls panel, upright behind the Studio sleeve):
+	// not centre-cropped and not aspect-preserving like the sleeve, so a
+	// box whose aspect differs from the sleeve's distorts the picture --
+	// plainly visible at blur 0. That trade-off is accepted over the
+	// centre crop it replaced, which showed only the middle band of the
+	// sleeve -- starting at its middle, zoomed, offset by half, and
+	// losing the borders. Visual validation of the stretch on the device
+	// is still pending. The screensaver strip is the exception: it sits
+	// over the picture itself, so it keeps the bottom band, unflipped, as
+	// the continuation of the part it covers.
 	crop_t crop;
 	if (from_bottom) {
 		crop = crop_to_aspect(src->w, src->h, box_w, box_h);
@@ -1280,7 +1282,9 @@ bool cover_page_tone(const cover_image_t *cover, int light_from, uint32_t *tone,
 //     saturation it used to be: that is vividness x occurrence, so the
 //     biggest family won it whenever it was vivid at all, and Highlight
 //     returned Dominant's family on most sleeves.) The 1/8 share floor
-//     below keeps a vivid speck from winning.
+//     below keeps a vivid speck from winning: families under it are not
+//     Highlight candidates at all, so the next most vivid eligible
+//     family wins instead (and if none reaches it, there is no accent).
 //   Dominant: the family with the most coloured samples, saturation aside
 //     -- the largest colour cluster a quantizer would report for the image.
 //   Content: the best trade-off of share and vividness -- the family's
@@ -1569,15 +1573,10 @@ static bool cover_page_accent_for(const cover_image_t *cover, cover_accent_metho
 	for (int i = 0; i < TONE_BINS; i++) {
 		uint64_t score = 0;
 		unsigned count = 0;
-		uint64_t ar = 0, ag = 0, ab = 0, weight = 0;
 		for (int d = -1; d <= 1; d++) {
 			const tone_bin_t *bin = &bins[(i + d + TONE_BINS) % TONE_BINS];
 			score += bin->score;
 			count += bin->count;
-			ar += bin->r;
-			ag += bin->g;
-			ab += bin->b;
-			weight += bin->weight;
 		}
 		bool better;
 		switch (method) {
@@ -1586,29 +1585,28 @@ static bool cover_page_accent_for(const cover_image_t *cover, cover_accent_metho
 			break;
 		case COVER_ACCENT_CONTENT: {
 			// Share x vividness: the family's share of the coloured samples
-			// times its mean saturation (0..100, from the family's average
-			// colour). `coloured` is the same for every family, so it is
-			// left out of the product.
-			float sat_pct = 0.0f;
-			if (weight) {
-				unsigned fr = (unsigned)(ar / weight), fg = (unsigned)(ag / weight),
-						 fb = (unsigned)(ab / weight);
-				unsigned hi = fr > fg ? (fr > fb ? fr : fb) : (fg > fb ? fg : fb);
-				unsigned lo = fr < fg ? (fr < fb ? fr : fb) : (fg < fb ? fg : fb);
-				if (hi) {
-					sat_pct = (float)(hi - lo) * 100.0f / (float)hi;
-				}
-			}
-			float content = (float)count * sat_pct;
+			// times its mean saturation -- the same score/count mean
+			// Highlight uses (0..256), not the saturation of the family's
+			// average colour. `coloured` is the same for every family, so
+			// it is left out of the product.
+			float mean_sat = count ? (float)score / (float)count : 0.0f;
+			float content = (float)count * mean_sat;
 			better = content > best_content || (content == best_content && count > best_count);
 			if (better) {
 				best_content = content;
 			}
 			break;
 		}
-		default: { // COVER_ACCENT_HIGHLIGHT: the most vivid family
+		default: { // COVER_ACCENT_HIGHLIGHT: the most vivid eligible family
+			// The 1/8 floor is a candidate filter here, not only the
+			// post-selection guard below: a vivid speck under it must not
+			// win and then be discarded, losing the next eligible family.
+			// If no family reaches the floor, `better` never fires and the
+			// guard below still returns false (no accent, as for mono).
 			float mean_sat = count ? (float)score / (float)count : 0.0f;
-			better = mean_sat > best_mean_sat || (mean_sat == best_mean_sat && count > best_count);
+			bool eligible = count * COVER_ACCENT_MIN_SHARE >= coloured;
+			better = eligible &&
+					 (mean_sat > best_mean_sat || (mean_sat == best_mean_sat && count > best_count));
 			if (better) {
 				best_mean_sat = mean_sat;
 			}
