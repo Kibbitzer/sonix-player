@@ -51,9 +51,9 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 ## Revisão 9 — Mini-player persistente ao minimizar o Now Playing
 
 - **Objetivo:** mini-player fixo na base da visão anterior ao minimizar Now Playing (capa borrada, título à esquerda, play/pause à direita); gestos coerentes (baixo minimiza, cima restaura).
-- **Status:** em andamento
+- **Status:** concluída
 - **Arquivos-alvo:** `miniplayer.c/.h`, `player.c/.h`, `cover.c`, `sheets`/`switcher`, páginas com inset inferior (home, gridpage, medialist, fila, busca, Settings, streaming), `tools/check-languages.py`.
-- **Commits:** a preencher
+- **Commits:** `5c991e1`
 
 ### Critérios de aceite
 
