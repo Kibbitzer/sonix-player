@@ -158,6 +158,20 @@ cpu_alert_type write_siocnt(u16 value) {
         serial_irq_cycles = CLOCK_CYC_64KHZ_32BIT;
       }
     }
+    else {
+      // No peer handler for NORMAL mode in this serial mode (e.g. a
+      // mis-detected Pokemon ROM running its RFU init under
+      // SERIAL_MODE_SERIAL_POKE): the transfer still completes on
+      // hardware (master clocks out, SIODATA reads back), so schedule
+      // the completion IRQ instead of leaving the sender polling IF
+      // forever. Data register is left as-is (no peer drives it).
+      if ((newval & 0x0080) && !serial_irq_cycles) {
+        serial_irq_cycles = (newval & 0x2) ? CLOCK_CYC_2MHZ_8BIT :
+                                             CLOCK_CYC_256KHZ_8BIT;
+        if (newval & 0x1000)
+          serial_irq_cycles <<= 2;
+      }
+    }
     break;
 
   case SERIAL_MODE_MULTI:
