@@ -39,6 +39,8 @@
 #include "src/gui/gearboy/gearboysettings.h"
 #include "src/gui/flappybird/flappybird.h"
 #include "src/gui/gearboy/gearboyplay.h"
+#include "src/gui/gba/gbapage.h"
+#include "src/gui/gba/gbaplay.h"
 #include "src/gui/shell/lowbattery.h"
 #include "src/gui/shell/main_menu.h"
 #include "src/gui/library/medialist.h"
@@ -634,6 +636,8 @@ void gui_init(gui_config_t *cfg) {
 	imageview_screen = lv_obj_create(NULL);
 	gearboypage_screen = lv_obj_create(NULL);
 	gearboyplay_screen = lv_obj_create(NULL);
+	gbapage_screen = lv_obj_create(NULL);
+	gbaplay_screen = lv_obj_create(NULL);
 	flappybird_screen = lv_obj_create(NULL);
 	metronomepage_screen = lv_obj_create(NULL);
 
@@ -681,6 +685,8 @@ void gui_init(gui_config_t *cfg) {
 	gearboyplay_init(cfg);  // before the list: one of its rows leads here
 	gearboysettings_init(cfg); // before the page: its gear opens this
 	gearboypage_init(cfg);
+	gbaplay_init(cfg); // before the GBA list: one of its rows leads here
+	gbapage_init(cfg);
 	flappybird_init(cfg);
 	metronomepage_init(cfg);
 	// before morepage: the books tile opens the shelf, and the shelf opens the
@@ -763,6 +769,7 @@ void gui_init(gui_config_t *cfg) {
 		btsettings_screen, btaudio_screen,	 airpodspage_screen, airplay_screen,   streaming_screen,
 		radiopage_screen,  radiolist_screen, radiosearch_screen,
 		dlna_screen,	   sonixlink_screen,	 morepage_screen,	  gearboypage_screen, metronomepage_screen,
+		gbapage_screen,    gbaplay_screen,
 	};
 	for (size_t i = 0; i < sizeof(back_swipe_screens) / sizeof(back_swipe_screens[0]); i++) {
 		switcher_attach_back_gesture(back_swipe_screens[i]);
