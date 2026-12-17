@@ -54,12 +54,12 @@ typedef struct gba_core gba_core_t;
 gba_core_t *gba_core_create(void);
 void gba_core_destroy(gba_core_t *core);
 
-// Initialises the core. `bios_path` may be NULL for the core's built-in
-// SWI handling; that handling is partial (VERIFICAR: games waiting in
-// IntrWait or using CpuFastSet/LZ77 decompression SWIs can hang with a
-// zeroed BIOS buffer), and a real BIOS is optional and user-supplied,
-// never shipped. The runtime passes NULL today. False on allocation
-// error.
+// Initialises the core. `bios_path` may be NULL: without a valid user
+// BIOS the project HLE BIOS (core/bios_hle.c) handles SWIs and the IRQ
+// vector; with one, the classic BIOS path at 0x08 is kept. A BIOS is
+// optional and user-supplied, never shipped (`gba_bios.bin` beside the
+// ROM is also recognised at load). The runtime passes NULL today.
+// False on allocation error.
 bool gba_core_init(gba_core_t *core, const char *bios_path);
 
 // Loads a ROM from a file path. False on error, including a file that

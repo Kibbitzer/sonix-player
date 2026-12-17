@@ -238,7 +238,8 @@ endif
 # MIPS dynarec (cpu_threaded.c + mips_stub.S) is target-only. Local shims for
 # the libretro types and file API live in src/gba/local (see PATCHES.md).
 GBA_CORE_C_SRCS := main.c gba_memory.c savestate.c input.c sound.c cheats.c \
-				   memmap.c serial.c gbp.c rfu.c serial_proto.c gba_cc_lut.c
+				   memmap.c serial.c gbp.c rfu.c serial_proto.c gba_cc_lut.c \
+				   bios_hle.c
 GBA_CORE_CXX_SRCS := cpu.cc video.cc
 GBA_CORE_DEFS = -DHAVE_STRINGS_H -DHAVE_STDINT_H -DHAVE_INTTYPES_H -D__LIBRETRO__ \
 				-DINLINE=inline -DFRONTEND_SUPPORTS_RGB565 -DHAVE_POSIX_MEMALIGN \

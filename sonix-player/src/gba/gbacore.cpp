@@ -6,6 +6,7 @@
 
 extern "C" {
 #include "core/common.h"
+#include "core/bios_hle.h"
 // Detected at ROM load (gba_memory.c) but not declared in its header;
 // the battery size below keys off it, as the core's own
 // normalize_blank_backup_for_detected_type does.
@@ -121,14 +122,16 @@ bool gba_core_init(gba_core_t *core, const char *bios_path) {
 #endif
 #endif
 
-	// Optional user BIOS; anything else (missing, wrong first byte) leaves
-	// the zero-filled buffer and the HLE BIOS handles SWIs, as upstream.
+	// Optional user BIOS; anything else (missing, wrong first byte)
+	// runs the project HLE BIOS (core/bios_hle.c, incl. the IRQ
+	// trampoline at 0x18). A real BIOS keeps the classic 0x08 path.
 	memset(bios_rom, 0, sizeof(bios_rom));
-	if (bios_path && load_bios((char *)bios_path) == 0 && bios_rom[0] == 0x18) {
-		// user BIOS kept
-	} else {
+	bool real_bios = bios_path && load_bios((char *)bios_path) == 0 &&
+	                 bios_rom[0] == 0x18;
+	if (!real_bios) {
 		memset(bios_rom, 0, sizeof(bios_rom));
 	}
+	bios_hle_init(real_bios ? 1 : 0);
 
 	libretro_supports_bitmasks = true;
 	retro_set_input_state(gba_input_state);
@@ -255,6 +258,31 @@ bool gba_core_load_rom_file(gba_core_t *core, const char *path) {
 		return false;
 	}
 	core->rom_crc = crc;
+	// Optional user BIOS beside the ROM (<rom dir>/gba_bios.bin, never
+	// in the repo): only a full 16 KB file starting 0x18 replaces the
+	// HLE BIOS; anything else leaves HLE running untouched.
+	if (bios_hle_enabled) {
+		char bios_side[1024];
+		int n = snprintf(bios_side, sizeof(bios_side), "%s", path);
+		char *slash = n > 0 ? strrchr(bios_side, '/') : NULL;
+		if (slash && (size_t)(slash + 1 - bios_side) + 12 <
+		             sizeof(bios_side)) {
+			strcpy(slash + 1, "gba_bios.bin");
+			struct stat bst;
+			FILE *bf = NULL;
+			unsigned char first = 0;
+			if (stat(bios_side, &bst) == 0 &&
+			    bst.st_size >= (off_t)sizeof(bios_rom) &&
+			    (bf = fopen(bios_side, "rb")) != NULL) {
+				first = (unsigned char)fgetc(bf);
+				fclose(bf);
+			}
+			if (first == 0x18 &&
+			    load_bios(bios_side) == 0 && bios_rom[0] == 0x18) {
+				bios_hle_init(1);
+			}
+		}
+	}
 	struct retro_game_info info;
 	memset(&info, 0, sizeof(info));
 	info.path = path;

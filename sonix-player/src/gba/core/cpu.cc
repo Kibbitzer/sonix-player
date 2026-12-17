@@ -609,6 +609,7 @@ static const u8 gba_header_logo[156] = {
   if((read_ioreg(REG_IE) & read_ioreg(REG_IF)) &&                             \
    read_ioreg(REG_IME) && ((reg[REG_CPSR] & 0x80) == 0))                      \
   {                                                                           \
+    bios_hle_irq_raised();                                                    \
     REG_MODE(MODE_IRQ)[6] = reg[REG_PC] + 4;                                  \
     REG_SPSR(MODE_IRQ) = reg[REG_CPSR];                                       \
     reg[REG_CPSR] = 0xD2;                                                     \
@@ -1160,6 +1161,13 @@ inline cpu_alert_type exec_thumb_block_mem(u32 rn, u32 reglist, s32 &cycles_rema
     }
     if (reglist & (1 << REG_PC)) {
       load_aligned32(address, reg[REG_PC]);
+      if ((reg[REG_PC] & 0x01) == 0) {
+        // POP {pc} interworking: an even target switches to ARM state.
+        // Clear T and exit the Thumb loop via the alert path (the
+        // outer loop re-reads CPSR and enters the ARM loop).
+        reg[REG_CPSR] &= ~0x20;
+        cpu_alert |= CPU_ALERT_IRQ;
+      }
       reg[REG_PC] &= ~0x01;
     }
   } else {
@@ -1518,9 +1526,14 @@ cpu_alert_type check_interrupt() {
 // which means that it must be called with a valid CPU state.
 u32 check_and_raise_interrupts()
 {
-  // Check any IRQ flag pending, IME and CPSR-IRQ enabled
-  if (cpu_has_interrupt())
+  // Check any IRQ flag pending, IME and CPSR-IRQ enabled. While the
+  // CPU is halted (Halt/IntrWait/Sleep), any enabled source (IE&IF)
+  // wakes it regardless of IME/CPSR-I, as the BIOS halt does.
+  if (cpu_has_interrupt() ||
+      ((reg[CPU_HALT_STATE] == CPU_HALT || reg[CPU_HALT_STATE] == CPU_STOP) &&
+       (read_ioreg(REG_IE) & read_ioreg(REG_IF))))
   {
+    bios_hle_irq_raised();
     // Value after the FIQ returns, should be improved
     reg[REG_BUS_VALUE] = 0xe55ec002;
 
@@ -3143,6 +3156,14 @@ arm_loop:
 
           case 0xF0 ... 0xFF:
             collapse_flags();
+            if (bios_hle_enabled) {
+              u32 swi_flags;
+              reg[REG_PC] += 4;
+              swi_flags = bios_hle_swi(bios_hle_swi_num(opcode & 0xFFFFFF, 0));
+              if (swi_flags & BIOS_HLE_REDIRECT) { extract_flags(); goto arm_loop; }
+              if (swi_flags & BIOS_HLE_HALTED) cpu_alert |= CPU_ALERT_HALT;
+              break;
+            }
             reg[REG_BUS_VALUE] = 0xe3a02004;  // After SWI, we read bios[0xE4]
             REG_MODE(MODE_SUPERVISOR)[6] = reg[REG_PC] + 4;
             REG_SPSR(MODE_SUPERVISOR) = reg[REG_CPSR];
@@ -3595,6 +3616,14 @@ thumb_loop:
 
           case 0xDF:
              collapse_flags();
+             if (bios_hle_enabled) {
+               u32 swi_flags;
+               reg[REG_PC] += 2;
+               swi_flags = bios_hle_swi(bios_hle_swi_num(opcode & 0xFF, 1));
+               if (swi_flags & BIOS_HLE_REDIRECT) { extract_flags(); goto arm_loop; }
+               if (swi_flags & BIOS_HLE_HALTED) cpu_alert |= CPU_ALERT_HALT;
+               break;
+             }
              REG_MODE(MODE_SUPERVISOR)[6] = reg[REG_PC] + 2;
              REG_SPSR(MODE_SUPERVISOR) = reg[REG_CPSR];
              reg[REG_PC] = 0x00000008;
