@@ -6,12 +6,17 @@
 
 extern "C" {
 #include "core/common.h"
+// Detected at ROM load (gba_memory.c) but not declared in its header;
+// the battery size below keys off it, as the core's own
+// normalize_blank_backup_for_detected_type does.
+extern u32 backup_type_reset;
 }
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <sys/stat.h>
 
 struct gba_core {
 	bool initialized;
@@ -83,6 +88,10 @@ bool gba_core_init(gba_core_t *core, const char *bios_path) {
 	init_sound();
 	gba_screen_pixels = (u16 *)malloc(GBA_SCREEN_BUFFER_SIZE);
 	if (!gba_screen_pixels) {
+		// init_gamepak_buffer() above already allocated the ROM buffers;
+		// hand them back or a failed init leaks them (memory_term frees
+		// exactly what init_gamepak_buffer allocated).
+		memory_term();
 		return false;
 	}
 	// Native rate (header contract); the core renders at sound_frequency.
@@ -121,6 +130,14 @@ bool gba_core_init(gba_core_t *core, const char *bios_path) {
 
 bool gba_core_load_rom_file(gba_core_t *core, const char *path) {
 	if (!core || !core->initialized || !path) {
+		return false;
+	}
+	// Reject what cannot be a cartridge before the core touches it: no
+	// room for the 192-byte header under 256 bytes, and past 32 MB there
+	// is no ROM space left to map into (gpsp_config.h ROM_BUFFER_SIZE).
+	struct stat st;
+	if (stat(path, &st) != 0 || st.st_size < 256 ||
+	    st.st_size > (off_t)32 * 1024 * 1024) {
 		return false;
 	}
 	struct retro_game_info info;
@@ -172,7 +189,9 @@ const uint16_t *gba_core_framebuffer(gba_core_t *core) {
 	if (!core || !core->initialized) {
 		return NULL;
 	}
-	// RGB565: the core is built with FRONTEND_SUPPORTS_RGB565.
+	// RGB565, as built (see gbacore.h). This one buffer is rewritten
+	// every frame: callers that hand frames to another thread must copy
+	// out of it between frames, as the runtime does.
 	return (const uint16_t *)gba_screen_pixels;
 }
 
@@ -188,6 +207,64 @@ unsigned gba_core_audio_rate(gba_core_t *core) {
 		return 0;
 	}
 	return (unsigned)sound_frequency;
+}
+
+// Bytes of gamepak_backup the detected backup type actually exposes.
+// Mirrors normalize_blank_backup_for_detected_type (gba_memory.c:3232):
+// Flash by bank count, EEPROM 8 KB, SRAM 32 KB, unknown defaults to SRAM.
+static size_t gba_battery_size(void) {
+	if (backup_type_reset == BACKUP_FLASH) {
+		return flash_bank_cnt == FLASH_SIZE_128KB ? 128 * 1024 : 64 * 1024;
+	}
+	if (backup_type_reset == BACKUP_EEPROM) {
+		return 8 * 1024;
+	}
+	return 32 * 1024;
+}
+
+bool gba_core_load_battery(gba_core_t *core, const char *path) {
+	if (!core || !core->initialized || !core->rom_loaded || !path) {
+		return false;
+	}
+	FILE *fp = fopen(path, "rb");
+	if (!fp) {
+		return true; // first boot of this cartridge: blank battery
+	}
+	size_t size = gba_battery_size();
+	// Flash/EEPROM idle erased, SRAM idle zeroed; a short file (e.g. a
+	// 512-byte EEPROM save) leaves the rest at its idle value.
+	memset(gamepak_backup, backup_type_reset == BACKUP_SRAM ? 0x00 : 0xFF, size);
+	size_t got = fread(gamepak_backup, 1, size, fp);
+	fclose(fp);
+	// A blank save file created by some frontend is all zero; the core
+	// normalizes that to erased (0xFF) at ROM load for Flash/EEPROM
+	// (gba_memory.c:3242-3254), and the same applies to one loaded here.
+	if (backup_type_reset != BACKUP_SRAM && got == size) {
+		bool all_zero = true;
+		for (size_t i = 0; i < size; i++) {
+			if (gamepak_backup[i] != 0x00) {
+				all_zero = false;
+				break;
+			}
+		}
+		if (all_zero) {
+			memset(gamepak_backup, 0xFF, size);
+		}
+	}
+	return true;
+}
+
+bool gba_core_save_battery(gba_core_t *core, const char *path) {
+	if (!core || !core->initialized || !core->rom_loaded || !path) {
+		return false;
+	}
+	size_t size = gba_battery_size();
+	FILE *fp = fopen(path, "wb");
+	bool ok = fp && fwrite(gamepak_backup, 1, size, fp) == size;
+	if (fp) {
+		fclose(fp);
+	}
+	return ok;
 }
 
 bool gba_core_save_state(gba_core_t *core, const char *path) {

@@ -69,11 +69,16 @@ The core stays isolated with its own licence file and must not be mixed with
   `__builtin___clear_cache`): **VERIFICAR** on device.
 - Dynarec cache size (start 4–8 MB), invalidation and peak RSS with 16/32 MB
   ROMs: **VERIFICAR** on R1.
-- Framebuffer: GBA PPU is 240x160 RGB555 (15-bit); the panel is RGB565
-  480x800/480x720. Facade returns a 240x160 buffer; UI converts RGB555 to
-  RGB565 and upscales 2x to 480x320. Convert only in one place: **VERIFICAR**
-  which format gpSP emits.
-- Audio: native 32768 Hz stereo, resample to DAC 44100/48000 Hz and pace with
-  blocking PCM as Gearboy does.
-- Saves: SRAM/Flash/EEPROM (+ RTC **VERIFICAR**), one save-state slot; BIOS HLE
-  coverage **VERIFICAR** with test games.
+- Framebuffer: **RGB565, no conversion anywhere.** Evidence: built with
+  `-DFRONTEND_SUPPORTS_RGB565` (Makefile), `USE_XBGR1555_FORMAT` is not
+  defined so `convert_palette()` (`core/common.h:108-110`) expands each
+  15-bit colour to RGB565, and the blend masks (`core/video.cc:1734-1736`)
+  are the RGB565 fields. The GBA PPU's native 240x160 RGB555 never leaves
+  the core. `src/system/gba/` copies the frame into its double buffer and
+  upscales 2x to 480x320 only.
+- Audio: native 32768 Hz stereo, resampled statefully to the DAC's
+  44100 Hz in `src/system/gba/gba.c` and paced with blocking PCM
+  (~46 ms) as Gearboy does.
+- Saves: SRAM/Flash/EEPROM battery via `gamepak_backup` sized by detected
+  type (`gba_core_load/save_battery` in `gbacore.h`), one save-state slot;
+  RTC and BIOS HLE coverage **VERIFICAR** with test games.

@@ -26,9 +26,15 @@ extern "C" {
 #define GBA_NATIVE_AUDIO_RATE 32768
 #define GBA_AUDIO_MAX_FRAMES 4096
 
-// Framebuffer format: RGB565 (the core is built with
-// FRONTEND_SUPPORTS_RGB565), 240x160, row pitch 240 pixels. The panel path
-// upscales 2x to 480x320; no format conversion is needed.
+// Framebuffer format: RGB565, 240x160, row pitch 240 pixels. Evidence in
+// the vendored core: the Makefile builds it with
+// -DFRONTEND_SUPPORTS_RGB565, USE_XBGR1555_FORMAT is nowhere defined, so
+// convert_palette() in core/common.h:108-110 expands each 15-bit GBA
+// colour to 16 bits, and the blend masks in core/video.cc:1734-1736 are
+// the RGB565 fields (R 0xF800, G 0x07E0, B 0x001F). The core therefore
+// emits RGB565 already: no RGB555->RGB565 conversion anywhere in the
+// player (that would convert twice and shift the colours). The panel
+// path only upscales 2x to 480x320.
 
 // Input bit mask, one bit per button. TODO: map to gpSP button values.
 #define GBA_KEY_A 0x0001
@@ -52,7 +58,11 @@ void gba_core_destroy(gba_core_t *core);
 // is optional and user-supplied, never shipped. False on allocation error.
 bool gba_core_init(gba_core_t *core, const char *bios_path);
 
-// Loads a ROM from a file path. False on error.
+// Loads a ROM from a file path. False on error, including a file that
+// cannot be a cartridge: under 256 bytes (no room for a GBA header) or
+// over 32 MB (the 32 MB ROM space at 0x08000000, and ROM_BUFFER_SIZE in
+// gpsp_config.h). The size is checked before the core sees the file, so
+// an invalid ROM fails without disturbing core state.
 // The memory variant always returns false: upstream load_gamepak_raw reads
 // from a file only, and a borrowed-buffer load would need a vendored patch.
 bool gba_core_load_rom_file(gba_core_t *core, const char *path);
@@ -74,6 +84,18 @@ size_t gba_core_audio(gba_core_t *core, int16_t *samples, size_t max_frames);
 
 // Native output rate in Hz (GBA_NATIVE_AUDIO_RATE), 0 without a core.
 unsigned gba_core_audio_rate(gba_core_t *core);
+
+// Battery-backed RAM (SRAM/Flash/EEPROM): the core's single
+// gamepak_backup buffer (core/gba_memory.h:393, 128 KB), sized by the
+// detected type -- SRAM 32 KB, Flash 64/128 KB by bank count, EEPROM
+// 8 KB (the same sizes the core itself uses in
+// normalize_blank_backup_for_detected_type, gba_memory.c:3232-3237).
+// Load must happen after gba_core_load_rom_file(), which is where the
+// type is detected; a missing file is not an error on load (first boot
+// of that cartridge). Both are false without a loaded ROM. Must be
+// called on the emulation thread, like the save states.
+bool gba_core_load_battery(gba_core_t *core, const char *path);
+bool gba_core_save_battery(gba_core_t *core, const char *path);
 
 // Single save-state slot (whole core state to/from `path`). False on error.
 bool gba_core_save_state(gba_core_t *core, const char *path);
