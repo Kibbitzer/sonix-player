@@ -53,7 +53,8 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 - **Objetivo:** mini-player fixo na base da visão anterior ao minimizar Now Playing (capa borrada, título à esquerda, play/pause à direita); gestos coerentes (baixo minimiza, cima restaura).
 - **Status:** concluída
 - **Arquivos-alvo:** `miniplayer.c/.h`, `player.c/.h`, `cover.c`, `sheets`/`switcher`, páginas com inset inferior (home, gridpage, medialist, fila, busca, Settings, streaming), `tools/check-languages.py`.
-- **Commits:** `5c991e1`, `d60f7c9`
+- **Commits:** `5c991e1`, `d60f7c9`, `d459b79`
+- **Resultado:** swipe para baixo minimiza e mostra o mini-player também com `player_swipe_gestures` desligado (default do host sem `SONIX_CONFIG`, caso do stinkpad); swipe horizontal legado preservado quando desligado e troca de faixa quando ligado; verificado em GDB host nos modos ON/OFF, layouts 0–3 e painéis 480x800/720x1280, `make host`, smoke headless e `git diff --check`.
 
 ### Critérios de aceite
 
