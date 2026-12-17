@@ -75,7 +75,7 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 ## Revisão 10 — Contraste adaptativo do foreground do Now Playing
 
 - **Objetivo:** detectar luminância do backdrop exibido e alternar ícones/textos do Now Playing entre preto e branco por maior contraste WCAG, sem alterar tema global.
-- **Status:** em andamento
+- **Status:** pendente
 - **Arquivos-alvo:** `cover.c/.h`, `player.c/.h` (`apply_backdrop_dim`, `player_refresh_backdrop`, `apply_cover_result`), layouts do Now Playing.
 - **Commits:** a preencher
 
