@@ -64,15 +64,27 @@ void power_init(const power_config_t *cfg, lv_display_t *disp);
 void display_wake_begin(lv_display_t *disp);
 void display_wake_end(lv_display_t *disp);
 
-// Screen rotation: turns the picture (and the touch panel with it) through
-// 180 degrees. Also implemented by main.c, for the same reason -- only the
-// display owner knows how the framebuffer is being fed. LVGL 9.1 has no
-// rotation of its own, so this switches rendering to RAM pages that are
-// copied into the framebuffer upside down. Unsupported (and a no-op) on the
-// plain fbdev fallback and on the host build.
+// Screen rotation, as a mode: 0 (portrait), 180 ("Rotate screen", the
+// persisted preference) and 90 (the GBA landscape page, which replaces
+// 180 for as long as it is up and restores the preference on leaving).
+// Also implemented by main.c, for the same reason -- only the display
+// owner knows how the framebuffer is being fed. 180 switches rendering
+// to RAM pages copied into the framebuffer upside down; 90 uses LVGL's
+// own rotation (lv_display_set_rotation) with the page-flipping flush
+// turning the logical frame into the portrait framebuffer (see main.c).
+// display_get_rotated()/display_set_rotated() are the old 180-only
+// pair, kept for the settings page and the Gearboy touch reader.
+//
+// display_rotation_supported() is the 180 question (page flipping
+// only); display_landscape_supported() is the 90 one: page flipping,
+// the plain fbdev driver (which rotates in its own flush) or the host
+// SDL window all qualify.
 bool display_rotation_supported(void);
+bool display_landscape_supported(void);
 bool display_get_rotated(void);
 void display_set_rotated(bool rotated);
+lv_display_rotation_t display_get_rotation_mode(void);
+void display_set_rotation_mode(lv_display_rotation_t mode);
 
 // A copy of what is on screen right now, in RGB565, for screenshots. Lives in
 // main.c for the same reason as the three above: only the framebuffer owner

@@ -25,6 +25,10 @@ const uint16_t *gba_screen(void) { return NULL; }
 bool gba_present(void) { return false; }
 uint32_t gba_frame_count(void) { return 0; }
 void gba_set_keys(uint16_t mask) { (void)mask; }
+void gba_set_phys_keys(uint16_t mask) { (void)mask; }
+void gba_phys_key(uint16_t bit, bool down) { (void)bit; (void)down; }
+void gba_set_keys_armed(bool armed) { (void)armed; }
+bool gba_keys_armed(void) { return false; }
 void gba_set_paused(bool paused) { (void)paused; }
 bool gba_paused(void) { return false; }
 void gba_request_savestate(void) {}
@@ -96,6 +100,8 @@ static volatile int gba_write_index;
 static volatile int gba_ready_index = -1;
 static volatile uint32_t frame_count;
 static volatile uint16_t key_mask;
+static volatile int phys_keys; // physical L/R, landscape only (gba.h)
+static volatile bool keys_armed;
 
 // Requests from the menu and their outcome, serviced by the emulation
 // thread while paused (see gearboy.h).
@@ -115,10 +121,25 @@ const uint16_t *gba_screen(void) { return screen; }
 uint32_t gba_frame_count(void) { return frame_count; }
 void gba_set_keys(uint16_t mask) { key_mask = mask; }
 bool gba_paused(void) { return paused_flag; }
+void gba_set_phys_keys(uint16_t mask) { phys_keys = mask; }
+
+// One shoulder key, atomic: two keys can be held at once, and the
+// input threads (one per node) must not clear each other's bit.
+void gba_phys_key(uint16_t bit, bool down) {
+	if (down) {
+		__sync_fetch_and_or(&phys_keys, (int)bit);
+	} else {
+		__sync_fetch_and_and(&phys_keys, ~(int)bit);
+	}
+}
+
+void gba_set_keys_armed(bool armed) { keys_armed = armed; }
+bool gba_keys_armed(void) { return keys_armed; }
 
 void gba_set_paused(bool paused) {
 	if (paused) {
 		key_mask = 0; // no key survives a pause (see gearboy.c)
+		phys_keys = 0;
 	}
 	paused_flag = paused;
 }
@@ -349,7 +370,8 @@ static void *emu_worker(void *unused) {
 		}
 
 		// The key mask enters the core only here, on this thread.
-		gba_core_set_input(core, key_mask);
+		// The physical shoulder bits ride along (see gba.h).
+		gba_core_set_input(core, (uint16_t)(key_mask | (uint16_t)phys_keys));
 
 		if (!gba_core_run_frame_buffer(core, gba_frames[gba_write_index])) {
 			failed_flag = true;
@@ -451,6 +473,8 @@ bool gba_start(const char *rom_path_in, const char *title_in) {
 	gba_write_index = 0;
 	gba_ready_index = -1;
 	key_mask = 0;
+	phys_keys = 0;
+	keys_armed = false;
 	paused_flag = false;
 	want_savestate = false;
 	want_loadstate = false;

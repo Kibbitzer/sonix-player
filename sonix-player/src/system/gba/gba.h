@@ -26,6 +26,9 @@
 #define GBA_SCREEN_W 480
 #define GBA_SCREEN_H 320
 
+// (Landscape is a display rotation, owned by main.c/power.h; this
+// framebuffer stays the portrait 480x320 the page stretches.)
+
 #define GBA_TITLE_MAX 128
 
 // Starts a game. `rom_path` is the file on the card, `title` the name
@@ -66,6 +69,23 @@ uint32_t gba_frame_count(void);
 // Written by the UI/input side; the emulation thread copies the mask
 // into the core between frames, and only there.
 void gba_set_keys(uint16_t mask);
+
+// Physical shoulder keys, kept apart from the touch mask above: the
+// input threads set their bits here (landscape mode only, see
+// system.c) and the emulation thread feeds the core key_mask |
+// phys_keys, so a touch packet recomputing the touch mask can never
+// clear a shoulder key that is still held, nor the reverse. Pausing
+// clears both masks, and clearing every bit at once is for mode
+// changes and leaving the page: no L/R stays pressed behind them.
+void gba_set_phys_keys(uint16_t mask);
+void gba_phys_key(uint16_t bit, bool down);
+
+// Whether the physical capture is armed: the play page sets it while
+// loaded in landscape with no menu or system overlay up (the same
+// shape as volume_overlay_allow_outside_player). system.c asks here
+// and also checks running, paused and screen-on itself.
+void gba_set_keys_armed(bool armed);
+bool gba_keys_armed(void);
 
 // ---------------------------------------------------------------------------
 // Pausing, and what can be done while paused
