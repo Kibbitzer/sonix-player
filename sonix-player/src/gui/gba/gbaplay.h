@@ -5,10 +5,11 @@
 
 #include "lvgl/lvgl.h"
 
-// The GBA play screen (G1 minimum): the 480x320 picture and nothing
-// else. Tapping the picture pauses/resumes; leaving the page (back
-// gesture or back button) stops the game. Touch controls and the
-// in-game menu are G2 (see src/gui/gba/README.md).
+// The GBA play screen: the 480x320 picture (240x160 upscaled 2x by the
+// facade) at the top of the panel, touch controls below and around
+// it, and the in-game menu in the middle of the picture. Leaving the
+// page stops the game; the menu's rows save/load the single state
+// slot and quit. No back swipe here, as in gearboyplay.c.
 
 extern lv_obj_t *gbaplay_screen;
 

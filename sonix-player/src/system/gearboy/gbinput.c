@@ -15,6 +15,14 @@ bool gbinput_start(const gbinput_zone_t *zones, int count, void (*on_menu)(void)
 	(void)on_menu;
 	return false;
 }
+bool gbinput_start_with_keys(const gbinput_zone_t *zones, int count, void (*on_menu)(void),
+							 void (*set_keys)(uint16_t)) {
+	(void)zones;
+	(void)count;
+	(void)on_menu;
+	(void)set_keys;
+	return false;
+}
 void gbinput_stop(void) {}
 bool gbinput_active(void) { return false; }
 void gbinput_set_glass(int width, int height) {
@@ -53,6 +61,7 @@ static volatile bool active_flag;
 static gbinput_zone_t zones[MAX_ZONES];
 static int zone_count;
 static void (*menu_cb)(void);
+static void (*keys_sink)(uint16_t) = gearboy_set_keys;
 
 // The screen size raw coordinates are mapped onto, set by gbinput_set_glass().
 // Defaults to the R3 Pro II's panel. (Not panel_: PANEL_H is panel.h's guard.)
@@ -354,7 +363,7 @@ static void *reader_thread(void *arg) {
 			}
 			last_mask = mask;
 
-			gearboy_set_keys((uint16_t)(mask & ~GBINPUT_KEY_MENU));
+			keys_sink((uint16_t)(mask & ~GBINPUT_KEY_MENU));
 
 			pending_count = 0;
 			pending_x = pending_y = pending_id = -1;
@@ -362,7 +371,7 @@ static void *reader_thread(void *arg) {
 	}
 
 	close(fd);
-	gearboy_set_keys(0);
+	keys_sink(0);
 	active_flag = false;
 	return NULL;
 }
@@ -399,6 +408,11 @@ static uint16_t held_mask(held_t *held, const contact_t *pending, int count) {
 }
 
 bool gbinput_start(const gbinput_zone_t *list, int count, void (*on_menu)(void)) {
+	return gbinput_start_with_keys(list, count, on_menu, gearboy_set_keys);
+}
+
+bool gbinput_start_with_keys(const gbinput_zone_t *list, int count, void (*on_menu)(void),
+							 void (*set_keys)(uint16_t)) {
 	if (active_flag) {
 		return true;
 	}
@@ -422,6 +436,7 @@ bool gbinput_start(const gbinput_zone_t *list, int count, void (*on_menu)(void))
 	memcpy(zones, list, (size_t)count * sizeof(zones[0]));
 	zone_count = count;
 	menu_cb = on_menu;
+	keys_sink = set_keys ? set_keys : gearboy_set_keys;
 
 	int fd = open(node, O_RDONLY | O_NONBLOCK);
 	if (fd < 0) {
@@ -463,7 +478,8 @@ void gbinput_stop(void) {
 	}
 	active_flag = false;
 	menu_cb = NULL;
-	gearboy_set_keys(0);
+	keys_sink(0);
+	keys_sink = gearboy_set_keys;
 	panel_touch_enable(true);
 }
 

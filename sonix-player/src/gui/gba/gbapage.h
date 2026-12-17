@@ -5,9 +5,9 @@
 
 #include "lvgl/lvgl.h"
 
-// The GBA game list (G1 minimum): whatever .gba files are in
-// Games/GBA on the card, named by file. The full G2 page (header
-// names, database, touch controls on the play screen) replaces this.
+// The GBA game list: valid .gba cartridges in Games/GBA on the card,
+// named by their header title (file name when the header has none),
+// sorted by that name, rescanned on every entry.
 
 extern lv_obj_t *gbapage_screen;
 
