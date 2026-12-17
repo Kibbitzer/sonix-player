@@ -166,6 +166,8 @@ const lv_image_dsc_t *player_backdrop_image(void);
 // whoever borrowed it can drop its references first. One at a time; NULL
 // clears it.
 void player_set_cover_release_cb(void (*cb)(void));
+// Adds another callback alongside the one set above (a small fixed list).
+void player_add_cover_release_cb(void (*cb)(void));
 
 // The size the standard arrangement draws the cover at. A page that shows the
 // same cover asks for it at this size, so the player's table of covers serves

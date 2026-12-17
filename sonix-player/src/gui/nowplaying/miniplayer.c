@@ -1,0 +1,472 @@
+#include "miniplayer.h"
+
+#include <string.h>
+
+#include "lvgl/lvgl.h"
+
+#include "src/gui/flappybird/flappybird.h"
+#include "src/gui/fonts/fonts.h"
+#include "src/gui/gearboy/gearboyplay.h"
+#include "src/gui/library/imageview.h"
+#include "src/gui/library/textview.h"
+#include "src/gui/ebook/ebookreader.h"
+#include "src/gui/nowplaying/cover.h"
+#include "src/gui/nowplaying/player.h"
+#include "src/gui/settings/language.h"
+#include "src/gui/settings/screensaver.h"
+#include "src/gui/settings/screensavergrid.h"
+#include "src/gui/settings/timeset.h"
+#include "src/gui/shell/confirm.h"
+#include "src/gui/shell/icons.h"
+#include "src/gui/shell/main_menu.h"
+#include "src/gui/shell/popover.h"
+#include "src/gui/shell/powermenu.h"
+#include "src/gui/shell/quickpanel.h"
+#include "src/gui/shell/theme.h"
+#include "src/system/gearboy/gearboy.h"
+#include "src/system/device/power.h"
+#include "src/system/playback/device_state.h"
+#include "src/system/streaming/radio.h"
+
+#define MINI_HEIGHT 64
+#define MINI_ANIM_MS 180
+#define MINI_TICK_MS 200
+#define MINI_MAX_SCROLLS 192
+
+typedef struct {
+	lv_obj_t *obj;
+	int base;
+	int applied;
+} scroll_inset_t;
+
+static lv_obj_t *panel;
+static lv_obj_t *bg;
+static lv_obj_t *veil;
+static lv_obj_t *title_label;
+static lv_obj_t *play_btn;
+static lv_obj_t *play_icon;
+static lv_timer_t *tick_timer;
+static int screen_w, screen_h, margin;
+static int target_y;
+static bool visible;
+static bool has_track;
+static bool has_backdrop;
+static char shown_title[320];
+static const lv_image_dsc_t *shown_glyph;
+static const lv_image_dsc_t *shown_backdrop;
+static uint32_t backdrop_fg;
+static bool colours_dirty;
+
+static scroll_inset_t scrolls[MINI_MAX_SCROLLS];
+static int scroll_count;
+
+static void miniplayer_apply_insets(void) {
+	int inset = visible ? miniplayer_inset_h() : 0;
+	for (int i = 0; i < scroll_count; i++) {
+		int want = scrolls[i].base + inset;
+		if (scrolls[i].applied == want) {
+			continue;
+		}
+		lv_obj_set_style_pad_bottom(scrolls[i].obj, want, 0);
+		scrolls[i].applied = want;
+	}
+}
+
+int miniplayer_inset_h(void) {
+	if (!visible) {
+		return 0;
+	}
+	return MINI_HEIGHT + margin * 2;
+}
+
+static void mini_anim_y_cb(void *obj, int32_t value) { lv_obj_set_y((lv_obj_t *)obj, (int)value); }
+
+static bool onboarding_open(void) {
+	return language_needed() || timeset_needed() || timeset_is_open();
+}
+
+static bool blocked(void) {
+	if (player_sheet_is_open() || !power_screen_is_on()) {
+		return true;
+	}
+	if (quickpanel_is_open() || popover_is_open() || confirm_is_open() || gui_popup_visible() ||
+		gui_modal_visible() || powermenu_is_open()) {
+		return true;
+	}
+	if (screensaver_is_visible() || screensavergrid_is_visible() || gearboy_running()) {
+		return true;
+	}
+	if (onboarding_open()) {
+		return true;
+	}
+	lv_obj_t *active = lv_screen_active();
+	return active == gearboyplay_screen || active == flappybird_screen || active == imageview_screen ||
+		   active == textview_screen || active == ebookreader_screen;
+}
+
+// Average colour of the RGB565 backdrop, sampled sparsely. Used only to pick a
+// legible veil and ink pair; keeps the GUI thread off a full pixel walk.
+static uint32_t backdrop_average_rgb(const lv_image_dsc_t *dsc) {
+	if (!dsc || !dsc->data || dsc->header.cf != LV_COLOR_FORMAT_RGB565 || dsc->header.w == 0 ||
+		dsc->header.h == 0) {
+		return 0;
+	}
+	int w = (int)dsc->header.w;
+	int h = (int)dsc->header.h;
+	int stride = (int)dsc->header.stride / 2;
+	int step_x = w > 16 ? w / 16 : 1;
+	int step_y = h > 16 ? h / 16 : 1;
+	const uint16_t *px = (const uint16_t *)dsc->data;
+	uint32_t r = 0, g = 0, b = 0, n = 0;
+	for (int y = 0; y < h; y += step_y) {
+		for (int x = 0; x < w; x += step_x) {
+			uint16_t p = px[(size_t)y * (size_t)stride + (size_t)x];
+			r += (uint32_t)(((p >> 11) & 0x1F) * 255 / 31);
+			g += (uint32_t)(((p >> 5) & 0x3F) * 255 / 63);
+			b += (uint32_t)((p & 0x1F) * 255 / 31);
+			n++;
+		}
+	}
+	if (!n) {
+		return 0;
+	}
+	return ((r / n) << 16) | ((g / n) << 8) | (b / n);
+}
+
+static void apply_panel_colours(void) {
+	if (!panel) {
+		return;
+	}
+	lv_obj_set_style_bg_color(panel, theme()->surface, 0);
+	lv_color_t fg;
+	if (has_backdrop) {
+		fg = backdrop_fg == 0x000000u ? lv_color_black() : lv_color_white();
+		lv_color_t veil_col = backdrop_fg == 0x000000u ? lv_color_white() : lv_color_black();
+		lv_obj_set_style_bg_color(veil, veil_col, 0);
+		lv_obj_set_style_bg_opa(veil, LV_OPA_60, 0);
+	} else {
+		fg = theme()->text_primary;
+		lv_obj_set_style_bg_opa(veil, LV_OPA_TRANSP, 0);
+	}
+	if (title_label) {
+		lv_obj_set_style_text_color(title_label, fg, 0);
+	}
+	if (play_icon) {
+		lv_obj_set_style_image_recolor(play_icon, has_backdrop ? fg : theme()->accent, 0);
+		lv_obj_set_style_image_recolor_opa(play_icon, LV_OPA_COVER, 0);
+	}
+}
+
+static void hide_panel(void) {
+	if (!panel || !visible) {
+		return;
+	}
+	lv_anim_delete(panel, mini_anim_y_cb);
+	lv_obj_set_hidden(panel, true);
+	visible = false;
+	miniplayer_apply_insets();
+	if (tick_timer) {
+		lv_timer_pause(tick_timer);
+	}
+}
+
+static void show_panel(void) {
+	if (!panel || visible) {
+		return;
+	}
+	visible = true;
+	lv_obj_set_hidden(panel, false);
+	lv_anim_delete(panel, mini_anim_y_cb);
+	lv_obj_set_y(panel, screen_h);
+	lv_anim_t a;
+	lv_anim_init(&a);
+	lv_anim_set_var(&a, panel);
+	lv_anim_set_exec_cb(&a, mini_anim_y_cb);
+	lv_anim_set_values(&a, screen_h, target_y);
+	lv_anim_set_duration(&a, MINI_ANIM_MS);
+	lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+	lv_anim_start(&a);
+	miniplayer_apply_insets();
+	if (tick_timer) {
+		lv_timer_resume(tick_timer);
+	}
+}
+
+void miniplayer_cover_release(void) {
+	shown_backdrop = NULL;
+	if (bg) {
+		lv_image_set_src(bg, NULL);
+		lv_obj_set_hidden(bg, true);
+	}
+	if (veil) {
+		lv_obj_set_hidden(veil, true);
+	}
+	has_backdrop = false;
+	colours_dirty = true;
+}
+
+void miniplayer_refresh(void) {
+	if (!panel) {
+		return;
+	}
+
+	device_state_t state;
+	device_state_get(&state);
+	has_track = state.live || state.current_file[0] != 0;
+
+	bool show = false;
+	if (has_track && !blocked()) {
+		show = true;
+	}
+
+	if (show) {
+		const char *title;
+		if (state.live) {
+			title = state.metadata.title;
+		} else {
+			const char *slash = strrchr(state.current_file, '/');
+			title = state.metadata.title[0] ? state.metadata.title : (slash ? slash + 1 : state.current_file);
+		}
+		if (!title) {
+			title = "";
+		}
+		size_t tlen = strlen(title);
+		if (tlen >= sizeof(shown_title)) {
+			tlen = sizeof(shown_title) - 1;
+		}
+		if (tlen != strlen(shown_title) || memcmp(title, shown_title, tlen) != 0) {
+			memcpy(shown_title, title, tlen);
+			shown_title[tlen] = '\0';
+			lv_label_set_text(title_label, shown_title);
+		}
+
+		bool metro = main_menu_icon_theme() == ICON_THEME_METRO;
+		const lv_image_dsc_t *glyph;
+		if (state.live && state.status == AUDIO_STATUS_PLAYING) {
+			glyph = metro ? &icon_metro_stop : &icon_stop;
+		} else if (state.status == AUDIO_STATUS_PLAYING) {
+			glyph = metro ? &icon_metro_pause : &icon_pause;
+		} else {
+			glyph = metro ? &icon_metro_play : &icon_play;
+		}
+		if (glyph != shown_glyph) {
+			shown_glyph = glyph;
+			lv_image_set_src(play_icon, glyph);
+		}
+		bool connecting = state.live && radio_is_connecting();
+		if (lv_obj_has_state(play_btn, LV_STATE_DISABLED) != connecting) {
+			if (connecting) {
+				lv_obj_add_state(play_btn, LV_STATE_DISABLED);
+			} else {
+				lv_obj_remove_state(play_btn, LV_STATE_DISABLED);
+			}
+		}
+
+		const lv_image_dsc_t *backdrop = player_backdrop_image();
+		if (backdrop != shown_backdrop) {
+			shown_backdrop = backdrop;
+			has_backdrop = backdrop != NULL;
+			if (backdrop) {
+				backdrop_fg = cover_accent_foreground(backdrop_average_rgb(backdrop));
+			}
+			lv_image_set_src(bg, backdrop);
+			lv_obj_set_hidden(bg, !has_backdrop);
+			lv_obj_set_hidden(veil, !has_backdrop);
+			colours_dirty = true;
+		}
+		if (colours_dirty) {
+			colours_dirty = false;
+			apply_panel_colours();
+		}
+		show_panel();
+	} else {
+		hide_panel();
+	}
+}
+
+static void scroll_deleted_cb(lv_event_t *e) {
+	lv_obj_t *obj = (lv_obj_t *)lv_event_get_current_target(e);
+	for (int i = 0; i < scroll_count; i++) {
+		if (scrolls[i].obj != obj) {
+			continue;
+		}
+		for (int j = i; j < scroll_count - 1; j++) {
+			scrolls[j] = scrolls[j + 1];
+		}
+		scroll_count--;
+		return;
+	}
+}
+
+void miniplayer_attach_scroll(lv_obj_t *obj) {
+	if (!obj) {
+		return;
+	}
+	for (int i = 0; i < scroll_count; i++) {
+		if (scrolls[i].obj == obj) {
+			return;
+		}
+	}
+	if (scroll_count >= MINI_MAX_SCROLLS) {
+		return;
+	}
+	scroll_inset_t *s = &scrolls[scroll_count++];
+	s->obj = obj;
+	s->base = lv_obj_get_style_pad_bottom(obj, LV_PART_MAIN);
+	s->applied = s->base;
+	lv_obj_add_event_cb(obj, scroll_deleted_cb, LV_EVENT_DELETE, NULL);
+	miniplayer_apply_insets();
+}
+
+void miniplayer_scroll_set_base(lv_obj_t *obj, int base) {
+	if (!obj) {
+		return;
+	}
+	for (int i = 0; i < scroll_count; i++) {
+		if (scrolls[i].obj == obj) {
+			scrolls[i].base = base;
+			miniplayer_apply_insets();
+			return;
+		}
+	}
+}
+
+bool miniplayer_is_visible(void) { return visible; }
+
+static void visibility_tick_cb(lv_timer_t *timer) {
+	(void)timer;
+	if (visible) {
+		miniplayer_refresh();
+	}
+}
+
+static void panel_press_cb(lv_event_t *e);
+
+static void play_clicked_cb(lv_event_t *e) {
+	lv_event_stop_bubbling(e);
+	player_key_play_pause();
+	miniplayer_refresh();
+}
+
+static void miniplayer_theme_refresh(void) {
+	colours_dirty = true;
+	miniplayer_refresh();
+}
+
+void miniplayer_init(gui_config_t *cfg) {
+	screen_w = (int)cfg->screen_width;
+	screen_h = (int)cfg->screen_height;
+	margin = cfg->padding > 0 ? cfg->padding : 12;
+	target_y = screen_h - MINI_HEIGHT - margin;
+
+	panel = lv_obj_create(lv_layer_top());
+	lv_obj_set_size(panel, screen_w - margin * 2, MINI_HEIGHT);
+	lv_obj_set_pos(panel, margin, screen_h);
+	lv_obj_set_style_bg_color(panel, theme()->surface, 0);
+	lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_width(panel, 0, 0);
+	lv_obj_set_style_shadow_width(panel, 0, 0);
+	lv_obj_set_style_pad_all(panel, 0, 0);
+	lv_obj_set_style_clip_corner(panel, true, 0);
+	theme_set_radius(panel, 18, 0);
+	lv_obj_set_scrollable(panel, false);
+	lv_obj_set_clickable(panel, true);
+	lv_obj_set_hidden(panel, true);
+
+	bg = lv_image_create(panel);
+	lv_obj_set_size(bg, lv_pct(100), lv_pct(100));
+	lv_obj_center(bg);
+	lv_image_set_inner_align(bg, LV_IMAGE_ALIGN_COVER);
+	lv_obj_set_clickable(bg, false);
+	lv_obj_set_hidden(bg, true);
+
+	veil = lv_obj_create(panel);
+	lv_obj_set_size(veil, lv_pct(100), lv_pct(100));
+	lv_obj_center(veil);
+	lv_obj_set_style_bg_color(veil, lv_color_black(), 0);
+	lv_obj_set_style_bg_opa(veil, LV_OPA_60, 0);
+	lv_obj_set_style_border_width(veil, 0, 0);
+	lv_obj_set_style_shadow_width(veil, 0, 0);
+	lv_obj_set_style_pad_all(veil, 0, 0);
+	theme_set_radius(veil, 0, 0);
+	lv_obj_set_scrollable(veil, false);
+	lv_obj_set_clickable(veil, false);
+	lv_obj_set_hidden(veil, true);
+
+	int btn_size = MINI_HEIGHT - 12;
+	play_btn = lv_btn_create(panel);
+	lv_obj_set_size(play_btn, btn_size, btn_size);
+	lv_obj_align(play_btn, LV_ALIGN_RIGHT_MID, -margin, 0);
+	lv_obj_set_style_bg_opa(play_btn, 0, 0);
+	lv_obj_set_style_border_width(play_btn, 0, 0);
+	lv_obj_set_style_shadow_width(play_btn, 0, 0);
+	lv_obj_set_style_pad_all(play_btn, 0, 0);
+	theme_set_radius(play_btn, LV_RADIUS_CIRCLE, 0);
+	lv_obj_add_event_cb(play_btn, play_clicked_cb, LV_EVENT_CLICKED, NULL);
+
+	play_icon = lv_image_create(play_btn);
+	lv_image_set_src(play_icon, &icon_play);
+	lv_obj_center(play_icon);
+
+	title_label = lv_label_create(panel);
+	lv_obj_set_width(title_label, screen_w - margin * 2 - btn_size - margin * 2 - 8);
+	lv_label_set_long_mode(title_label, LV_LABEL_LONG_DOT);
+	lv_obj_set_style_text_font(title_label, &font_ui_22, 0);
+	lv_obj_set_style_text_color(title_label, theme()->text_primary, 0);
+	lv_obj_align(title_label, LV_ALIGN_LEFT_MID, margin, 0);
+
+	lv_obj_add_event_cb(panel, panel_press_cb, LV_EVENT_PRESSED, NULL);
+	lv_obj_add_event_cb(panel, panel_press_cb, LV_EVENT_PRESSING, NULL);
+	lv_obj_add_event_cb(panel, panel_press_cb, LV_EVENT_RELEASED, NULL);
+	lv_obj_add_event_cb(panel, panel_press_cb, LV_EVENT_PRESS_LOST, NULL);
+
+	tick_timer = lv_timer_create(visibility_tick_cb, MINI_TICK_MS, NULL);
+	lv_timer_pause(tick_timer);
+
+	colours_dirty = true;
+	theme_register_refresh(miniplayer_theme_refresh);
+	player_add_cover_release_cb(miniplayer_cover_release);
+}
+
+// Tap reopens the player; an upward swipe does the same. Tracking on the panel
+// itself rather than a CLICKED handler avoids a swipe also firing the tap.
+static void panel_press_cb(lv_event_t *e) {
+	static lv_point_t start;
+	static bool tracking;
+	static bool swiped;
+	lv_event_code_t code = lv_event_get_code(e);
+	lv_indev_t *indev = lv_indev_active();
+	if (!indev) {
+		return;
+	}
+	if (code == LV_EVENT_PRESSED) {
+		lv_indev_get_point(indev, &start);
+		tracking = true;
+		swiped = false;
+		return;
+	}
+	if (!tracking) {
+		return;
+	}
+	lv_point_t p;
+	lv_indev_get_point(indev, &p);
+	int dx = p.x - start.x;
+	int dy = p.y - start.y;
+	if (code == LV_EVENT_PRESSING) {
+		if (dy < -10 && -dy > (dx < 0 ? -dx : dx)) {
+			swiped = true;
+		}
+		return;
+	}
+	if (code == LV_EVENT_RELEASED) {
+		tracking = false;
+		bool open = (!swiped && dx > -10 && dx < 10 && dy > -10 && dy < 10) || (swiped && dy <= -40);
+		if (open) {
+			player_sheet_open(true);
+		}
+		return;
+	}
+	if (code == LV_EVENT_PRESS_LOST) {
+		tracking = false;
+	}
+}

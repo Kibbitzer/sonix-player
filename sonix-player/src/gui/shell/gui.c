@@ -56,6 +56,7 @@
 #include "src/gui/settings/remap.h"
 #include "src/gui/audio/msebsettings.h"
 #include "src/gui/settings/musicsettings.h"
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/library/playlistpage.h"
 #include "src/gui/settings/powersettings.h"
@@ -593,6 +594,9 @@ void gui_init(gui_config_t *cfg) {
 
 	main_menu_screen = lv_obj_create(NULL);
 	music_screen = lv_obj_create(NULL);
+	// Before the player sheet: the top layer keeps creation order, and the
+	// mini-player has to sit under the sheet while it slides in and out.
+	miniplayer_init(cfg);
 	player_screen = lv_obj_create(lv_layer_top()); // a sheet, not a page: see player.h
 	browser_screen = lv_obj_create(NULL);
 	settings_screen = lv_obj_create(NULL);
@@ -785,7 +789,7 @@ void gui_init(gui_config_t *cfg) {
 	// player tells it to let go of the artwork before freeing it, because a
 	// track can change while the screensaver sits behind a blanked panel.
 	power_set_wake_hook(screensaver_prepare);
-	player_set_cover_release_cb(screensaver_release_artwork);
+	player_add_cover_release_cb(screensaver_release_artwork);
 
 	// The notice card: the interface's card style, wrapping, and only as tall
 	// as what it has to say.

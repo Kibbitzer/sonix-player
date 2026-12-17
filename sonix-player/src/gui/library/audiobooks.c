@@ -7,6 +7,7 @@
 
 #include "lvgl/lvgl.h"
 
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/library/audiobookextras.h"
 #include "src/gui/nowplaying/coverloader.h"
@@ -199,6 +200,7 @@ static lv_obj_t *make_viewport(lv_obj_t *screen, gui_config_t *cfg, lv_obj_t **b
 
 	player_sheet_attach_drag(list, true);
 	switcher_attach_back_gesture(list);
+	miniplayer_attach_scroll(list);
 
 	*body_out = body;
 	*empty_out = empty;

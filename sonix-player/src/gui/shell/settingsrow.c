@@ -1,5 +1,7 @@
 #include "settingsrow.h"
 
+#include "src/gui/nowplaying/miniplayer.h"
+
 // LVGL 9.2 made lv_event_t opaque and moved its fields here. This file swaps
 // e->user_data around a wrapped callback, which is a write, and there is no
 // public setter for it.

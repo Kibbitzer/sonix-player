@@ -721,6 +721,8 @@ static void cancel_cb(lv_event_t *e) {
 
 bool timeset_needed(void) { return !clock_is_set(); }
 
+bool timeset_is_open(void) { return panel && !lv_obj_is_hidden(panel); }
+
 // Puts the five rollers back on what the clock now says. Needed when the page
 // opens -- correcting the time by ten minutes must not mean dialling in the
 // date as well -- and after a zone change, which moves exactly what the rollers

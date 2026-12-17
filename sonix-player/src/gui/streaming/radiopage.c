@@ -7,6 +7,7 @@
 
 #include "lvgl/lvgl.h"
 
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/azindex.h"
 #include "src/gui/shell/gui.h"

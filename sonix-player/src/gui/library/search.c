@@ -6,6 +6,7 @@
 #include <string.h>
 #include <malloc.h>
 
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/fonts/fonts.h"

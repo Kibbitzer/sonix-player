@@ -11,6 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/coverloader.h"
@@ -2158,6 +2159,7 @@ static void build_page(page_t *p, gui_config_t *cfg) {
 	lv_obj_set_scroll_dir(p->page, LV_DIR_VER);
 	lv_obj_set_flex_flow(p->page, LV_FLEX_FLOW_COLUMN);
 	lv_obj_add_event_cb(p->page, page_scrolled_cb, LV_EVENT_SCROLL, p);
+	miniplayer_attach_scroll(p->page);
 
 	// The cover, and what the podcast holds.
 	lv_obj_t *hero = lv_obj_create(p->page);

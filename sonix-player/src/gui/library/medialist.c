@@ -2,6 +2,7 @@
 
 #include <limits.h>
 
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/system/library/playlists.h"
 
 #include <stdio.h>

@@ -23,4 +23,7 @@ void timeset_show_first_boot(void);
 // own at startup.
 bool timeset_needed(void);
 
+// True while the date/time panel is up (first boot or opened from Settings).
+bool timeset_is_open(void);
+
 #endif /* TIMESET_H */

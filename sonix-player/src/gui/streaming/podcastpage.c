@@ -8,6 +8,7 @@
 #include <malloc.h>
 #include <unistd.h>
 
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/system/playback/sleeptimer.h"
 #include "src/gui/shell/icons.h"

@@ -15,6 +15,7 @@
 
 #include <pthread.h>
 
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/fonts/fonts.h"
@@ -1692,6 +1693,7 @@ void browser_init(gui_config_t *cfg) {
 	// swipe-back drag can start on.
 	player_sheet_attach_drag(file_list, true);
 	switcher_attach_back_gesture(file_list);
+	miniplayer_attach_scroll(file_list);
 
 	// Artwork is decoded on one thread, directories are read on another; the
 	// interface thread only ever draws.

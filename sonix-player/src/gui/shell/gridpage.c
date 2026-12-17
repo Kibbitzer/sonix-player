@@ -1,5 +1,7 @@
 #include "gridpage.h"
 
+#include "src/gui/nowplaying/miniplayer.h"
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

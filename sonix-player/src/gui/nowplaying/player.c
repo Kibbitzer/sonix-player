@@ -11,6 +11,7 @@
 #include "src/gui/library/audiobookextras.h"
 #include "src/gui/nowplaying/chapters.h"
 #include "src/gui/nowplaying/cover.h"
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/nowplaying/lyricsearch.h"
 #include "src/gui/library/medialist.h"
@@ -816,6 +817,7 @@ static void apply_playback_status(audio_status_t status) {
 			lv_timer_pause(sleep_timer);
 		}
 	}
+	miniplayer_refresh();
 }
 
 // "3/24": which track of the queue is playing.
@@ -1097,9 +1099,30 @@ static void set_over_cover(bool on) {
 // Told before the loaded track's artwork is freed. The screensaver borrows
 // those pixels and can still be up behind a blanked panel when a track
 // changes, so it has to let go first.
-static void (*cover_release_cb)(void);
+#define COVER_RELEASE_CBS_MAX 4
+static void (*cover_release_cbs[COVER_RELEASE_CBS_MAX])(void);
+static int cover_release_cb_count;
 
-void player_set_cover_release_cb(void (*cb)(void)) { cover_release_cb = cb; }
+void player_set_cover_release_cb(void (*cb)(void)) {
+	cover_release_cb_count = 0;
+	if (cb && cover_release_cb_count < COVER_RELEASE_CBS_MAX) {
+		cover_release_cbs[cover_release_cb_count++] = cb;
+	}
+}
+
+void player_add_cover_release_cb(void (*cb)(void)) {
+	if (!cb) {
+		return;
+	}
+	for (int i = 0; i < cover_release_cb_count; i++) {
+		if (cover_release_cbs[i] == cb) {
+			return;
+		}
+	}
+	if (cover_release_cb_count < COVER_RELEASE_CBS_MAX) {
+		cover_release_cbs[cover_release_cb_count++] = cb;
+	}
+}
 
 void player_cover_box(int *w, int *h) {
 	if (w) {
@@ -4321,8 +4344,10 @@ static void reload_cover_now(const char *filepath) {
 	// lands in place instead, and takes the stepped flag with it either way.
 	cover_fx_load_stepped = cover_fx_refresh_stepped;
 	cover_fx_refresh_stepped = false;
-	if (cover_release_cb) {
-		cover_release_cb();
+	for (int i = 0; i < cover_release_cb_count; i++) {
+		if (cover_release_cbs[i]) {
+			cover_release_cbs[i]();
+		}
 	}
 
 	// A neighbour sleeve already centred for this very track (a committed
@@ -4797,6 +4822,7 @@ static void apply_cover_result(void) {
 	// No artwork: the placeholder is already showing.
 
 	prefetch_next_cover();
+	miniplayer_refresh();
 }
 
 // Collects whatever the loader has answered, quickly, for as long as anything
@@ -5006,6 +5032,7 @@ static void refresh_now_playing(void) {
 		// The artwork is the station's own icon, downloaded when it started.
 		// An empty path simply leaves the radio placeholder up.
 		refresh_cover(state.live_cover);
+		miniplayer_refresh();
 		return;
 	}
 
@@ -5026,6 +5053,7 @@ static void refresh_now_playing(void) {
 	lyrics_request(&state);
 
 	refresh_cover(file);
+	miniplayer_refresh();
 }
 
 // The parts of the now-playing display a live stream changes while it runs:
@@ -6371,6 +6399,7 @@ void player_sheet_open(bool animate) {
 		sheet_under = lv_screen_active();
 	}
 	sheet_open = true;
+	miniplayer_refresh();
 	smooth_timer_sync();
 	back_btn_player_mode(true);
 	lyrics_screen_hold_update();
@@ -6410,6 +6439,7 @@ void player_sheet_close(bool animate) {
 	lv_anim_delete(player_screen, sheet_anim_y_cb);
 	lv_obj_set_y(player_screen, 0);
 	sheet_open = false;
+	miniplayer_refresh();
 	smooth_timer_sync();
 	back_btn_player_mode(false);
 	lyrics_screen_hold_update();
@@ -6492,8 +6522,8 @@ static void sheet_drag_cb(lv_event_t *e) {
 	bool opening = (bool)(uintptr_t)lv_event_get_user_data(e);
 	lv_event_code_t code = lv_event_get_code(e);
 
-	if (!opening && player_swipe_gestures()) {
-		return; // the swipe detector below owns the sheet now
+	if (player_swipe_gestures()) {
+		return; // the swipe detector owns the sheet and the swipe-up mini-player restores it
 	}
 
 	lv_indev_t *indev = lv_indev_active();

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/icons.h"
@@ -1381,6 +1382,7 @@ void playlistpage_init(gui_config_t *cfg) {
 	lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
 	lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_event_bubble(list, true);
+	miniplayer_attach_scroll(list);
 
 	empty_label = lv_label_create(playlistpage_screen);
 	lv_label_set_text(empty_label, tr("playlist_empty_note"));
