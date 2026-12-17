@@ -34,12 +34,14 @@ lv_obj_t *gbaplay_screen;
 // Portrait: the panel is 480 wide, 720 (R3 Pro II) or 800 (R1) tall,
 // one layout for both -- picture at the top, controls anchored to the
 // bottom edge, so the R1's extra rows are spare between them.
-// Landscape (display rotation 90, see main.c): the logical screen is
-// 800x480 (R1) or 720x480 (R3 Pro II); the picture is the same 480x320
-// framebuffer stretched by LVGL to 720x480, centred -- 40 px side
-// margins on the R1, none on the R3, where the controls overlay the
-// picture full-bleed: D-pad bottom-left, A/B bottom-right, L/R top
-// corners, Select/Start bottom centre, menu zone in the middle.
+// Landscape (display rotation 270, see main.c): the logical screen is
+// 800x480 (R1) or 720x480 (R3 Pro II). The picture is the native
+// 480x320 framebuffer at its real size, centred across the top
+// (y = 0) -- LVGL centres a smaller image inside its object, so the
+// object must be the real size, not a stretched 720x480. The freed
+// strips below and beside it carry the controls: D-pad bottom-left,
+// A/B bottom-right, L/R (smaller) in the top side strips, Select/
+// Start bottom centre, menu zone in the middle of the picture.
 // layout_compute() turns the current logical resolution into the
 // rectangles below; build_children() draws them and build_zones()
 // reads the same ones, so drawing and touch cannot drift apart.
@@ -54,6 +56,11 @@ lv_obj_t *gbaplay_screen;
 
 #define LR_W 150
 #define LR_H 44
+// Landscape L/R: smaller, so each pill fits the side strip beside the
+// centred 480-wide picture (120 px on the narrowest panel, 720 wide)
+// without overlapping it.
+#define LR_W_LAND 100
+#define LR_H_LAND 36
 
 // The D-pad: a square split into nine cells, corners giving two
 // directions at once (as in gearboyplay.c).
@@ -108,7 +115,7 @@ static int pill_y, pill_x0, pill_w;
 static int b_y, b_x;
 static int a_y, a_x;
 static int dpad_x, dpad_y0;
-static int lr_y, l_x, r_x;
+static int lr_y, l_x, r_x, lr_w, lr_h;
 static int menu_x, menu_y;
 
 // Preference ([screen] gba_landscape, default off, config) and the
@@ -133,10 +140,12 @@ static void layout_compute(void) {
 	logical_size(&panel_w, &panel_h);
 
 	if (land_on) {
-		// 720x480 picture, centred: side margins only where the
-		// panel is wider than 720 (R1: 40 px each side).
-		game_w = 720;
-		game_h = 480;
+		// Native-size picture across the top (y = 0): LVGL centres
+		// the 480x320 image inside its object, so a 720x480 object
+		// would leave the real picture at y = 80. Object == image
+		// here, unstretched; the strips below/beside it are free.
+		game_w = GAME_W;
+		game_h = GAME_H;
 		game_x = (panel_w - game_w) / 2;
 		game_y = 0;
 		dpad_x = 16;
@@ -145,14 +154,19 @@ static void layout_compute(void) {
 		a_y = panel_h - 16 - BTN_SIZE - 142;
 		b_x = panel_w - 16 - BTN_SIZE - 52;
 		b_y = panel_h - 16 - BTN_SIZE;
+		lr_w = LR_W_LAND;
+		lr_h = LR_H_LAND;
 		l_x = 16;
-		r_x = panel_w - 16 - LR_W;
+		r_x = panel_w - 16 - lr_w;
 		lr_y = 16;
 		pill_w = 120;
-		pill_x0 = panel_w / 2 - pill_w - PILL_GAP / 2;
+		// +16: clear the D-pad's right edge (16 + 220) on the
+		// narrowest panel, where centred pills would start at 220
+		// and lose their first 16 px to the D-pad zones.
+		pill_x0 = panel_w / 2 - pill_w - PILL_GAP / 2 + 16;
 		pill_y = panel_h - 16 - PILL_H;
 		menu_x = game_x + (game_w - MENU_W) / 2;
-		menu_y = (panel_h - MENU_H) / 2;
+		menu_y = game_y + (game_h - MENU_H) / 2;
 	} else {
 		game_w = GAME_W;
 		game_h = GAME_H;
@@ -167,8 +181,10 @@ static void layout_compute(void) {
 		dpad_x = 20;
 		b_x = 300;
 		a_x = 352;
+		lr_w = LR_W;
+		lr_h = LR_H;
 		l_x = 16;
-		r_x = GAME_W - 16 - LR_W;
+		r_x = GAME_W - 16 - lr_w;
 		lr_y = GAME_H + 8;
 		menu_x = (GAME_W - MENU_W) / 2;
 		menu_y = (GAME_H - MENU_H) / 2;
@@ -239,10 +255,10 @@ static int build_zones(gbinput_zone_t *out, int max) {
 		out[n++] = (gbinput_zone_t){menu_x, menu_y, MENU_W, MENU_H, GBINPUT_KEY_MENU};
 	}
 	if (n < max) {
-		out[n++] = (gbinput_zone_t){l_x, lr_y, LR_W, LR_H, GBA_KEY_L};
+		out[n++] = (gbinput_zone_t){l_x, lr_y, lr_w, lr_h, GBA_KEY_L};
 	}
 	if (n < max) {
-		out[n++] = (gbinput_zone_t){r_x, lr_y, LR_W, LR_H, GBA_KEY_R};
+		out[n++] = (gbinput_zone_t){r_x, lr_y, lr_w, lr_h, GBA_KEY_R};
 	}
 	if (n < max) {
 		out[n++] = (gbinput_zone_t){pill_x0, pill_y, pill_w, PILL_H, GBA_KEY_SELECT};
@@ -430,7 +446,7 @@ static void apply_mode(bool land) {
 	gba_set_paused(true);
 
 	land_on = land;
-	display_set_rotation_mode(land ? LV_DISPLAY_ROTATION_90 : portrait_mode());
+	display_set_rotation_mode(land ? LV_DISPLAY_ROTATION_270 : portrait_mode());
 
 	if (badge_timer) {
 		lv_timer_delete(badge_timer);
@@ -926,8 +942,8 @@ static void build_children(void) {
 	build_button(gbaplay_screen, a_x, a_y, "A", GBA_KEY_A, opa);
 
 	// The legends printed on the machine, not translated.
-	build_pill(gbaplay_screen, l_x, lr_y, LR_W, LR_H, "L", GBA_KEY_L, opa);
-	build_pill(gbaplay_screen, r_x, lr_y, LR_W, LR_H, "R", GBA_KEY_R, opa);
+	build_pill(gbaplay_screen, l_x, lr_y, lr_w, lr_h, "L", GBA_KEY_L, opa);
+	build_pill(gbaplay_screen, r_x, lr_y, lr_w, lr_h, "R", GBA_KEY_R, opa);
 	build_pill(gbaplay_screen, pill_x0, pill_y, pill_w, PILL_H, "SELECT", GBA_KEY_SELECT, opa);
 	build_pill(gbaplay_screen, pill_x0 + pill_w + PILL_GAP, pill_y, pill_w, PILL_H, "START", GBA_KEY_START, opa);
 
