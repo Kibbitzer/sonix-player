@@ -22,8 +22,11 @@ void morepage_init(gui_config_t *cfg) {
 		// The Game Boy emulator. Present only when the binary was built with
 		// GB=1 (see the Makefile).
 		{"gearboy", &icon_menu_gearboy, &gearboypage_screen, NULL, false, false, &icon_menu_metro_gearboy},
-		// The Game Boy Advance emulator. The gearboy icon stands in
-		// until GBA gets its own.
+#endif
+#if GBA_CORE
+		// The Game Boy Advance emulator, on its own switch (default on):
+		// GBA_CORE=0 drops this tile and the gpSP objects, GB/GBC stay.
+		// The gearboy icon stands in until GBA gets its own.
 		{"gba", &icon_menu_gearboy, &gbapage_screen, NULL, false, false, &icon_menu_metro_gearboy},
 #endif
 		// An action rather than a screen: the shelf reads the Ebook folder again

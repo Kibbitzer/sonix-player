@@ -22,6 +22,11 @@ CXX = g++
 CROSS_CC ?= $(ROCKBOX_TOOLCHAIN_DIR)/bin/mipsel-rockbox-linux-gnu-gcc
 CROSS_CXX ?= $(ROCKBOX_TOOLCHAIN_DIR)/bin/mipsel-rockbox-linux-gnu-g++
 
+# GBA_CORE=0 builds without the gpSP core: stub runtime (src/system/gba/gba.c),
+# no gpSP objects linked, no More tile. GB/GBC (GB_CORE below) is unaffected.
+# Default on, like the feature shipped.
+GBA_CORE ?= 1
+
 # The interface uses the per-flag object API (lv_obj_set_hidden() and the
 # rest) and lv_text_ap_strlen(), neither of which exists before 9.6. It also
 # includes some of LVGL's private headers (lv_timer_private.h,
@@ -57,7 +62,7 @@ endif
 #                               readdir()/stat() fail with EOVERFLOW on an inode
 #                               or offset wider than 32 bits, which an exFAT
 #                               card produces routinely.
-CFLAGS = -O3 -g -Wall -MMD -MP -D_FILE_OFFSET_BITS=64 -I. -I$(LVGL_DIR) -DLV_CONF_INCLUDE_SIMPLE=1 -DGB_CORE=1
+CFLAGS = -O3 -g -Wall -MMD -MP -D_FILE_OFFSET_BITS=64 -I. -I$(LVGL_DIR) -DLV_CONF_INCLUDE_SIMPLE=1 -DGB_CORE=1 -DGBA_CORE=$(GBA_CORE)
 # On the host the audio libraries are the system ones (libopusfile-dev,
 # libwavpack-dev); on the target they are the ones this Makefile builds below.
 # opusfile.h includes <opus_multistream.h> unprefixed, so the opus/ directory
@@ -222,7 +227,10 @@ LVGL_SRCS = $(shell find $(LVGL_DIR)/src -type f -name '*.c')
 # Game Boy Advance facade under src/gba (skeleton for now). Separate list
 # because it takes different flags, and the link goes through the C++ compiler
 # so that libstdc++ comes along.
-APP_CXX_SRCS := $(shell find src/gb src/gba -name '*.cpp')
+APP_CXX_SRCS := $(shell find src/gb -name '*.cpp')
+ifeq ($(GBA_CORE),1)
+APP_CXX_SRCS += $(shell find src/gba -name '*.cpp')
+endif
 
 # The Game Boy Advance core: gpSP vendored under src/gba/core (see
 # src/gba/README.md). Only the core sources are listed, never the upstream
@@ -237,12 +245,16 @@ GBA_CORE_DEFS = -DHAVE_STRINGS_H -DHAVE_STDINT_H -DHAVE_INTTYPES_H -D__LIBRETRO_
 				-Wno-unused-but-set-variable \
 				-Isrc/gba/core -Isrc/gba/local -Isrc/gba
 GBA_CORE_TARGET_DEFS = $(GBA_CORE_DEFS) -DMIPS_ARCH -DHAVE_DYNAREC -DMMAP_JIT_CACHE
+GBA_CORE_HOST_OBJS =
+GBA_CORE_TARGET_OBJS =
+ifeq ($(GBA_CORE),1)
 GBA_CORE_HOST_OBJS = $(GBA_CORE_C_SRCS:%.c=build_host/gba/core/%.o) \
 					 $(GBA_CORE_CXX_SRCS:%.cc=build_host/gba/core/%.opp)
 GBA_CORE_TARGET_OBJS = $(GBA_CORE_C_SRCS:%.c=build_target/gba/core/%.o) \
 					   build_target/gba/core/cpu_threaded.o \
 					   build_target/gba/core/mips/mips_stub.o \
 					   $(GBA_CORE_CXX_SRCS:%.cc=build_target/gba/core/%.opp)
+endif
 
 HOST_LD = $(CXX)
 TARGET_LD = $(CROSS_CXX)
@@ -380,9 +392,14 @@ DEVICE_GLIBC_MINOR = 22
 
 .PHONY: check-abi
 check-abi:
-	@if [ ! -x "$(CROSS_READELF)" ]; then \
-		echo "check-abi: $(CROSS_READELF) is not there, check skipped"; \
+	@if [ ! -f "$(TARGET_BIN)" ]; then \
+		echo "check-abi: $(TARGET_BIN) is not there, check skipped"; \
 		exit 0; \
+	fi; \
+	if [ ! -x "$(CROSS_READELF)" ]; then \
+		echo "*** ERROR: $(CROSS_READELF) is not there, so the glibc check cannot run on '$(TARGET_BIN)'."; \
+		echo "*** Refusing to pass unchecked: a binary asking for newer symbols boot-loops the device."; \
+		exit 1; \
 	fi; \
 	bad=$$($(CROSS_READELF) --dyn-syms -W $(TARGET_BIN) 2>/dev/null \
 		| awk '{ for (i = 1; i <= NF; i++) if (match($$i, /@GLIBC_[0-9.]+$$/)) { \

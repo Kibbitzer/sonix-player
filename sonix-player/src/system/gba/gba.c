@@ -1,5 +1,38 @@
 #include "gba.h"
 
+// The core sits behind the Makefile's GBA_CORE switch (default on), as
+// Gearboy sits behind GB_CORE in gearboy.c. Without it this file is only
+// its stub shell: the More tile is absent (see morepage.c), the gpSP
+// objects are not linked, and main.c still compiles unchanged.
+#ifndef GBA_CORE
+#define GBA_CORE 0
+#endif
+
+#if !GBA_CORE
+
+#include <stddef.h>
+
+bool gba_start(const char *rom_path, const char *title) {
+	(void)rom_path;
+	(void)title;
+	return false;
+}
+void gba_stop(void) {}
+bool gba_running(void) { return false; }
+bool gba_failed(void) { return true; }
+const char *gba_title(void) { return ""; }
+const uint16_t *gba_screen(void) { return NULL; }
+bool gba_present(void) { return false; }
+uint32_t gba_frame_count(void) { return 0; }
+void gba_set_keys(uint16_t mask) { (void)mask; }
+void gba_set_paused(bool paused) { (void)paused; }
+bool gba_paused(void) { return false; }
+void gba_request_savestate(void) {}
+void gba_request_loadstate(void) {}
+int gba_take_state_result(void) { return 0; }
+
+#else
+
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -461,3 +494,5 @@ void gba_stop(void) {
 	free(audio_out);
 	audio_out = NULL;
 }
+
+#endif /* GBA_CORE */
