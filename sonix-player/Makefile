@@ -58,6 +58,14 @@ endif
 #                               or offset wider than 32 bits, which an exFAT
 #                               card produces routinely.
 CFLAGS = -O3 -g -Wall -MMD -MP -D_FILE_OFFSET_BITS=64 -I. -I$(LVGL_DIR) -DLV_CONF_INCLUDE_SIMPLE=1 -DGB_CORE=1
+
+# Short commit baked in for Settings > About. A tarball or a git-less checkout
+# has no commit to name: then no -D is added and sysinfo.c uses "unknown".
+GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
+ifneq ($(strip $(GIT_COMMIT)),)
+CFLAGS += -DGIT_COMMIT=\"$(GIT_COMMIT)\"
+endif
+
 # On the host the audio libraries are the system ones (libopusfile-dev,
 # libwavpack-dev); on the target they are the ones this Makefile builds below.
 # opusfile.h includes <opus_multistream.h> unprefixed, so the opus/ directory

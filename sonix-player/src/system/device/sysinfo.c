@@ -12,6 +12,12 @@
 
 #define SYSINFO_FILE SONIX_RESOURCE_DIR "/components/system-info.json"
 
+// Replaced by the Makefile with the short commit of this build. The source
+// default keeps tarballs and git-less checkouts building and honest.
+#ifndef GIT_COMMIT
+#define GIT_COMMIT "unknown"
+#endif
+
 static char os_version[64];
 static char build_version[64];
 static char device_name[64];
@@ -132,8 +138,20 @@ void sysinfo_load(void) {
 
 	FILE *f = fopen(SYSINFO_FILE, "rb");
 	if (!f) {
+#ifdef HOST_BUILD
+		// The simulator normally finds this file in the source tree. Started
+		// from another folder there is none, and every About row would be a
+		// dash. Show the same simulated R1 the file describes; the device's
+		// firmware always carries the real file and never takes this branch.
+		snprintf(device_name, sizeof(device_name), "HiBy R1");
+		snprintf(dac_info, sizeof(dac_info), "Cirrus Logic CS43131");
+		snprintf(os_version, sizeof(os_version), "1.3.3");
+		snprintf(build_version, sizeof(build_version), "unknown");
+		return;
+#else
 		printf("sysinfo: %s missing, versions not available\n", SYSINFO_FILE);
 		return;
+#endif
 	}
 
 	// The file is a handful of lines; anything longer is not the expected file
@@ -160,6 +178,9 @@ const char *sysinfo_build_version(void) { return build_version; }
 const char *sysinfo_device_name(void) { return device_name; }
 const char *sysinfo_dac_info(void) { return dac_info; }
 const char *sysinfo_ota_repo(void) { return ota_repo; }
+
+// The short commit this binary was built from, or "unknown" without git.
+const char *sysinfo_git_commit(void) { return GIT_COMMIT; }
 
 // Matched without regard to case or to the spelling of "HiBy": the name is
 // typed by hand into a text file, and "Hiby R1" is the same player as
@@ -270,6 +291,12 @@ const char *sysinfo_serial_number(void) {
 	if (!model) {
 		return serial; // no prefix to build it from
 	}
+#ifdef HOST_BUILD
+	// No efuse on a PC. Keep the serial row populated with an obviously
+	// simulated value; the device below still reads the real chip id.
+	snprintf(serial, sizeof(serial), "%sSIM00000000", model->serial_prefix);
+	return serial;
+#endif
 
 	FILE *f = fopen("/proc/jz/efuse/efuse_chip_id", "r");
 	if (!f) {

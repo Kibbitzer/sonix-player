@@ -135,3 +135,13 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 - Causa exata do `--:--` (código da topbar vs ambiente do host/device, RTC/timezone).
 - Origem exata da lockscreen e configuração existente; confirmar com o usuário em qual tela/gesto ela surgiu.
 - Semântica visual desejada do "espelho" do backdrop (alinhamento/reflexão/recorte) e causa do desalinhamento residual nos commits atuais.
+
+## Extra — Commit do git no About e valores simulados no host (pedido atual)
+
+- **Objetivo:** Settings ▸ About mostrar o número do commit; host mostrar info simulada do R1 mesmo sem `system-info.json`; device manter valores reais.
+- **Status:** concluído
+- **Arquivos:** `sonix-player/Makefile`, `src/system/device/sysinfo.c/.h`, `src/gui/settings/systempage.c`, nova chave `system_git_commit` nas 28 INIs R1/R3PII + 14 do mirror host.
+- **Implementação:** Makefile injeta `-DGIT_COMMIT=\"$(git rev-parse --short HEAD)\"`; sem git/tarball não define e `sysinfo.c` usa `unknown`. Nova linha "Commit" no About via `tr("system_git_commit")`. Fallback `#ifdef HOST_BUILD` em `sysinfo_load()` preenche device/dac/OS/build com o mesmo R1 do arquivo e serial `R1SIM00000000` quando o JSON falta; no device o caminho real (arquivo de firmware + efuse) é inalterado.
+- **Diagnóstico dos "—":** não é regressão de código (`sysinfo.c` intacto desde `04680a1`). No host os valores vêm de `usr/resource/sonix/components/system-info.json`, arquivo **untracked** presente só na árvore de código: fora dela o app nem inicia (faltam fontes), e com resources parciais tudo vira "—". Serial sempre veio do efuse (`/proc/jz/efuse/efuse_chip_id`), inexistente no host — por isso "Serial" era "—" mesmo com o JSON presente.
+- **Evidência:** GDB host `sysinfo_git_commit()='a4a667e'`, About com JSON: device HiBy R1, DAC Cirrus Logic CS43131, OS 1.3.3, build 261120261333, serial R1SIM00000000; sem JSON (CWD temporário com fontes): mesmos valores, build `unknown`, commit presente. `python3 tools/check-languages.py` OK (1291 chaves), `make host` exit 0 sem warnings novos, smoke headless exit 124, `git diff --check` limpo.
+- **Pendência:** serial do device permanece real; rebuild final após o commit para o binário carregar o hash novo.

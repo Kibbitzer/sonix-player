@@ -93,6 +93,10 @@ const sysinfo_model_t *sysinfo_model_by_panel(int width, int height);
 // model is unknown. Read once and kept: efuses do not change.
 const char *sysinfo_serial_number(void);
 
+// Short git commit baked in at build time, or "unknown" for a git-less build.
+// Not translated: a hash is the same in every language.
+const char *sysinfo_git_commit(void);
+
 // ---------------------------------------------------------------------------
 // microSD card
 // ---------------------------------------------------------------------------
