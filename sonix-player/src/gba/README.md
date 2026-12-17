@@ -60,6 +60,40 @@ The core stays isolated with its own licence file and must not be mixed with
    W^X/`cacheflush` and dynarec behaviour on device, and RSS/frame time on
    R1 (>=55-60 fps is a device measurement, not yet taken).
 
+G3 (robustness/perf) state:
+
+- Dynarec cache default is 6 MB ROM + 512 KB RAM (in the plan's 4-8 MB
+  budget), overridable at compile time; see `gpsp_config.h`. A failed
+  cache mmap logs `gba: dynarec cache does not map; interpreter fallback`
+  instead of silently running the interpreter.
+- The facade gates ROMs on the header (Nintendo logo + fixed 0x96) and
+  the 256 B..32 MB size before the core sees them, and streams a CRC32
+  of the file at load. Battery saves stay raw `<rom>.sav` bytes sized by
+  the detected SRAM/Flash/EEPROM type; the single save-state slot
+  carries that CRC up front and is refused for a different cartridge.
+  Both writes go through `<path>.tmp` + rename.
+- The runtime renders each frame straight into its double buffer (no
+  framebuffer copy on the emulation thread); the 2x upscale stays on
+  the UI thread. Host interpreter timing on a synthetic idle-loop ROM
+  was unchanged within noise (0.117 ms/frame before and after); real
+  game fps and RSS on MIPS/R1 are **VERIFICAR** device measurements.
+- The play page auto-pauses (single owner, resumes only its own pause)
+  while the control centre, power menu or a modal covers the game.
+- The ROM buffers are still pre-allocated up to 32 MB at init
+  (`init_gamepak_buffer`): untouched pages cost no RSS on the host, but
+  peak RSS with 16/32 MB ROMs on the 64 MB R1 is **VERIFICAR**.
+- RTC: the core exposes it (`rtc_frame_update` runs every frame) but
+  the facade never sets a calendar, so games see the core's
+  deterministic host-time base. Games that use RTC: **VERIFICAR**.
+- BIOS: the built-in SWI handling is partial (div SWIs emulated, the
+  rest fall into a zeroed BIOS buffer), so games waiting in IntrWait
+  or decompressing via BIOS SWIs can hang. HLE completeness and the
+  optional user BIOS path (never wired by the runtime): **VERIFICAR**.
+- `make target` was not run in this worktree: `rockbox-toolchain/` is
+  absent (`ls: cannot access 'rockbox-toolchain/bin/mipsel*'`) and the
+  dry run (`make -n target`) first bootstraps it via
+  `./rockboxdev/rockboxdev.sh`. No cross-build or `check-abi` evidence.
+
 ## Pending TODOs / VERIFICAR
 
 - gpSP dynarec on MIPS32r2 little-endian o32 with GCC 9 / Rockbox toolchain:
@@ -67,8 +101,9 @@ The core stays isolated with its own licence file and must not be mixed with
 - W^X and executable memory on kernel 4.4: `mmap(PROT_READ|PROT_WRITE|PROT_EXEC)`
   or `mprotect`, plus MIPS instruction cache flush (`cacheflush` syscall or
   `__builtin___clear_cache`): **VERIFICAR** on device.
-- Dynarec cache size (start 4–8 MB), invalidation and peak RSS with 16/32 MB
-  ROMs: **VERIFICAR** on R1.
+- Dynarec cache size: default 6 MB + 512 KB (`gpsp_config.h`, in the
+  plan's 4-8 MB budget); hit rate, invalidation and peak RSS with
+  16/32 MB ROMs: **VERIFICAR** on R1.
 - Framebuffer: **RGB565, no conversion anywhere.** Evidence: built with
   `-DFRONTEND_SUPPORTS_RGB565` (Makefile), `USE_XBGR1555_FORMAT` is not
   defined so `convert_palette()` (`core/common.h:108-110`) expands each
@@ -80,5 +115,8 @@ The core stays isolated with its own licence file and must not be mixed with
   44100 Hz in `src/system/gba/gba.c` and paced with blocking PCM
   (~46 ms) as Gearboy does.
 - Saves: SRAM/Flash/EEPROM battery via `gamepak_backup` sized by detected
-  type (`gba_core_load/save_battery` in `gbacore.h`), one save-state slot;
-  RTC and BIOS HLE coverage **VERIFICAR** with test games.
+  type (`gba_core_load/save_battery` in `gbacore.h`), one save-state slot
+  bound to the ROM CRC32 and refused for other cartridges; RTC is wired
+  internally with the deterministic time base (no calendar is ever set)
+  and BIOS SWI coverage is partial — both **VERIFICAR** with test games
+  that use them.
