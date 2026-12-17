@@ -11,6 +11,7 @@
 
 #include "src/gba/gbacore.h"
 #include "src/gui/fonts/fonts.h"
+#include "src/gui/gearboy/gearboysettings.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/powermenu.h"
@@ -34,7 +35,7 @@ lv_obj_t *gbaplay_screen;
 // Portrait: the panel is 480 wide, 720 (R3 Pro II) or 800 (R1) tall,
 // one layout for both -- picture at the top, controls anchored to the
 // bottom edge, so the R1's extra rows are spare between them.
-// Landscape (display rotation 270, see main.c): the logical screen is
+// Landscape (display rotation 270 or 90, see main.c): the logical screen is
 // 800x480 (R1) or 720x480 (R3 Pro II). The picture is the native
 // 480x320 framebuffer at its real size, centred across the top
 // (y = 0) -- LVGL centres a smaller image inside its object, so the
@@ -118,13 +119,16 @@ static int dpad_x, dpad_y0;
 static int lr_y, l_x, r_x, lr_w, lr_h;
 static int menu_x, menu_y;
 
-// Preference ([screen] gba_landscape, default off, config) and the
-// mode actually on screen. They differ while a system overlay has
-// forced portrait behind it.
-static bool land_pref;
+// Preference ([screen] gba_orientation via gba_orientation_get(),
+// default portrait) and the mode actually on screen. They differ
+// while a system overlay has forced portrait behind it.
+static gba_orientation_t orient_pref;
 static bool land_on;
 
-static lv_obj_t *menu_land_label;
+// True while the shared emulator settings page was entered FROM THE
+// GAME (see gearboyplay.c): unloading must not stop the emulator,
+// and coming back rereads the orientation and resumes.
+static bool visiting_settings;
 
 typedef enum { VEIL_STARTING, VEIL_FAILED, VEIL_GONE } veil_state_t;
 static veil_state_t veil_state;
@@ -415,7 +419,9 @@ static bool menu_is_open(void) {
 // overlay (quickpanel, power menu, modal -- fixed portrait sheets)
 // is up. The in-game menu does NOT force portrait: it rebuilds in
 // whatever mode is on. Leaving the page always restores portrait.
-static bool land_wanted(void) { return land_pref && !menu_is_open() && !overlay_open(); }
+static bool land_wanted(void) {
+	return orient_pref != GBA_ORIENT_PORTRAIT && !menu_is_open() && !overlay_open();
+}
 
 // The persisted 180 preference, as a rotation mode for portrait.
 static lv_display_rotation_t portrait_mode(void) {
@@ -432,7 +438,13 @@ static void build_children(void);
 // its badge, before the clean. No key -- fallback, zones or physical
 // shoulders -- survives the swap.
 static void apply_mode(bool land) {
-	if (land == land_on) {
+	// A 270 -> 90 flip with no portrait between (orientation edited
+	// while landscape was up) must rebuild too, not just arm.
+	lv_display_rotation_t want_rot = land ? (orient_pref == GBA_ORIENT_LAND90 ? LV_DISPLAY_ROTATION_90
+																				 : LV_DISPLAY_ROTATION_270)
+										   : portrait_mode();
+	if (land == land_on && display_get_rotation_mode() == want_rot) {
+		gba_set_shader_portrait(!land_on);
 		gba_set_keys_armed(land_on && !menu_is_open() && !overlay_open());
 		return;
 	}
@@ -446,7 +458,8 @@ static void apply_mode(bool land) {
 	gba_set_paused(true);
 
 	land_on = land;
-	display_set_rotation_mode(land ? LV_DISPLAY_ROTATION_270 : portrait_mode());
+	display_set_rotation_mode(want_rot);
+	gba_set_shader_portrait(!land);
 
 	if (badge_timer) {
 		lv_timer_delete(badge_timer);
@@ -456,7 +469,6 @@ static void apply_mode(bool land) {
 	badge = NULL;
 	badge_icon = NULL;
 	menu_layer = NULL;
-	menu_land_label = NULL;
 	game_image = NULL;
 	pause_veil = NULL;
 	veil_label = NULL;
@@ -568,26 +580,19 @@ static void menu_exit_cb(lv_event_t *e) {
 	back_btn_cb(NULL);
 }
 
-static void menu_land_refresh(void) {
-	if (menu_land_label) {
-		lv_label_set_text(menu_land_label, tr(land_pref ? "gba_landscape_mode_on" : "gba_landscape_mode_off"));
-	}
-}
-
-// The landscape preference ([screen] gba_landscape, default off --
-// beside rotate_180, written here on the GUI thread). Persisted at
-// once; the new layout applies as the menu closes and the game
-// resumes (menu_close_and_resume).
-static void menu_land_cb(lv_event_t *e) {
+// The shared emulator settings page, in its GBA guise (shader +
+// orientation; the GB-only cards hide there). The game stays PAUSED
+// and alive: visiting_settings keeps screen_unloaded from stopping
+// it, and returning resumes where it was (see gearboyplay.c).
+static void menu_settings_cb(lv_event_t *e) {
 	(void)e;
 	if (menu_still_deaf()) {
 		return;
 	}
-	land_pref = !land_pref;
-	config_set_bool("screen", "gba_landscape", land_pref);
-	config_save();
-	menu_land_refresh();
-	menu_close_and_resume();
+	lv_obj_set_hidden(menu_layer, true);
+	gearboysettings_set_for_gba(true);
+	visiting_settings = true;
+	switch_screen(gearboysettings_screen);
 }
 
 static lv_obj_t *menu_row(lv_obj_t *parent, const char *text, lv_event_cb_t cb) {
@@ -640,8 +645,7 @@ static void build_menu(void) {
 	menu_row(card, "gba_resume_the_game", menu_dismiss_cb);
 	menu_row(card, "gba_create_save_state", menu_savestate_cb);
 	menu_row(card, "gba_load_save_state", menu_loadstate_cb);
-	menu_land_label = lv_obj_get_child(menu_row(card, "gba_landscape_mode_off", menu_land_cb), 0);
-	menu_land_refresh();
+	menu_row(card, "gba_settings", menu_settings_cb);
 	menu_row(card, "gba_quit_the_game", menu_exit_cb);
 }
 
@@ -803,8 +807,21 @@ static void screen_loaded_cb(lv_event_t *e) {
 		pending_rom[0] = '\0';
 	}
 
+	// Coming back from settings: the orientation may have changed
+	// there, so the preference is reread (it is not cached across the
+	// visit), and the game left paused resumes where it was.
+	bool was_visiting = visiting_settings;
+	visiting_settings = false;
+	if (was_visiting) {
+		orient_pref = gba_orientation_get();
+	}
+
 	apply_mode(land_wanted());
 	grab_glass();
+
+	if (was_visiting && gba_running() && gba_paused()) {
+		gba_set_paused(false);
+	}
 
 	overlay_paused = false;
 	last_frame = 0;
@@ -839,7 +856,13 @@ static void screen_unloaded_cb(lv_event_t *e) {
 	veil_state = VEIL_GONE;
 	set_veil(VEIL_STARTING);
 
-	gba_stop();
+	// On the way to settings the game is NOT stopped: it stays paused
+	// with the core alive and the ROM loaded (see gearboyplay.c).
+	// The image was detached above regardless; it reattaches itself
+	// on the first frame after the return.
+	if (!visiting_settings) {
+		gba_stop();
+	}
 
 	refresh_period_restore();
 
@@ -952,7 +975,7 @@ static void build_children(void) {
 }
 
 void gbaplay_init(gui_config_t *cfg) {
-	land_pref = config_get_bool("screen", "gba_landscape", false);
+	orient_pref = gba_orientation_get();
 	layout_compute();
 
 	// gbinput maps raw touches onto the PHYSICAL panel, then transposes
@@ -962,9 +985,9 @@ void gbaplay_init(gui_config_t *cfg) {
 	int glass_w = disp ? (int)lv_display_get_original_horizontal_resolution(disp) : (int)cfg->screen_width;
 	int glass_h = disp ? (int)lv_display_get_original_vertical_resolution(disp) : panel_h;
 	gbinput_set_glass(glass_w, glass_h);
-	printf("gbaplay: layout %ux%u, glass %dx%d, picture %dx%d at (%d,%d) %dx%d, landscape %s\n",
+	printf("gbaplay: layout %ux%u, glass %dx%d, picture %dx%d at (%d,%d) %dx%d, orientation %d\n",
 		   (unsigned)cfg->screen_width, (unsigned)cfg->screen_height, glass_w, glass_h, GAME_W, GAME_H, game_x,
-		   game_y, game_w, game_h, land_pref ? "preferred" : "off");
+		   game_y, game_w, game_h, (int)orient_pref);
 
 	lv_obj_add_style(gbaplay_screen, &theme_style_screen, 0);
 	lv_obj_set_style_bg_color(gbaplay_screen, lv_color_black(), 0);

@@ -8,7 +8,6 @@
 #include "src/gui/flappybird/flappybird.h"
 #include "src/gui/library/filespage.h"
 #include "src/gui/gearboy/gearboypage.h"
-#include "src/gui/gba/gbapage.h"
 #include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/settingsrow.h"
@@ -22,12 +21,6 @@ void morepage_init(gui_config_t *cfg) {
 		// The Game Boy emulator. Present only when the binary was built with
 		// GB=1 (see the Makefile).
 		{"gearboy", &icon_menu_gearboy, &gearboypage_screen, NULL, false, false, &icon_menu_metro_gearboy},
-#endif
-#if GBA_CORE
-		// The Game Boy Advance emulator, on its own switch (default on):
-		// GBA_CORE=0 drops this tile and the gpSP objects, GB/GBC stay.
-		// The gearboy icon stands in until GBA gets its own.
-		{"gba", &icon_menu_gearboy, &gbapage_screen, NULL, false, false, &icon_menu_metro_gearboy},
 #endif
 		// An action rather than a screen: the shelf reads the Ebook folder again
 		// every time it is opened, so a book copied onto the card turns up
@@ -49,8 +42,9 @@ void morepage_init(gui_config_t *cfg) {
 	// here is exactly the size of a tile there. The grid is laid out as full
 	// even with fewer entries, so the only tile sits where it would with six --
 	// top left -- instead of floating in the middle of a page of its own.
-	// With the GBA tile there are seven, one past the 2x3 grid, so the
-	// grid scrolls (as the Music page's does) rather than clipping it.
+	// GBA lives inside the Gearboy tile now (its GB|GBC|GBA pills), so
+	// this page is back to exactly the 2x3 grid; the scrolling the
+	// Music page uses stays as a safety net.
 	lv_obj_t *grid = gridpage_build(morepage_screen, cfg, entries,
 									(int)(sizeof(entries) / sizeof(entries[0])), 2, 3, true);
 	gridpage_set_scrolling(grid);
