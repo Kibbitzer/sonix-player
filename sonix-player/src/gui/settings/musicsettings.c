@@ -1683,9 +1683,11 @@ static void build_nowplaying_page(gui_config_t *cfg) {
 		lv_obj_add_state(cover_accent_switch, LV_STATE_CHECKED);
 	}
 
-	// How the sleeve's accent colour is picked from it: the predominant
-	// colour, the most vivid one, or a Material 3-style balance of the two.
-	// Applies at once, to the sleeve already playing included.
+	// How the sleeve's accent colour is picked from it: the colour that
+	// fills most of the sleeve, the most vivid family on it, or the best
+	// trade-off of share and vividness. Applies at once, to the sleeve
+	// already playing included. (The concrete wording is in the note's
+	// string, musicsettings_cover_accent_method_note.)
 	lv_obj_t *accent_method_pills = NULL;
 	settingsrow_pills(container, "musicsettings_cover_accent_method", &accent_method_pills);
 	accent_dominant_pill = settingsrow_pill(accent_method_pills, "musicsettings_accent_dominant",

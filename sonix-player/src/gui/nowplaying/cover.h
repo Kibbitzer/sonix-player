@@ -30,12 +30,13 @@ typedef struct {
 
 // How the accent colour is chosen from a sleeve's families of hue. Persisted
 // under [screen] cover_accent_method; changing it applies at once (see
-// player_cover_accent_method_set()). The default is the historical behaviour:
-// the family with the most saturation voted for it.
+// player_cover_accent_method_set()). The default is Highlight: the most
+// vivid family. The three coincide only when one family leads on every
+// criterion at once (see cover_page_accent()).
 typedef enum {
-	COVER_ACCENT_HIGHLIGHT = 0, // vivid/salient family: saturation x occurrence (default, as before)
-	COVER_ACCENT_DOMINANT = 1,	// predominant family: most pixels, saturation aside
-	COVER_ACCENT_CONTENT = 2,	// Material 3-style score; see cover_page_accent()
+	COVER_ACCENT_HIGHLIGHT = 0, // most vivid family: highest mean saturation (default)
+	COVER_ACCENT_DOMINANT = 1,	// most frequent family: most coloured samples, saturation aside
+	COVER_ACCENT_CONTENT = 2,	// best trade-off: share of coloured samples x mean saturation
 } cover_accent_method_t;
 
 cover_accent_method_t cover_accent_method_get(void);

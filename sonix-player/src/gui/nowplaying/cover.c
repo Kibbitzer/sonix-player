@@ -107,7 +107,7 @@ static void backdrop_blur_params(int *radius, int *passes) {
 
 // Which family of a sleeve becomes its accent (cover_accent_method_t in
 // cover.h). Read lazily from [screen] cover_accent_method, like the backdrop
-// brightness above; invalid values fall back to the historical Highlight.
+// brightness above; invalid values fall back to Highlight, the default.
 static cover_accent_method_t accent_method = COVER_ACCENT_HIGHLIGHT;
 static bool accent_method_loaded;
 
@@ -1261,23 +1261,31 @@ bool cover_page_tone(const cover_image_t *cover, int light_from, uint32_t *tone,
 // monochrome, black or white through and through -- has no accent: false,
 // and *accent left 0, so the caller keeps the theme's own.
 //
-// The methods follow Google's Material 3 / Material You dynamic-colour
-// scheme generation (m3.material.io/styles/color/system; the
-// material-color-utilities library), adapted to the HSV bins already here --
-// no CAM16/HCT maths and no new dependency:
-//   Highlight (default, the historical behaviour): the family with the most
-//     saturation voted for it -- vividness x occurrence, like MCU's
-//     quantizer-score but with the chroma term dominant.
-//   Dominant: the family with the most pixels, saturation aside -- the
-//     largest colour cluster a quantizer would report for the image.
-//   Content: MCU's Score.score() (typescript/score/score.ts in
-//     material-color-utilities): proportion of the coloured samples in the
-//     hue family (excited over its neighbouring bins, as MCU excites a hue
-//     over +-15 degrees) weighted 0.7, plus (chroma - 48) weighted 0.1 below
-//     the target chroma and 0.3 above it -- with the family's HSV saturation
-//     standing in for HCT chroma. SchemeContent/SchemeFidelity likewise keep
-//     the source hue and chroma and place a tonal value; here
-//     cover_accent_normalize() places luminance at the contrast optimum.
+// The methods, in the terms the settings note uses, adapted to the HSV bins
+// already here -- no CAM16/HCT maths and no new dependency:
+//   Highlight (default): the most vivid family -- the highest mean
+//     saturation of its samples, however many there are. (Not the summed
+//     saturation it used to be: that is vividness x occurrence, so the
+//     biggest family won it whenever it was vivid at all, and Highlight
+//     returned Dominant's family on most sleeves.) The 1/8 share floor
+//     below keeps a vivid speck from winning.
+//   Dominant: the family with the most coloured samples, saturation aside
+//     -- the largest colour cluster a quantizer would report for the image.
+//   Content: the best trade-off of share and vividness -- the family's
+//     share of the coloured samples times its mean saturation, so a family
+//     that is both frequent and vivid beats one that is only frequent or
+//     only vivid. (Material 3's Score.score() in material-color-utilities
+//     is the same idea -- proportion plus a chroma term -- but with the
+//     chroma term capped so small against the proportion range, 0.7 x 100,
+//     that it could only overturn a proportion lead when the counts were
+//     already close; Content then returned Dominant's family on most
+//     sleeves too. The product trades vividness against share at every
+//     scale.) cover_accent_normalize() then places luminance at the
+//     contrast optimum, as SchemeContent places its tonal value.
+// The three coincide only when one family leads on every criterion at
+// once -- a one-family sleeve, or one colour that is at once the most
+// frequent, the most vivid and the best trade-off. There is then nothing
+// for the methods to tell apart.
 #define COVER_ACCENT_MIN_SHARE 8	  // family must be at least 1/8 of the coloured samples
 #define COVER_ACCENT_MIN_COLOURED 8 // absolute floor: fewer coloured samples than this is noise
 #define COVER_ACCENT_MIN_DIV 512	  // and coloured must reach 1/512 of all samples (anti-noise)
@@ -1539,12 +1547,13 @@ static bool cover_page_accent_for(const cover_image_t *cover, cover_accent_metho
 
 	// The winning family, centred on each bin as in cover_page_tone(). What
 	// is maximised depends on the method (see the note above): Highlight the
-	// saturation voted, Dominant the pixel count, Content the MCU-style
-	// score of the family's proportion and saturation.
+	// family's mean saturation, Dominant its sample count, Content its
+	// share of the coloured samples times its mean saturation.
 	int best = 0;
 	uint64_t best_score = 0;
 	unsigned best_count = 0;
-	float best_mcu = -1000000.0f; // any family wins once, however poor its score
+	float best_mean_sat = -1.0f; // any family wins once, however dull its score
+	float best_content = -1.0f;
 	for (int i = 0; i < TONE_BINS; i++) {
 		uint64_t score = 0;
 		unsigned count = 0;
@@ -1564,7 +1573,10 @@ static bool cover_page_accent_for(const cover_image_t *cover, cover_accent_metho
 			better = count > best_count || (count == best_count && score > best_score);
 			break;
 		case COVER_ACCENT_CONTENT: {
-			// The family's mean saturation (0..100) as MCU's chroma proxy.
+			// Share x vividness: the family's share of the coloured samples
+			// times its mean saturation (0..100, from the family's average
+			// colour). `coloured` is the same for every family, so it is
+			// left out of the product.
 			float sat_pct = 0.0f;
 			if (weight) {
 				unsigned fr = (unsigned)(ar / weight), fg = (unsigned)(ag / weight),
@@ -1575,18 +1587,21 @@ static bool cover_page_accent_for(const cover_image_t *cover, cover_accent_metho
 					sat_pct = (float)(hi - lo) * 100.0f / (float)hi;
 				}
 			}
-			float chroma_weight = sat_pct < 48.0f ? 0.1f : 0.3f;
-			float mcu = (float)count / (float)coloured * 100.0f * 0.7f +
-						(sat_pct - 48.0f) * chroma_weight;
-			better = mcu > best_mcu || (mcu == best_mcu && count > best_count);
+			float content = (float)count * sat_pct;
+			better = content > best_content || (content == best_content && count > best_count);
 			if (better) {
-				best_mcu = mcu;
+				best_content = content;
 			}
 			break;
 		}
-		default: // COVER_ACCENT_HIGHLIGHT, as before
-			better = score > best_score;
+		default: { // COVER_ACCENT_HIGHLIGHT: the most vivid family
+			float mean_sat = count ? (float)score / (float)count : 0.0f;
+			better = mean_sat > best_mean_sat || (mean_sat == best_mean_sat && count > best_count);
+			if (better) {
+				best_mean_sat = mean_sat;
+			}
 			break;
+		}
 		}
 		if (better) {
 			best = i;
@@ -3307,7 +3322,10 @@ static void player_cover_store(uint64_t id, int w, int h, const cover_image_t *i
 // 5: proportions are of the coloured samples, so achromatic sleeves no
 // longer miss an accent their coloured detail carries (and vice versa rows
 // that held has_accent=false for them must miss once).
-#define COVER_TONE_EPOCH 5
+// 6: Highlight is the most vivid family (mean saturation, not the summed
+// saturation) and Content is share x saturation (not the MCU score), so a
+// row from epoch 5 can hold a different family's accent under either.
+#define COVER_TONE_EPOCH 6
 #define COVER_TONE_MAX_ROWS 20000
 #define COVER_TONE_PRUNE_EVERY 256
 
