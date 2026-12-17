@@ -45,10 +45,11 @@ static volatile bool paused_flag;
 
 // ---------------------------------------------------------------------------
 // Buffers and the double-buffer handover (see gearboy.c for the why):
-// the core writes its one live framebuffer, the emulation thread
-// copies the finished frame into one of two small buffers, and the
-// UI thread upscales the finished one. A sequence counter guards the
-// small buffers; nobody ever blocks.
+// the core renders straight into one of the two small buffers (see
+// gba_core_run_frame_buffer in gbacore.h), the emulation thread
+// publishes the finished one, and the UI thread upscales it. No frame
+// copy on the emulation thread. A sequence counter guards the small
+// buffers; nobody ever blocks.
 // ---------------------------------------------------------------------------
 
 #define GBA_FRAME_BUFFERS 2
@@ -159,21 +160,14 @@ static void publish_frame(void) {
 	gba_write_index = (gba_write_index + 1) % GBA_FRAME_BUFFERS;
 }
 
-// Copies the core's finished frame out of its single live buffer.
-static void copy_core_frame(gba_core_t *core) {
-	const uint16_t *fb = gba_core_framebuffer(core);
-	if (fb) {
-		memcpy(gba_frames[gba_write_index], fb,
-			   (size_t)GBA_FRAME_PIXELS * sizeof(uint16_t));
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Resampler: 32768 Hz -> SAMPLE_RATE, linear interpolation, stateful
 // across chunks and frames. Unconsumed input (at most a frame or two)
 // and the fractional read position carry over, so resampling a stream
 // in pieces sounds the same as resampling it whole. Emulation thread
-// only.
+// only. Linear interpolation, so it aliases the top octave a little;
+// a sinc/polyphase resampler is a quality upgrade to measure on the
+// device first, not to add blind (see PLAN.md G3).
 // ---------------------------------------------------------------------------
 
 static int16_t rs_buf[(AUDIO_CHUNK_FRAMES + 4) * 2];
@@ -187,6 +181,19 @@ static void resampler_reset(void) {
 
 static int resampler_feed(const int16_t *in, int frames, int16_t *out) {
 	const uint32_t step = ((uint32_t)GBA_NATIVE_AUDIO_RATE << 16) / SAMPLE_RATE;
+
+	// Hard guard: rs_buf holds AUDIO_CHUNK_FRAMES + 4 frames. The only
+	// caller drains in chunks of at most AUDIO_CHUNK_FRAMES and the loop
+	// below leaves at most a frame or two unconsumed, so this never
+	// drops audio in practice; it keeps a future caller from overflowing
+	// the buffer instead of corrupting whatever follows it.
+	const int rs_capacity = AUDIO_CHUNK_FRAMES + 4;
+	if (frames > rs_capacity - rs_count) {
+		frames = rs_capacity - rs_count;
+	}
+	if (frames < 0) {
+		frames = 0;
+	}
 
 	if (frames > 0) {
 		memcpy(rs_buf + (size_t)rs_count * 2, in, (size_t)frames * 2 * sizeof(int16_t));
@@ -288,8 +295,7 @@ static void *emu_worker(void *unused) {
 					// pre-load image. Resampler state belongs to
 					// the old timeline: reset it.
 					gba_core_set_input(core, 0);
-					if (gba_core_run_frame(core)) {
-						copy_core_frame(core);
+					if (gba_core_run_frame_buffer(core, gba_frames[gba_write_index])) {
 						publish_frame();
 						while (gba_core_audio(core, audio_raw, AUDIO_CHUNK_FRAMES) > 0) {
 						}
@@ -312,11 +318,10 @@ static void *emu_worker(void *unused) {
 		// The key mask enters the core only here, on this thread.
 		gba_core_set_input(core, key_mask);
 
-		if (!gba_core_run_frame(core)) {
+		if (!gba_core_run_frame_buffer(core, gba_frames[gba_write_index])) {
 			failed_flag = true;
 			break;
 		}
-		copy_core_frame(core);
 		publish_frame();
 
 		// Drain every audio chunk the frame produced. The blocking
@@ -357,6 +362,13 @@ done:
 
 bool gba_start(const char *rom_path_in, const char *title_in) {
 	if (!rom_path_in || !rom_path_in[0]) {
+		return false;
+	}
+	// The paths are copied into fixed buffers below; refuse a name that
+	// would truncate instead of loading a different file than asked.
+	if (strlen(rom_path_in) >= sizeof(rom_path) ||
+		(title_in && strlen(title_in) >= sizeof(title))) {
+		failed_flag = true;
 		return false;
 	}
 	if (running_flag) {

@@ -11,7 +11,10 @@
 
 #include "src/gba/gbacore.h"
 #include "src/gui/fonts/fonts.h"
+#include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/powermenu.h"
+#include "src/gui/shell/quickpanel.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
 #include "src/gui/shell/topbar.h"
@@ -113,6 +116,10 @@ static uint32_t last_frame;
 
 static lv_obj_t *menu_layer;
 static uint32_t menu_opened_ms;
+// True only when this page paused the game for a system overlay
+// (control centre, power menu, modal). The single owner of that pause:
+// whoever paused resumes, and a menu pause is never released here.
+static bool overlay_paused;
 static lv_obj_t *badge;
 static lv_obj_t *badge_icon;
 static lv_timer_t *badge_timer;
@@ -306,10 +313,23 @@ static void build_pill(lv_obj_t *parent, int x, int y, int w, int h, const char 
 
 static bool menu_still_deaf(void) { return (lv_tick_get() - menu_opened_ms) < MENU_DEAF_MS; }
 
+// System sheets that can cover the game while it runs: the control
+// centre, the power menu (long-press power) and the modal notice. The
+// volume overlay is not one: it is a brief level readout, and changing
+// the level mid-game is the point of it (volume_overlay.c).
+static bool overlay_open(void) {
+	return quickpanel_is_open() || powermenu_is_open() || gui_modal_visible();
+}
+
+static bool menu_is_open(void) {
+	return menu_layer && !lv_obj_is_hidden(menu_layer);
+}
+
 static void menu_open(void) {
 	if (!menu_layer || !lv_obj_is_hidden(menu_layer)) {
 		return;
 	}
+	overlay_paused = false; // the menu owns the pause from here on
 	gba_set_paused(true);
 	gbinput_stop();
 	fallback_keys = 0;
@@ -324,6 +344,12 @@ static void menu_close_and_resume(void) {
 		return;
 	}
 	lv_obj_set_hidden(menu_layer, true);
+	if (overlay_open()) {
+		// A system sheet is up: stay paused, the overlay poll owns
+		// the resume and hands the glass back when it closes.
+		overlay_paused = true;
+		return;
+	}
 	grab_glass();
 	gba_set_paused(false);
 }
@@ -504,8 +530,12 @@ static void report_state_result(void) {
 
 	if (waiting_for_state) {
 		waiting_for_state = false;
-		grab_glass();
-		gba_set_paused(false);
+		if (overlay_open()) {
+			overlay_paused = true;
+		} else {
+			grab_glass();
+			gba_set_paused(false);
+		}
 	}
 
 	switch (result) {
@@ -534,6 +564,23 @@ static void poll_cb(lv_timer_t *timer) {
 	(void)timer;
 
 	report_state_result();
+
+	// Auto-pause for system overlays, single owner: only this page's
+	// overlay pause is released here, never a menu pause. The menu
+	// being open (or a state request in flight) means someone else
+	// owns the pause, so the overlay poll leaves it alone.
+	if (gba_running() && !gba_failed()) {
+		if (!overlay_paused && !menu_is_open() && !waiting_for_state && overlay_open()) {
+			gbinput_stop();
+			fallback_keys = 0;
+			gba_set_paused(true);
+			overlay_paused = true;
+		} else if (overlay_paused && !overlay_open() && !menu_is_open() && !waiting_for_state) {
+			overlay_paused = false;
+			grab_glass();
+			gba_set_paused(false);
+		}
+	}
 
 	const uint16_t *pixels = gba_screen();
 	uint32_t frames = gba_frame_count();
@@ -583,6 +630,7 @@ static void screen_loaded_cb(lv_event_t *e) {
 
 	grab_glass();
 
+	overlay_paused = false;
 	last_frame = 0;
 	veil_state = VEIL_GONE;
 	set_veil(VEIL_STARTING);
@@ -600,6 +648,7 @@ static void screen_unloaded_cb(lv_event_t *e) {
 		lv_obj_set_hidden(menu_layer, true);
 	}
 	waiting_for_state = false;
+	overlay_paused = false;
 	if (badge) {
 		lv_obj_set_hidden(badge, true);
 		lv_timer_pause(badge_timer);

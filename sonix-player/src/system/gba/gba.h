@@ -18,10 +18,10 @@
 // The core emits RGB565 (see gbacore.h for the evidence), so there is
 // no colour conversion, only the 2x upscale to 480x320. That upscale
 // runs on the UI thread inside gba_present(), reading the small
-// 240x160 buffer the emulation thread has just finished; the
-// emulation thread copies each frame out of the core's single live
-// framebuffer into its own double buffer first, so it never writes
-// the buffer the UI is reading.
+// 240x160 buffer the emulation thread has just finished; the core
+// renders each frame straight into the other double-buffer slot (see
+// gba_core_run_frame_buffer), so there is no frame copy, and it never
+// writes the buffer the UI is reading.
 
 #define GBA_SCREEN_W 480
 #define GBA_SCREEN_H 320
