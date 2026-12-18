@@ -171,7 +171,7 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 - **Status:** concluída no host; device R1/R3PII pendente.
 - **Arquivos:** `sonix-player/src/gui/nowplaying/cover.c/.h`, `player.c` (comentários), `tools/test_backdrop_ink.c`, `tools/test_backdrop_alignment.c`.
 - **Implementação:** em `cover.c`, após `apply_backdrop_dim()` e antes de `pack_rgb565_dithered()`/cache de luminância: `apply_backdrop_overlay()` escolhe branco por `luminance_of_rgb888() >= 0.66f || cover_backdrop_dim() >= 66` e compõe inteiro por canal `(92*v + 8*255 + 50)/100` (branco) ou `(92*v + 50)/100` (preto), sem float/drift. Aplicado em `make_backdrop()` (exceto `from_bottom`, faixa do screensaver) e `cover_blur_fill()` (lyrics/VU), cobrindo Standard/Alternative/Waveform/Studio/lyrics; Metro continua sem backdrop e mantém o fallback do tema. `store_image_luminance()` já roda depois do pack, então o cache em `cover_image_t` e a escolha R10 (`player_ink_select`/`lyrics_backdrop_ink`) passam a usar a luminância pós-overlay; sem varredura nem alloc por frame na GUI. O slider já plumba por `cover_set_backdrop_dim()` + `player_refresh_backdrop()` (release) e o cache existente.
-- **Evidência:** harness `make test-backdrop-ink` OK (480x800/480x720, bloco e tela cheia): tabela OR completa 65/66/67 × 0/65/66/67/100 (luma 65+slider 67 → branco; luma 67+slider 0 → branco; 65+65 → preto; 66+66 → branco), composição exata 100→preto 92/branco 112, 0→0/20, 255→235/255, e2e `v=200`: dim42 pixel 74 (preto, L=0.0672, ink `ffffff`), dim66 pixel 140 (branco, L=0.2565, ink `000000`), dim100 pixel 206 (branco, L=0.6029, ink `000000`). Contraste pós-overlay ≥4.5 texto / ≥3 ícones em todos os casos; 4 quedas leves registradas (dark dim66 19.80→17.76, dark dim100 19.03→17.24, medium dim66 7.57→6.67, light dim100 18.43→18.26), todas ainda >4.5. Acento preservado mantém exceções já documentadas da R10 em fundo médio (<3:1). GDB host 480x800: dark dim42 L=0.0000 pixel `0000` ink `ffffff`; medium dim100 L=0.2565 pixel `8c51` (140,138,140) ink `000000`; light dim100 L=0.8632 pixel `ef7d` (239,239,239) ink `000000`; light dim42 L=0.1006 pixel `5acb` (90,89,90) ink `ffffff`. `test-backdrop-alignment` 483/483 (overlay modelado; screensaver strip sem overlay). Gates: `make host -j$(nproc)` exit 0 sem warnings; smoke headless exit 124; `git diff --check` limpo; sem INIs tocados.
+- **Evidência:** harness `make test-backdrop-ink` OK (480x800/480x720, bloco e tela cheia): tabela OR completa 65/66/67 × 0/65/66/67/100 (luma 65+slider 67 → branco; luma 67+slider 0 → branco; 65+65 → preto; 66+66 → branco), composição exata 100→preto 92/branco 112, 0→0/20, 255→235/255, e2e `v=200`: dim42 pixel 74 (preto, L=0.0672, ink `ffffff`), dim66 pixel 140 (branco, L=0.2565, ink `000000`), dim100 pixel 206 (branco, L=0.6029, ink `000000`). Contraste pós-overlay ≥4.5 texto / ≥3 ícones em todos os casos; 4 quedas leves registradas (dark dim66 19.80→17.76, dark dim100 19.03→17.24, medium dim66 7.57→6.67, light dim100 18.43→18.26), todas ainda >4.5. Acento preservado mantém exceções (<3:1): 4 em L=0.1006 (capa clara dim42) e as demais em L≈0.199–0.254. GDB host 480x800: dark dim42 L=0.0000 pixel `0000` ink `ffffff`; medium dim100 L=0.2565 pixel `8c51` (140,138,140) ink `000000`; light dim100 L=0.8632 pixel `ef7d` (239,239,239) ink `000000`; light dim42 L=0.1006 pixel `5acb` (90,89,90) ink `ffffff`. `test-backdrop-alignment` 483/483 (overlay modelado; screensaver strip sem overlay). Gates: `make host -j$(nproc)` exit 0 sem warnings; smoke headless exit 124; `git diff --check` limpo; sem INIs tocados.
 
 ### Critérios de aceite
 
@@ -186,3 +186,27 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 - Device R1/R3PII: validar limiar 66% em luminância relativa WCAG vs percepção visual e o visual do overlay (branco/preto 8%) nos dois painéis e layouts (inclui lyrics/Studio; Metro sem backdrop).
 - Device R1/R3PII: confirmar atualização ao vivo no release do slider de brilho/blur e troca de capa/tema/layout, e contraste do acento (slider/knob/play).
 - 66% escolhido por decisão do usuário (@242) com OR do slider; limiar pode ser ajustado após teste visual.
+
+## Revisão 14 — Desambiguar gestos horizontais no Now Playing (duplo clique para lyrics)
+
+- **Objetivo:** quando o gesto de deslizar para trocar de música estiver habilitado, alternar lyrics deve ser por **duplo clique na capa**, e não por swipe esquerda/direita (que conflita com troca de faixa). Swipe horizontal fica exclusivo para troca de música.
+- **Status:** planejado; **sem código nesta revisão** (apenas documentar; implementar em sessão futura).
+- **Arquivos-alvo (futuro):** `sonix-player/src/gui/nowplaying/player.c` (detecção de gesto/duplo clique e handlers da capa), `player.h` se necessário, `src/gui/settings/musicsettings.c`/INIs apenas se a nota do switch precisar refletir o novo gesto; harness/teste host de gestos.
+- **Regra:** com swipe de troca **ON**, duplo clique na área da capa alterna lyrics (abre/fecha) e swipe horizontal na capa troca de faixa sem alternar lyrics; com swipe **OFF**, preservar o comportamento legado (swipe horizontal continua alternando lyrics, se confirmado atual). Cobrir todos os layouts que mostram capa (Standard, Alternative, Waveform, Studio e Metro; confirmar quais expõem a capa); duplo toque só na capa, sem disparar em outras áreas nem conflitar com single tap, play/pause, seek, zoom, gestos verticais/back ou overlays. Sem regressão R7–R13 (backdrop/ink/overlay, blur/dim, acento, Metro, GBA, Cover Flow, mini-player/screensaver).
+- **VERIFICAR (antes de codar):** chave exata da configuração de swipe de troca (`[screen] player_swipe_gestures` em Settings ▸ Music; confirmar runtime); comportamento atual do swipe de lyrics com swipe ON/OFF, incluindo single tap atual na capa; layouts com capa visível/interativa e como o evento chega à capa em cada um; se há duplo toque/`LV_EVENT_DOUBLE_CLICK` já existente e qual padrão de tempo/distância reutilizar.
+
+### Critérios de aceite
+
+- [ ] Com swipe de troca ON: duplo clique na capa alterna lyrics (abre/fecha) em todos os layouts com capa; swipe horizontal troca de faixa e não alterna lyrics.
+- [ ] Com swipe de troca OFF: comportamento legado preservado (swipe horizontal de lyrics, se confirmado atual).
+- [ ] Duplo clique não dispara fora da capa e não conflita com single tap, play/pause, seek, zoom ou overlays.
+- [ ] Sem regressão R7–R13; `make host` exit 0 sem warnings novos; smoke headless exit 124; `git diff --check`; commits no branch atual sem push.
+- [ ] Device R1/R3PII: validar duplo clique/swipe em todos os layouts, ON/OFF legado, sem disparos em outras áreas/overlays.
+
+### Pendências VERIFICAR
+
+- Chave exata/config de swipe de troca e local na UI; confirmar `[screen] player_swipe_gestures` e nota atual.
+- Comportamento atual de `lyrics_drag_cb`/`sheet_drag_cb`/`player_swipe_cb` (single tap, swipe horizontal de lyrics com swipe ON/OFF, direções/limiares).
+- Layouts com capa clicável e roteamento de eventos em cada um (objetos/bubbles/overlays/lyrics pane).
+- Existência de duplo toque/duplo clique existente no projeto e padrão de tempo/distância/espera a reutilizar sem estado duplicado.
+- Validação visual e de gestos no device R1/R3PII nos dois painéis.
