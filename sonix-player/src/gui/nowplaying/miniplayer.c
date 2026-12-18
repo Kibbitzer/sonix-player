@@ -11,6 +11,10 @@
 #include "src/gui/library/textview.h"
 #include "src/gui/ebook/ebookreader.h"
 #include "src/gui/nowplaying/cover.h"
+#include "src/gui/shell/volume_overlay.h"
+#include "src/gui/audio/peqpage.h"
+#include "src/gui/settings/musicsettings.h"
+#include "src/gui/nowplaying/trackmenu.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/settings/language.h"
 #include "src/gui/settings/screensaver.h"
@@ -28,7 +32,7 @@
 #include "src/system/playback/device_state.h"
 #include "src/system/streaming/radio.h"
 
-#define MINI_HEIGHT 64
+#define MINI_HEIGHT 72
 #define MINI_ANIM_MS 180
 #define MINI_TICK_MS 200
 #define MINI_MAX_SCROLLS 192
@@ -76,7 +80,7 @@ int miniplayer_inset_h(void) {
 	if (!visible) {
 		return 0;
 	}
-	return MINI_HEIGHT + margin * 2;
+	return MINI_HEIGHT;
 }
 
 static void mini_anim_y_cb(void *obj, int32_t value) { lv_obj_set_y((lv_obj_t *)obj, (int)value); }
@@ -96,7 +100,7 @@ static bool blocked(void) {
 		return true;
 	}
 	if (quickpanel_is_open() || popover_is_open() || confirm_is_open() || gui_popup_visible() ||
-		gui_modal_visible() || powermenu_is_open()) {
+		gui_modal_visible() || powermenu_is_open() || volume_overlay_is_visible()) {
 		return true;
 	}
 	if (screensaver_is_visible() || screensavergrid_is_visible() || gearboy_running()) {
@@ -106,6 +110,11 @@ static bool blocked(void) {
 		return true;
 	}
 	lv_obj_t *active = lv_screen_active();
+	if (active == musicsettings_screen || active == musicsettings_eq_screen() || active == musicsettings_mseb_screen() ||
+		active == musicsettings_fade_screen() || active == musicsettings_playback_screen() || active == peqpage_screen() ||
+		active == queue_screen || active == details_screen || active == sleep_screen) {
+		return true;
+	}
 	return active == gearboyplay_screen || active == flappybird_screen || active == imageview_screen ||
 		   active == textview_screen || active == ebookreader_screen;
 }
@@ -369,18 +378,18 @@ void miniplayer_init(gui_config_t *cfg) {
 	screen_w = (int)cfg->screen_width;
 	screen_h = (int)cfg->screen_height;
 	margin = cfg->padding > 0 ? cfg->padding : 12;
-	target_y = screen_h - MINI_HEIGHT - margin;
+	target_y = screen_h - MINI_HEIGHT;
 
 	panel = lv_obj_create(lv_layer_top());
-	lv_obj_set_size(panel, screen_w - margin * 2, MINI_HEIGHT);
-	lv_obj_set_pos(panel, margin, screen_h);
+	lv_obj_set_size(panel, screen_w, MINI_HEIGHT);
+	lv_obj_set_pos(panel, 0, screen_h);
 	lv_obj_set_style_bg_color(panel, theme()->surface, 0);
 	lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_width(panel, 0, 0);
 	lv_obj_set_style_shadow_width(panel, 0, 0);
 	lv_obj_set_style_pad_all(panel, 0, 0);
 	lv_obj_set_style_clip_corner(panel, true, 0);
-	theme_set_radius(panel, 18, 0);
+	lv_obj_set_style_radius(panel, 0, 0);
 	lv_obj_set_scrollable(panel, false);
 	lv_obj_set_clickable(panel, true);
 	lv_obj_set_hidden(panel, true);

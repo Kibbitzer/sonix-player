@@ -23,4 +23,7 @@ void volume_overlay_show(int percent);
 // so it turns this on for the length of a session.
 void volume_overlay_allow_outside_player(bool allow);
 
+// True while the heads-up volume bar is on screen.
+bool volume_overlay_is_visible(void);
+
 #endif /* VOLUME_OVERLAY_H */

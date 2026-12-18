@@ -121,6 +121,8 @@ static bool allowed_outside_player;
 
 void volume_overlay_allow_outside_player(bool allow) { allowed_outside_player = allow; }
 
+bool volume_overlay_is_visible(void) { return veil && !lv_obj_is_hidden(veil); }
+
 void volume_overlay_show(int percent) {
 	// The screensaver is the third place with no status bar, and the one where
 	// the level is most likely to be moved: the screen has just lit up, the
