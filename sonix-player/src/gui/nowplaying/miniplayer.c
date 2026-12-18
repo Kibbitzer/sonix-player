@@ -7,6 +7,8 @@
 #include "src/gui/flappybird/flappybird.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/gearboy/gearboyplay.h"
+#include "src/gui/gearboy/gearboysettings.h"
+#include "src/gui/gba/gbaplay.h"
 #include "src/gui/library/imageview.h"
 #include "src/gui/library/textview.h"
 #include "src/gui/ebook/ebookreader.h"
@@ -28,6 +30,7 @@
 #include "src/gui/shell/quickpanel.h"
 #include "src/gui/shell/theme.h"
 #include "src/system/gearboy/gearboy.h"
+#include "src/system/gba/gba.h"
 #include "src/system/device/power.h"
 #include "src/system/playback/device_state.h"
 #include "src/system/streaming/radio.h"
@@ -103,7 +106,7 @@ static bool blocked(void) {
 		gui_modal_visible() || powermenu_is_open() || volume_overlay_is_visible()) {
 		return true;
 	}
-	if (screensaver_is_visible() || screensavergrid_is_visible() || gearboy_running()) {
+	if (screensaver_is_visible() || screensavergrid_is_visible() || gearboy_running() || gba_running()) {
 		return true;
 	}
 	if (onboarding_open()) {
@@ -115,8 +118,9 @@ static bool blocked(void) {
 		active == queue_screen || active == details_screen || active == sleep_screen) {
 		return true;
 	}
-	return active == gearboyplay_screen || active == flappybird_screen || active == imageview_screen ||
-		   active == textview_screen || active == ebookreader_screen;
+	return active == gearboyplay_screen || active == gearboysettings_screen || active == gbaplay_screen ||
+		   active == flappybird_screen || active == imageview_screen || active == textview_screen ||
+		   active == ebookreader_screen;
 }
 
 // Average colour of the RGB565 backdrop, sampled sparsely. Used only to pick a
