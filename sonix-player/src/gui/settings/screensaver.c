@@ -9,6 +9,7 @@
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/fonts/fonts.h"
+#include "src/gui/settings/screensavergrid.h"
 #include "src/gui/shell/clocklabel.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/nowplaying/player.h"
@@ -465,6 +466,13 @@ static void slide_to(int y) {
 }
 
 bool screensaver_prepare(void) {
+	// The panel going dark is also the end of the cover grid, including when
+	// the screen-off timeout fires while it is up. Do this before the early
+	// return: the grid has its own switch and must go away even if the wake
+	// screensaver is disabled.
+	if (!power_screen_is_on()) {
+		screensavergrid_on_screen_off();
+	}
 	if (!saver || !enabled) {
 		return false;
 	}

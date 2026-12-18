@@ -12,6 +12,7 @@
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/settings/screensaver.h"
+#include "src/gui/settings/timeset.h"
 #include "src/gui/shell/confirm.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/shell/powermenu.h"
@@ -30,10 +31,10 @@
 #define GRID_TICK_MS 70
 #define GRID_HIDDEN_TICK_MS 250
 
-// Show after this much input silence, with the screen still on and the charger
-// connected. Shorter than the default 30 s screen-off timeout so the grid gets
-// a moment on screen before the panel blanks, and it never holds the screen on:
-// the power code's own idle clock is untouched.
+// Show after this much input silence, with the screen still on and the mode
+// allowing it. Shorter than the default 30 s screen-off timeout so the grid
+// gets a moment on screen before the panel blanks, and it never holds the
+// screen on: the power code's own idle clock is untouched.
 #define GRID_IDLE_MS 10000u
 
 #define GRID_COLS_DEFAULT 3
@@ -155,15 +156,45 @@ static int clamp_cols(int value) {
 	return value;
 }
 
-bool screensavergrid_get_enabled(void) { return config_get_bool("screen", "screensaver_covers", false); }
+static screensavergrid_mode_t clamp_mode(long value) {
+	if (value <= SCREENSAVERGRID_OFF) {
+		return SCREENSAVERGRID_OFF;
+	}
+	if (value >= SCREENSAVERGRID_ALWAYS) {
+		return SCREENSAVERGRID_ALWAYS;
+	}
+	return (screensavergrid_mode_t)value;
+}
 
-void screensavergrid_set_enabled(bool on) {
-	config_set_bool("screen", "screensaver_covers", on);
+screensavergrid_mode_t screensavergrid_mode(void) {
+	const char *raw = config_get("screen", "screensaver_covers_mode", NULL);
+	if (raw && raw[0]) {
+		return clamp_mode(config_get_int("screen", "screensaver_covers_mode", SCREENSAVERGRID_CHARGING));
+	}
+	// Older configs only have the boolean, written by R8/R12: true was the
+	// charger-only grid, false was disabled. Preserve both readings.
+	const char *legacy = config_get("screen", "screensaver_covers", NULL);
+	if (legacy && legacy[0]) {
+		return config_get_bool("screen", "screensaver_covers", true) ? SCREENSAVERGRID_CHARGING
+																	: SCREENSAVERGRID_OFF;
+	}
+	return SCREENSAVERGRID_CHARGING;
+}
+
+void screensavergrid_set_mode(screensavergrid_mode_t mode) {
+	mode = clamp_mode((long)mode);
+	config_set_int("screen", "screensaver_covers_mode", (long)mode);
+	// Keep the legacy boolean in step so an older build still sees on/off.
+	config_set_bool("screen", "screensaver_covers", mode != SCREENSAVERGRID_OFF);
 	config_save();
-	if (!on && visible) {
+	if (mode == SCREENSAVERGRID_OFF && visible) {
 		grid_hide(false);
 	}
 }
+
+bool screensavergrid_get_enabled(void) { return screensavergrid_mode() != SCREENSAVERGRID_OFF; }
+
+void screensavergrid_set_enabled(bool on) { screensavergrid_set_mode(on ? SCREENSAVERGRID_CHARGING : SCREENSAVERGRID_OFF); }
 
 int screensavergrid_cols(void) {
 	return clamp_cols((int)config_get_int("screen", "screensaver_covers_cols", GRID_COLS_DEFAULT));
@@ -182,6 +213,12 @@ void screensavergrid_dismiss(void) {
 	}
 }
 
+void screensavergrid_on_screen_off(void) {
+	if (visible) {
+		grid_hide(false);
+	}
+}
+
 void screensavergrid_set_rng_seed(uint32_t seed) { rng_state = seed ? seed : 0x9e3779b9u; }
 
 void screensavergrid_set_charger_hook(bool (*hook)(void)) { charger_hook = hook; }
@@ -191,7 +228,7 @@ static bool charger_connected(void) { return charger_hook ? charger_hook() : usb
 static bool grid_blocked(void) {
 	if (screensaver_is_visible() || quickpanel_is_open() || popover_is_open() || confirm_is_open() ||
 		gui_popup_visible() || gui_modal_visible() || powermenu_is_open() || player_sheet_is_open() ||
-		gearboy_running()) {
+		gearboy_running() || timeset_is_open()) {
 		return true;
 	}
 	lv_obj_t *active = lv_screen_active();
@@ -684,7 +721,8 @@ static void grid_tick_cb(lv_timer_t *timer) {
 	if (!overlay) {
 		return;
 	}
-	if (!screensavergrid_get_enabled()) {
+	screensavergrid_mode_t mode = screensavergrid_mode();
+	if (mode == SCREENSAVERGRID_OFF) {
 		if (visible) {
 			grid_hide(false);
 		}
@@ -696,7 +734,8 @@ static void grid_tick_cb(lv_timer_t *timer) {
 		return;
 	}
 
-	bool can_show = charger_connected() && power_screen_is_on() && !grid_blocked() &&
+	bool charging_only = mode == SCREENSAVERGRID_CHARGING;
+	bool can_show = (!charging_only || charger_connected()) && power_screen_is_on() && !grid_blocked() &&
 					power_get_input_idle_ms() >= GRID_IDLE_MS;
 	if (!visible) {
 		if (can_show) {

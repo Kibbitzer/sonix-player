@@ -68,6 +68,9 @@ static lv_obj_t *screensaver_pills;
 static lv_obj_t *screensaver_album_pill;
 static lv_obj_t *screensaver_images_pill;
 static lv_obj_t *covers_switch;
+static lv_obj_t *covers_mode_pills;
+static lv_obj_t *covers_mode_charging_pill;
+static lv_obj_t *covers_mode_always_pill;
 static lv_obj_t *covers_cols_card;
 static lv_obj_t *covers_cols_pills;
 static lv_obj_t *covers_col_pill[4];
@@ -129,19 +132,25 @@ static void screensaver_source_cb(lv_event_t *e) {
 	screensaver_refresh();
 }
 
-// The cover grid's switch and its column count. The columns card goes away
-// with the grid off, like the screensaver source pills above.
+// The cover grid's switch, mode pills and column count. The mode pills and
+// columns card go away with the grid off, like the screensaver source pills
+// above. Switch off is the "never" mode; while on, the pills choose between
+// charger-only (default) and always after the idle wait.
 static void covers_refresh(void) {
 	if (!covers_switch) {
 		return;
 	}
-	bool on = screensavergrid_get_enabled();
+	screensavergrid_mode_t mode = screensavergrid_mode();
+	bool on = mode != SCREENSAVERGRID_OFF;
 	if (on) {
 		lv_obj_add_state(covers_switch, LV_STATE_CHECKED);
 	} else {
 		lv_obj_remove_state(covers_switch, LV_STATE_CHECKED);
 	}
+	lv_obj_set_hidden(covers_mode_pills, !on);
 	lv_obj_set_hidden(covers_cols_card, !on);
+	settingsrow_pill_active(covers_mode_charging_pill, mode == SCREENSAVERGRID_CHARGING);
+	settingsrow_pill_active(covers_mode_always_pill, mode == SCREENSAVERGRID_ALWAYS);
 	int cols = screensavergrid_cols();
 	for (int i = 0; i < 4; i++) {
 		settingsrow_pill_active(covers_col_pill[i], cols == i + 2);
@@ -150,7 +159,22 @@ static void covers_refresh(void) {
 
 static void covers_toggle_cb(lv_event_t *e) {
 	(void)e;
-	screensavergrid_set_enabled(lv_obj_has_state(covers_switch, LV_STATE_CHECKED));
+	bool on = lv_obj_has_state(covers_switch, LV_STATE_CHECKED);
+	screensavergrid_mode_t mode = screensavergrid_mode();
+	if (!on) {
+		mode = SCREENSAVERGRID_OFF;
+	} else if (mode == SCREENSAVERGRID_OFF) {
+		mode = SCREENSAVERGRID_CHARGING;
+	}
+	screensavergrid_set_mode(mode);
+	covers_refresh();
+}
+
+static void covers_mode_cb(lv_event_t *e) {
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	screensavergrid_set_mode((screensavergrid_mode_t)(intptr_t)lv_event_get_user_data(e));
 	covers_refresh();
 }
 
@@ -398,15 +422,20 @@ static void build_screen_page(gui_config_t *cfg) {
 		settingsrow_pill(screensaver_pills, "screensaver_source_images", SCREENSAVER_SOURCE_IMAGES, screensaver_source_cb);
 	screensaver_refresh();
 
-	// The charger-only cover grid: its own switch, and how many columns wide
-	// it is laid out. The columns card is hidden while the grid is off.
-	settingsrow_toggle(container, "screensaver_covers", &covers_switch, covers_toggle_cb);
+	// The cover grid: its own switch (off = never), the mode pills shown
+	// while on (charger-only or always after the idle wait), and how many
+	// columns wide it is laid out.
+	settingsrow_toggle_pills(container, "screensaver_covers", covers_toggle_cb, &covers_switch, &covers_mode_pills);
 	lv_obj_t *covers_note = lv_label_create(container);
 	lv_label_set_long_mode(covers_note, LV_LABEL_LONG_WRAP);
 	lv_obj_set_width(covers_note, lv_pct(100));
 	lv_obj_add_style(covers_note, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(covers_note, &font_ui_22, 0);
 	lv_label_set_text(covers_note, tr("screensaver_covers_note"));
+	covers_mode_charging_pill = settingsrow_pill(covers_mode_pills, "screensaver_covers_mode_charging",
+												SCREENSAVERGRID_CHARGING, covers_mode_cb);
+	covers_mode_always_pill = settingsrow_pill(covers_mode_pills, "screensaver_covers_mode_always",
+											   SCREENSAVERGRID_ALWAYS, covers_mode_cb);
 	covers_cols_card = settingsrow_pills(container, "screensaver_covers_cols", &covers_cols_pills);
 	for (int i = 0; i < 4; i++) {
 		static const char *labels[4] = {"2", "3", "4", "5"};
