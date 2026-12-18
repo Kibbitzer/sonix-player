@@ -1,13 +1,14 @@
 // Unit harness for R10/R13: the backdrop's effective luminance and the
-// black/white ink it selects, plus the R13 8% contrast overlay. Includes
-// cover.c to reach the static backdrop builders and exercises them on
+// black/white ink it selects, plus the R13 stepped contrast overlay
+// (opacity ramped by m = max(luma_pct, slider_pct)): m >= 66 -> white
+// a_pct = 25*(m-66)/34; m < 66 -> black a_pct = 15*(66-m)/66; 66 gets 0%.
+// Includes cover.c to reach the static backdrop builders and exercises them on
 // synthetic solid light, dark, medium and near-crossover covers at brightness
 // 0/42/100, for the controls block and full-screen shapes of 480x800 and
-// 480x720 panels. It checks the OR threshold (effective luminance >= 66% or
-// [ui] player_backdrop_dim >= 66%, white on the boundary), exact integer 8%
-// channel compositing, post-overlay cached luminance/ink, the primary and
-// secondary ink helpers, and measures the accent's contrast (documented
-// exception when <3:1; the accent itself is never changed).
+// 480x720 panels. It checks the OR rule and ramp values, exact integer channel
+// compositing, post-overlay cached luminance/ink, the primary and secondary ink
+// helpers, and measures the accent's contrast (documented exception when
+// <3:1; the accent itself is never changed).
 //
 // Limitation: `player_backdrop_ink` and the widget token application live in
 // player.c and need the GUI; the harness does not link player.c. Those are
@@ -146,8 +147,8 @@ static void check_image(const char *shape, int w, int h, const synth_t *s, int d
 	}
 }
 
-// R13: threshold is the OR of effective backdrop luminance and the dim slider
-// at 66%; the boundary picks white. Full table plus the requested corners.
+// R13: colour is the OR of effective backdrop luminance and the dim slider
+// at 66% (boundary white); the opacity ramp is driven by m = max of both.
 static void check_overlay_thresholds(void) {
 	const float lumas[] = {0.65f, 0.66f, 0.67f};
 	const int dims[] = {0, 65, 66, 67, 100};
@@ -175,6 +176,53 @@ static void check_overlay_thresholds(void) {
 	CHECK(backdrop_overlay_white(0.65f), "luma 65 + slider 66 must pick white (slider boundary)");
 }
 
+// R13 ramp: m = max(luma_pct, slider_pct); white ramp 0% at 66 -> 25% at 100,
+// black ramp 0% at 66 -> 15% at 0. a_pct is integer rounded half up; a255 is
+// (a_pct * 255 + 50) / 100.
+static void check_overlay_ramp(void) {
+	static const struct {
+		const char *tag;
+		float luma;
+		int dim;
+		float m;
+		bool white;
+		int pct;
+		int a255;
+	} cases[] = {
+		{"m=0", 0.0f, 0, 0.0f, false, 15, 38},
+		{"m=33", 0.0f, 33, 33.0f, false, 8, 20}, // exact 7.5% rounds to 8%
+		{"m=66", 0.0f, 66, 66.0f, true, 0, 0},	 // boundary: no overlay
+		{"m=83", 0.0f, 83, 83.0f, true, 13, 33}, // exact 12.5% rounds to 13%
+		{"m=100", 0.0f, 100, 100.0f, true, 25, 64},
+		{"OR luma65+slider83", 0.65f, 83, 83.0f, true, 13, 33},
+		{"OR luma83+slider0", 0.83f, 0, 83.0f, true, 13, 33},
+		{"OR luma33+slider0", 0.33f, 0, 33.0f, false, 8, 20},
+	};
+	printf("R13 opacity ramp (a255 = (a_pct*255+50)/100):\n");
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		set_dim(cases[i].dim);
+		float m = backdrop_overlay_m(cases[i].luma);
+		bool white = backdrop_overlay_white(cases[i].luma);
+		int pct = backdrop_overlay_alpha_pct(cases[i].luma);
+		int a255 = backdrop_overlay_alpha255(cases[i].luma);
+		printf("  %-20s m=%6.2f %-5s a_pct=%2d a255=%3d\n", cases[i].tag, m, white ? "white" : "black", pct,
+			   a255);
+		CHECK(fabsf(m - cases[i].m) < 1e-3f, "ramp %s: m %.3f want %.3f", cases[i].tag, m, cases[i].m);
+		CHECK(white == cases[i].white, "ramp %s: colour %s want %s", cases[i].tag, white ? "white" : "black",
+			  cases[i].white ? "white" : "black");
+		CHECK(pct == cases[i].pct, "ramp %s: a_pct %d want %d", cases[i].tag, pct, cases[i].pct);
+		CHECK(a255 == cases[i].a255, "ramp %s: a255 %d want %d", cases[i].tag, a255, cases[i].a255);
+		CHECK(a255 >= 0 && a255 <= 64, "ramp %s: a255 %d out of range", cases[i].tag, a255);
+	}
+	// Reference fractional values named in the request.
+	set_dim(33);
+	CHECK(fabsf(backdrop_overlay_m(0.0f) - 33.0f) < 1e-3f, "m=33 not derived from slider");
+	set_dim(83);
+	CHECK(fabsf(backdrop_overlay_m(0.0f) - 83.0f) < 1e-3f, "m=83 not derived from slider");
+	set_dim(0);
+	CHECK(fabsf(backdrop_overlay_m(0.83f) - 83.0f) < 1e-3f, "m=83 not derived from luma");
+}
+
 static void fill_rgb888(uint8_t *rgb, size_t pixels, uint8_t r, uint8_t g, uint8_t b) {
 	for (size_t i = 0; i < pixels; i++) {
 		rgb[i * 3 + 0] = r;
@@ -183,72 +231,92 @@ static void fill_rgb888(uint8_t *rgb, size_t pixels, uint8_t r, uint8_t g, uint8
 	}
 }
 
-// R13: 8% compositing is exact integer math, no drift; apply_backdrop_overlay
-// chooses white/black from the effective pixels and the slider.
+// R13: stepped compositing is exact integer math, no float drift. Reference
+// channels: white c' = c + (255-c)*a/255; black c' = c*(255-a)/255, rounded.
 static void check_overlay_composition(void) {
-	// Channel formula: 0.92*v and 0.92*v + 0.08*255, rounded to nearest.
-	CHECK(backdrop_overlay_channel(100, false) == 92, "black 8%% of 100 should be 92");
-	CHECK(backdrop_overlay_channel(100, true) == 112, "white 8%% of 100 should be 112");
-	CHECK(backdrop_overlay_channel(0, false) == 0, "black 8%% of 0 should be 0");
-	CHECK(backdrop_overlay_channel(0, true) == 20, "white 8%% of 0 should be 20");
-	CHECK(backdrop_overlay_channel(255, false) == 235, "black 8%% of 255 should be 235");
-	CHECK(backdrop_overlay_channel(255, true) == 255, "white 8%% of 255 should be 255");
-	// Repeated compositing is deterministic and does not drift between calls.
-	uint8_t one[12];
+	// 25% white (a255 64) and 15% black (a255 38) reference channels.
+	CHECK(backdrop_overlay_channel(0, 64, true) == 64, "white 64/255 of 0 should be 64");
+	CHECK(backdrop_overlay_channel(100, 64, true) == 139, "white 64/255 of 100 should be 139");
+	CHECK(backdrop_overlay_channel(255, 64, true) == 255, "white 64/255 of 255 should be 255");
+	CHECK(backdrop_overlay_channel(0, 38, false) == 0, "black 38/255 of 0 should be 0");
+	CHECK(backdrop_overlay_channel(100, 38, false) == 85, "black 38/255 of 100 should be 85");
+	CHECK(backdrop_overlay_channel(255, 38, false) == 217, "black 38/255 of 255 should be 217");
+	// Mid-ramp: m=33 black (a255 20) and m=83 white (a255 33).
+	CHECK(backdrop_overlay_channel(100, 20, false) == 92, "black a=20 of 100 should be 92");
+	CHECK(backdrop_overlay_channel(100, 33, true) == 120, "white a=33 of 100 should be 120");
+	// a=0 returns the input exactly for every channel, and nothing overflows.
+	for (int c = 0; c <= 255; c++) {
+		CHECK(backdrop_overlay_channel((uint8_t)c, 0, true) == c, "a=0 white altered %d", c);
+		CHECK(backdrop_overlay_channel((uint8_t)c, 0, false) == c, "a=0 black altered %d", c);
+		CHECK(backdrop_overlay_channel((uint8_t)c, 255, true) == 255, "white a=255 not 255 at %d", c);
+		CHECK(backdrop_overlay_channel((uint8_t)c, 255, false) == 0, "black a=255 not 0 at %d", c);
+	}
+	printf("R13 channel test: white25%% [0->%u 100->%u 255->%u]; black15%% [0->%u 100->%u 255->%u]; "
+		   "mid [black a20 100->%u; white a33 100->%u]\n",
+		   backdrop_overlay_channel(0, 64, true), backdrop_overlay_channel(100, 64, true),
+		   backdrop_overlay_channel(255, 64, true), backdrop_overlay_channel(0, 38, false),
+		   backdrop_overlay_channel(100, 38, false), backdrop_overlay_channel(255, 38, false),
+		   backdrop_overlay_channel(100, 20, false), backdrop_overlay_channel(100, 33, true));
+
+	// 255 is the clamp ceiling: white never exceeds it, black never below 0.
+	// Repeated apply is deterministic (same inputs/settings -> same output).
+	uint8_t one[12], one_copy[12];
 	fill_rgb888(one, 4, 100, 100, 100);
-	set_dim(42); // dark effective 100, slider below threshold -> black veil
-	uint8_t one_copy[12];
+	set_dim(42); // luma low -> m=42, black a_pct=5 -> a255=13, channel 100->95
 	memcpy(one_copy, one, sizeof(one));
 	apply_backdrop_overlay(one, 2, 2);
 	apply_backdrop_overlay(one_copy, 2, 2);
+	uint8_t want_m42 = backdrop_overlay_channel(100, 13, false);
+	CHECK(want_m42 == 95, "black m42 of 100 should be 95 (got %u)", want_m42);
 	for (size_t i = 0; i < sizeof(one); i++) {
-		CHECK(one[i] == 92 && one_copy[i] == 92, "black overlay pixel byte %zu: got %u/%u want 92", i, one[i],
-			  one_copy[i]);
+		CHECK(one[i] == want_m42 && one_copy[i] == want_m42, "m42 pixel byte %zu: got %u/%u want %u", i,
+			  one[i], one_copy[i], want_m42);
 	}
 
-	// Effective backdrop already bright (luma 0.66 boundary) with slider low:
-	// white veil chosen by luminance alone. Use grey 216: WCAG L ~ 0.68.
+	// Slider m=83 triggers white ramp 13% (a255 33) on a dark effective pixel.
+	uint8_t slope[12];
+	fill_rgb888(slope, 4, 40, 40, 40);
+	set_dim(83);
+	apply_backdrop_overlay(slope, 2, 2);
+	uint8_t want_slope = backdrop_overlay_channel(40, 33, true);
+	for (size_t i = 0; i < sizeof(slope); i++) {
+		CHECK(slope[i] == want_slope, "m83 white byte %zu: got %u want %u", i, slope[i], want_slope);
+	}
+
+	// Boundary m=66: 0% overlay leaves the effective pixels untouched.
+	uint8_t none[12];
+	fill_rgb888(none, 4, 40, 40, 40);
+	set_dim(66);
+	apply_backdrop_overlay(none, 2, 2);
+	for (size_t i = 0; i < sizeof(none); i++) {
+		CHECK(none[i] == 40, "m66 boundary altered byte %zu: %u", i, none[i]);
+	}
+
+	// Bright effective backdrop (grey 216, luma ~0.686 = 68.6%) with slider
+	// low: m=68.6 white, a_pct 25*2.6/34 = 1.9 -> 2%, a255=5; 216 -> 217.
 	uint8_t lit[12];
 	fill_rgb888(lit, 4, 216, 216, 216);
 	set_dim(0);
 	float lit_before = luminance_of_rgb888(lit, 2, 2);
 	CHECK(lit_before >= 0.66f, "synthetic lit backdrop luma %.4f should be >= 0.66", lit_before);
+	int lit_a = backdrop_overlay_alpha255(lit_before);
+	CHECK(lit_a == 5, "lit backdrop a255 %d want 5", lit_a);
 	apply_backdrop_overlay(lit, 2, 2);
-	uint8_t want_lit = backdrop_overlay_channel(216, true);
+	uint8_t want_lit = backdrop_overlay_channel(216, lit_a, true);
 	for (size_t i = 0; i < sizeof(lit); i++) {
-		CHECK(lit[i] == want_lit, "white overlay byte %zu: got %u want %u", i, lit[i], want_lit);
+		CHECK(lit[i] == want_lit, "lit white byte %zu: got %u want %u", i, lit[i], want_lit);
 	}
-
-	// Effective backdrop dark with slider at 66: white veil chosen by slider.
-	uint8_t dimmed[12];
-	fill_rgb888(dimmed, 4, 40, 40, 40);
-	float dark_before = luminance_of_rgb888(dimmed, 2, 2);
-	CHECK(dark_before < 0.66f, "synthetic dark backdrop luma %.4f should be < 0.66", dark_before);
-	set_dim(66);
-	apply_backdrop_overlay(dimmed, 2, 2);
-	uint8_t want_dimmed = backdrop_overlay_channel(40, true);
-	for (size_t i = 0; i < sizeof(dimmed); i++) {
-		CHECK(dimmed[i] == want_dimmed, "slider-triggered white byte %zu: got %u want %u", i, dimmed[i],
-			  want_dimmed);
-	}
-	printf("R13 channel test: 100 -> black %u / white %u; 0 -> black %u / white %u; 255 -> black %u / white %u\n",
-		   backdrop_overlay_channel(100, false), backdrop_overlay_channel(100, true),
-		   backdrop_overlay_channel(0, false), backdrop_overlay_channel(0, true),
-		   backdrop_overlay_channel(255, false), backdrop_overlay_channel(255, true));
 }
 
 // R13: end-to-end through make_backdrop() -- a known uniform cover yields the
-// dimmed+overlaid channel (within 565 quantisation) and the cached luminance
-// is the post-overlay one.
+// dimmed+ramped channel (within 565 quantisation) and the cached luminance is
+// the post-overlay one.
 static void check_overlay_end_to_end(void) {
 	static const struct {
 		unsigned v;
 		int dim;
-		bool white;
 	} cases[] = {
-		{200, 42, false}, // dark effective backdrop, slider below -> black veil
-		{200, 66, true},  // slider at boundary -> white wash
-		{200, 100, true}, // slider 100 -> white wash
+		{200, 0}, {200, 33}, {200, 42}, {200, 66}, {200, 83}, {200, 100},
 	};
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		raw_image_t raw;
@@ -258,19 +326,24 @@ static void check_overlay_end_to_end(void) {
 		bool ok = make_backdrop(&raw, 96, 64, false, &out);
 		CHECK(ok && out.pixels, "overlay e2e dim %d: build failed", cases[i].dim);
 		if (ok) {
-			int dimmed = (int)(cases[i].v * (unsigned)cases[i].dim / 100u);
-			int want565_channel = backdrop_overlay_channel((uint8_t)dimmed, cases[i].white);
+			unsigned dimmed_u = cases[i].v * (unsigned)cases[i].dim / 100u;
+			uint8_t dimmed = (uint8_t)dimmed_u;
+			float pre_lum = cover_relative_luminance(((uint32_t)dimmed << 16) | ((uint32_t)dimmed << 8) | dimmed);
+			bool white = backdrop_overlay_white(pre_lum);
+			int a_pct = backdrop_overlay_alpha_pct(pre_lum);
+			int a255 = backdrop_overlay_alpha255(pre_lum);
+			int want565_channel = backdrop_overlay_channel(dimmed, a255, white);
 			int stride = (int)out.dsc.header.stride / 2;
 			uint16_t c = ((const uint16_t *)out.pixels)[(size_t)32 * stride + 48];
-			unsigned r5 = (c >> 11) & 0x1F, g6 = (c >> 5) & 0x3F, b5 = c & 0x1F;
+			unsigned r5 = (c >> 11) & 0x1F;
 			int got = (int)((r5 << 3) | (r5 >> 2));
 			float cached = cover_image_luminance(&out);
 			// Compare against the actual packed picture, not the request: the
 			// cache must be the post-overlay luminance, never a pre-overlay one.
 			float recomputed = luminance_of_rgb565(&out);
-			printf("R13 e2e v=%u dim=%d %s: pixel=%d want~%d cached_lum=%.4f (of packed %.4f) ink=%06x\n",
-				   cases[i].v, cases[i].dim, cases[i].white ? "white" : "black", got, want565_channel, cached,
-				   recomputed, cover_ink_for_luminance(cached));
+			printf("R13 e2e v=%u dim=%d %s a_pct=%d a255=%d: pixel=%d want~%d cached_lum=%.4f ink=%06x\n",
+				   cases[i].v, cases[i].dim, white ? "white" : "black", a_pct, a255, got, want565_channel, cached,
+				   cover_ink_for_luminance(cached));
 			CHECK(got >= want565_channel - 8 && got <= want565_channel + 8,
 				  "overlay e2e dim %d: pixel %d want ~%d", cases[i].dim, got, want565_channel);
 			CHECK(out.has_luminance, "overlay e2e dim %d: luminance not cached", cases[i].dim);
@@ -294,7 +367,7 @@ static void check_overlay_contrast_gain(void) {
 		const char *name;
 		unsigned v;
 	} covers[] = {{"dark", 16}, {"medium", 128}, {"light", 240}};
-	static const int dims[] = {0, 42, 66, 100};
+	static const int dims[] = {0, 33, 42, 66, 83, 100};
 	int drops = 0;
 	printf("R13 overlay contrast gain (pre-overlay effective -> post-overlay cached):\n");
 	for (size_t ci = 0; ci < sizeof(covers) / sizeof(covers[0]); ci++) {
@@ -317,15 +390,16 @@ static void check_overlay_contrast_gain(void) {
 				uint32_t sec = cover_secondary_ink_for_luminance(lum_post, ink_post);
 				float c_sec = contrast_on_luminance(sec, lum_post);
 				bool white = backdrop_overlay_white(lum_pre);
+				int a_pct = backdrop_overlay_alpha_pct(lum_pre);
 				CHECK(c_post >= 4.5f, "contrast gain %s dim %d: text ink contrast %.2f below 4.5", covers[ci].name,
 					  dim, c_post);
 				CHECK(c_post >= 3.0f, "contrast gain %s dim %d: icon ink contrast %.2f below 3.0",
 					  covers[ci].name, dim, c_post);
 				CHECK(c_sec >= 4.5f, "contrast gain %s dim %d: secondary contrast %.2f below 4.5",
 					  covers[ci].name, dim, c_sec);
-				printf("  %-6s dim=%3d overlay=%s lum %.4f -> %.4f ink %06x -> %06x contrast %.2f -> %.2f "
-					   "(delta %+.2f) sec=%.2f\n",
-					   covers[ci].name, dim, white ? "white" : "black", lum_pre, lum_post, ink_pre, ink_post,
+				printf("  %-6s dim=%3d overlay=%s a_pct=%2d lum %.4f -> %.4f ink %06x -> %06x contrast "
+					   "%.2f -> %.2f (delta %+.2f) sec=%.2f\n",
+					   covers[ci].name, dim, white ? "white" : "black", a_pct, lum_pre, lum_post, ink_pre, ink_post,
 					   c_pre, c_post, c_post - c_pre, c_sec);
 				if (c_post < c_pre) {
 					printf("  OVERLAY_CONTRAST_DROP %s dim=%d: %.2f -> %.2f (ink kept by max-contrast rule)\n",
@@ -462,6 +536,7 @@ static void check_expectations(void) {
 int main(void) {
 	check_unit_helpers();
 	check_overlay_thresholds();
+	check_overlay_ramp();
 	check_overlay_composition();
 	check_overlay_end_to_end();
 	check_overlay_contrast_gain();

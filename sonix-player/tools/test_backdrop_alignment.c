@@ -152,17 +152,39 @@ static void fill_gradient(raw_image_t *raw, int w, int h) {
 	}
 }
 
-// R13 overlay: the harness tests dim 0/42/100. With the slider at 0 or 42 the
-// OR threshold is not met by the slider and the dimmed backdrop is well below
-// 66% luminance, so the black 8% veil applies; at 100 the slider alone forces
-// the white 8% wash. Same integer blend as cover.c's apply_backdrop_overlay().
+// R13 stepped overlay: the harness tests dim 0/42/100. In the dark path the
+// dimmed backdrop's luminance percent stays below dim (max ~15% at dim 42), so
+// m = max(luma_pct, dim) equals dim here. White ramp 0% at 66 -> 25% at 100;
+// black ramp 0% at 66 -> 15% at 0; a_pct rounded, a255 = (pct*255+50)/100;
+// channel rounded with +127/255. Same integer math as cover.c.
 static int overlay_channel(int v, bool overlay, int dim) {
 	if (!overlay) {
 		return v;
 	}
-	bool white = dim >= 66;
-	unsigned scaled = (unsigned)v * 92u + (white ? 255u * 8u : 0u);
-	return (int)((scaled + 50u) / 100u);
+	float m = (float)clamp_percent(dim);
+	bool white = m >= 66.0f;
+	float a = white ? 25.0f * (m - 66.0f) / 34.0f : 15.0f * (66.0f - m) / 66.0f;
+	int max_pct = white ? 25 : 15;
+	if (a < 0.0f) {
+		a = 0.0f;
+	} else if (a > (float)max_pct) {
+		a = (float)max_pct;
+	}
+	int pct = (int)(a + 0.5f);
+	int a255 = (pct * 255 + 50) / 100;
+	if (a255 <= 0) {
+		return v;
+	}
+	unsigned out;
+	if (white) {
+		out = (unsigned)v + ((unsigned)(255 - v) * (unsigned)a255 + 127u) / 255u;
+	} else {
+		out = ((unsigned)v * (unsigned)(255 - a255) + 127u) / 255u;
+	}
+	if (out > 255u) {
+		out = 255u;
+	}
+	return (int)out;
 }
 
 static void check_rgb(const cover_image_t *img, const char *tag, int x, int y, int er, int eg, int eb,

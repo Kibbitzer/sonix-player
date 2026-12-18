@@ -160,19 +160,80 @@ static void apply_backdrop_dim(uint8_t *rgb, size_t pixels) {
 	}
 }
 
-// R13 contrast overlay: an 8% white wash over a light effective backdrop
-// (or a high brightness setting), an 8% black veil otherwise. The choice is
-// the OR of the effective WCAG relative luminance of the blurred+dimmed
-// backdrop and the [ui] player_backdrop_dim slider, both at 66% or above;
-// the boundary itself picks white. Applied to the backdrop pixels after blur
-// and dim, before the R10 ink is chosen from the cached post-overlay
-// luminance (see store_image_luminance()).
+// R13 contrast overlay (opacity ramped by effective brightness, @268): the
+// overlay colour is the OR of the effective WCAG relative luminance of the
+// blurred+dimmed backdrop and the [ui] player_backdrop_dim slider, at 66% or
+// above -> white, otherwise black; the boundary 66% gets 0% overlay (no
+// visual effect, white side on the tie). The ramp is driven by
+// m = max(luma_pct, slider_pct), documented choice so raising the brightness
+// slider past the threshold also ramps the white wash even if the backdrop
+// itself stays dark. White: a_pct = 25*(m-66)/34 (0% at 66 -> 25% at 100).
+// Black: a_pct = 15*(66-m)/66 (0% at 66 -> 15% at 0).
+// Applied to the backdrop pixels after blur and dim, before the R10 ink is
+// chosen from the cached post-overlay luminance (see store_image_luminance()).
 #define BACKDROP_OVERLAY_THRESHOLD 66
-#define BACKDROP_OVERLAY_LUMA_MIN 0.66f
-#define BACKDROP_OVERLAY_OPA 8
+#define BACKDROP_OVERLAY_WHITE_MAX 25
+#define BACKDROP_OVERLAY_BLACK_MAX 15
+
+// Effective brightness percent used for the colour and ramp: the larger of
+// the backdrop's relative luminance (0..1 scaled to 0..100) and the slider.
+static float backdrop_overlay_m(float lum) {
+	float luma_pct = lum * 100.0f;
+	float dim_pct = (float)cover_backdrop_dim();
+	float m = luma_pct > dim_pct ? luma_pct : dim_pct;
+	if (m < 0.0f) {
+		m = 0.0f;
+	} else if (m > 100.0f) {
+		m = 100.0f;
+	}
+	return m;
+}
 
 static bool backdrop_overlay_white(float lum) {
-	return lum >= BACKDROP_OVERLAY_LUMA_MIN || cover_backdrop_dim() >= BACKDROP_OVERLAY_THRESHOLD;
+	return backdrop_overlay_m(lum) >= (float)BACKDROP_OVERLAY_THRESHOLD;
+}
+
+// Overlay opacity as whole percent, rounded to nearest and clamped to the
+// ramp maximum. Boundary 66 and the nearest below round to 0% (no overlay).
+static int backdrop_overlay_alpha_pct(float lum) {
+	float m = backdrop_overlay_m(lum);
+	bool white = m >= (float)BACKDROP_OVERLAY_THRESHOLD;
+	float a;
+	int max_pct;
+	if (white) {
+		max_pct = BACKDROP_OVERLAY_WHITE_MAX;
+		a = (float)BACKDROP_OVERLAY_WHITE_MAX * (m - (float)BACKDROP_OVERLAY_THRESHOLD) /
+			(100.0f - (float)BACKDROP_OVERLAY_THRESHOLD);
+	} else {
+		max_pct = BACKDROP_OVERLAY_BLACK_MAX;
+		a = (float)BACKDROP_OVERLAY_BLACK_MAX * ((float)BACKDROP_OVERLAY_THRESHOLD - m) /
+			(float)BACKDROP_OVERLAY_THRESHOLD;
+	}
+	if (a < 0.0f) {
+		a = 0.0f;
+	} else if (a > (float)max_pct) {
+		a = (float)max_pct;
+	}
+	int pct = (int)(a + 0.5f);
+	if (pct < 0) {
+		pct = 0;
+	} else if (pct > max_pct) {
+		pct = max_pct;
+	}
+	return pct;
+}
+
+// Convert the whole-percent opacity to 0..255 with integer rounding half up:
+// a255 = (a_pct * 255 + 50) / 100, clamped to 0..255 (white max 64, black 38).
+static int backdrop_overlay_alpha255(float lum) {
+	int pct = backdrop_overlay_alpha_pct(lum);
+	int a = (pct * 255 + 50) / 100;
+	if (a < 0) {
+		a = 0;
+	} else if (a > 255) {
+		a = 255;
+	}
+	return a;
 }
 
 // Mean WCAG relative luminance of RGB888 pixels, sampled every fourth pixel
@@ -196,19 +257,38 @@ static float luminance_of_rgb888(const uint8_t *rgb, int w, int h) {
 	return count ? (float)(sum / count) : -1.0f;
 }
 
-// Integer 8% compositing, no floating drift:
-//   white: (92 * v + 8 * 255 + 50) / 100
-//   black: (92 * v + 50) / 100
-static uint8_t backdrop_overlay_channel(uint8_t v, bool white) {
-	unsigned scaled = (unsigned)v * (100 - BACKDROP_OVERLAY_OPA) + (white ? 255u * BACKDROP_OVERLAY_OPA : 0u);
-	return (uint8_t)((scaled + 50u) / 100u);
+// Integer compositing with a in 0..255 and rounding to nearest (+127):
+//   white: c' = c + ((255 - c) * a + 127) / 255
+//   black: c' = (c * (255 - a) + 127) / 255
+static uint8_t backdrop_overlay_channel(uint8_t c, int a, bool white) {
+	if (a <= 0) {
+		return c;
+	}
+	if (a > 255) {
+		a = 255;
+	}
+	unsigned v;
+	if (white) {
+		v = (unsigned)c + ((unsigned)(255 - c) * (unsigned)a + 127u) / 255u;
+	} else {
+		v = ((unsigned)c * (unsigned)(255 - a) + 127u) / 255u;
+	}
+	if (v > 255u) {
+		v = 255u;
+	}
+	return (uint8_t)v;
 }
 
 static void apply_backdrop_overlay(uint8_t *rgb, int w, int h) {
 	size_t pixels = (size_t)w * (size_t)h;
-	bool white = backdrop_overlay_white(luminance_of_rgb888(rgb, w, h));
+	float lum = luminance_of_rgb888(rgb, w, h);
+	bool white = backdrop_overlay_white(lum);
+	int a = backdrop_overlay_alpha255(lum);
+	if (a <= 0) {
+		return;
+	}
 	for (size_t i = 0; i < pixels * 3; i++) {
-		rgb[i] = backdrop_overlay_channel(rgb[i], white);
+		rgb[i] = backdrop_overlay_channel(rgb[i], a, white);
 	}
 }
 

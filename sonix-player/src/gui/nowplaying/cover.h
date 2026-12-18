@@ -261,8 +261,10 @@ void cover_set_backdrop_light(bool light);
 // Backdrop brightness in percent (0..100, default 42), saved as
 // [ui] player_backdrop_dim. In the dark path higher = brighter / less
 // darkened; 100 leaves the picture untouched. The player backdrop uses the
-// dark treatment. The same value participates in the R13 8% contrast overlay
-// threshold (>= 66% picks a white wash, else a black veil; see cover.c).
+// dark treatment. The same value participates in the R13 stepped contrast
+// overlay: m = max(luminance%, slider); m >= 66% picks a white wash ramping
+// 0% at 66 to 25% at 100, else a black veil ramping 0% at 66 to 15% at 0
+// (see cover.c).
 int cover_backdrop_dim(void);
 void cover_set_backdrop_dim(int pct);
 
