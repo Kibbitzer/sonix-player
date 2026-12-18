@@ -890,25 +890,34 @@ static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool fro
 	// only thing anybody sees.
 	bool flip = !from_bottom && !backdrop_upright;
 
-	// The whole cover, stretched to fill the backdrop box edge to edge
-	// (mirrored for the controls panel, upright behind the Studio sleeve):
-	// not centre-cropped and not aspect-preserving like the sleeve, so a
-	// box whose aspect differs from the sleeve's distorts the picture --
-	// plainly visible at blur 0. That trade-off is accepted over the
-	// centre crop it replaced, which showed only the middle band of the
-	// sleeve -- starting at its middle, zoomed, offset by half, and
-	// losing the borders. Visual validation of the stretch on the device
-	// is still pending. The screensaver strip is the exception: it sits
-	// over the picture itself, so it keeps the bottom band, unflipped, as
-	// the continuation of the part it covers.
+	// Three framings, each preserving the sleeve's shape (no stretch):
+	//
+	// - controls panel (below the square sleeve): the mirror of the sleeve
+	//   across the seam between them. Same X, Y inverted, same scale: the
+	//   bottom band of the square sleeve crop that is still visible under the
+	//   panel, reflected upwards. It is the bottom band of the *displayed*
+	//   square crop (the sleeve's centre crop on non-square sources), not a
+	//   centre band and not the whole picture squeezed into the panel.
+	// - full-screen upright (Studio/lyrics, sleeve on top): the full picture
+	//   centre-cropped to the screen's aspect, filling it edge to edge.
+	// - screensaver strip (from_bottom): the bottom band of the picture,
+	//   unflipped, as the continuation of the part it covers.
 	crop_t crop;
 	if (from_bottom) {
 		crop = crop_to_aspect(src->w, src->h, box_w, box_h);
 		crop.y = src->h - crop.h; // the band the block will be drawn over
 		if (crop.y < 0)
 			crop.y = 0;
+	} else if (backdrop_upright) {
+		crop = crop_to_aspect(src->w, src->h, box_w, box_h);
 	} else {
-		crop = (crop_t){0, 0, src->w, src->h};
+		crop_t square = crop_to_aspect(src->w, src->h, 1, 1);
+		int64_t band_h = (int64_t)square.w * box_h / box_w;
+		if (band_h < 1)
+			band_h = 1;
+		if (band_h > square.h)
+			band_h = square.h;
+		crop = (crop_t){square.x, square.y + square.h - (int)band_h, square.w, (int)band_h};
 	}
 
 	int small_w = box_w / BACKDROP_SCALE_DIVISOR;
@@ -1809,10 +1818,10 @@ bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image
 		return false;
 	}
 	raw_image_t whole_img = {.pixels = rgb, .w = w, .h = h};
-	// The whole cover, centred in the box, as in make_backdrop(): a centre
-	// crop to the box's aspect zoomed the middle of the sleeve and offset
-	// it against the cover on screen.
-	crop_t whole = {0, 0, w, h};
+	// Centre crop to the box aspect, as in make_backdrop() for a full-screen
+	// upright backdrop: aspect preserved, full coverage, centred on the
+	// sleeve. Stretching the whole square into a tall screen distorts it.
+	crop_t whole = crop_to_aspect(w, h, out_w, out_h);
 	int small_w = out_w / BACKDROP_SCALE_DIVISOR;
 	int small_h = out_h / BACKDROP_SCALE_DIVISOR;
 	if (small_w < 2) {

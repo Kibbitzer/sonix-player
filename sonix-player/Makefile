@@ -275,7 +275,7 @@ TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=buil
 			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
-.PHONY: all host target clean compile_commands.json test-backdrop-ink
+.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment
 
 all: host compile_commands.json
 
@@ -297,6 +297,21 @@ $(BACKDROP_INK_TEST): build_host/test_backdrop_ink.o \
 	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
 
 build_host/test_backdrop_ink.o: tools/test_backdrop_ink.c src/gui/nowplaying/cover.c src/gui/nowplaying/cover.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# R12 item 3 backdrop geometry harness: asymmetric marker/gradient covers,
+# panel reflection and full-screen upright backdrop at 480x800/480x720,
+# blur 0/50/100, dim 0/42/100.
+BACKDROP_ALIGNMENT_TEST = build_host/test_backdrop_alignment
+test-backdrop-alignment: $(BACKDROP_ALIGNMENT_TEST)
+	./$(BACKDROP_ALIGNMENT_TEST)
+
+$(BACKDROP_ALIGNMENT_TEST): build_host/test_backdrop_alignment.o \
+		$(filter-out build_host/main.o build_host/gui/nowplaying/cover.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_backdrop_alignment.o: tools/test_backdrop_alignment.c src/gui/nowplaying/cover.c src/gui/nowplaying/cover.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
 

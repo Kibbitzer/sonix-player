@@ -133,10 +133,11 @@ void cover_prefetch_player(const char *filepath, int cover_w, int cover_h);
 // clock and the track name sit on.
 //
 // Not cover_load_player_images() with different numbers: there the blurred
-// block sits BELOW the artwork and is a mirrored centre crop of it, while here
-// it sits ON TOP of a picture that fills the whole screen, so it has to be the
-// bottom band of that same picture, blurred and the right way up. Anything
-// else reads as a second photograph laid over the first.
+// block sits BELOW the artwork and is its reflection across the seam (the
+// bottom band of the displayed square sleeve, 1:1, flipped top-to-bottom),
+// while here it sits ON TOP of a picture that fills the whole screen, so it
+// has to be the bottom band of that same picture, blurred and the right way
+// up. Anything else reads as a second photograph laid over the first.
 //
 // One decode feeds both. False when the file cannot be read or decoded, with
 // both outputs zeroed.
