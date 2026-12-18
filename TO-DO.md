@@ -164,23 +164,24 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 - **Evidência:** GDB host `sysinfo_git_commit()='a4a667e'`, About com JSON: device HiBy R1, DAC Cirrus Logic CS43131, OS 1.3.3, build 261120261333, serial R1SIM00000000; sem JSON (CWD temporário com fontes): mesmos valores, build `unknown`, commit presente. `python3 tools/check-languages.py` OK (1291 chaves), `make host` exit 0 sem warnings novos, smoke headless exit 124, `git diff --check` limpo.
 - **Pendência:** serial do device permanece real; rebuild final após o commit para o binário carregar o hash novo.
 
-## Revisão 13 — Overlay de contraste no backdrop do Now Playing (planejamento)
+## Revisão 13 — Overlay de contraste no backdrop do Now Playing
 
-- **Objetivo:** uniformizar contraste em fundos claros/escuros sem mudar o tema global. Com brilho efetivo do fundo embaçado **acima de 66%**, overlay **branco 8%** de opacidade; **abaixo**, overlay **preto 8%**.
-- **Status:** planejado; sem código nesta revisão.
-- **Arquivos-alvo (futuro):** `cover.c/.h`, `player.c/.h` (`apply_backdrop_dim`, `player_refresh_backdrop`, `apply_cover_result`), layouts do Now Playing, harness de contraste.
-- **Implementação prevista:** aplicar **após blur + dim e antes do foreground**; limiar 66% (acima branco; abaixo/igual preto); opacidades 8%. Sem varredura de imagem por frame na GUI: calcular junto do backdrop/luminância cacheada, sem alocação por frame. **Interação R10:** o overlay muda a luminância efetiva usada pela R10; reavaliar a escolha de ink preto/branco após o overlay (não sobre o valor pré-overlay).
+- **Objetivo:** uniformizar contraste em fundos claros/escuros sem mudar o tema global: limiar 66% em relação OR entre a luminância relativa WCAG do backdrop efetivo (pós-blur+dim) e o slider `[ui] player_backdrop_dim`; se qualquer um >= 66 (limite/empate = branco), overlay branco 8%; senão overlay preto 8%.
+- **Status:** concluída no host; device R1/R3PII pendente.
+- **Arquivos:** `sonix-player/src/gui/nowplaying/cover.c/.h`, `player.c` (comentários), `tools/test_backdrop_ink.c`, `tools/test_backdrop_alignment.c`.
+- **Implementação:** em `cover.c`, após `apply_backdrop_dim()` e antes de `pack_rgb565_dithered()`/cache de luminância: `apply_backdrop_overlay()` escolhe branco por `luminance_of_rgb888() >= 0.66f || cover_backdrop_dim() >= 66` e compõe inteiro por canal `(92*v + 8*255 + 50)/100` (branco) ou `(92*v + 50)/100` (preto), sem float/drift. Aplicado em `make_backdrop()` (exceto `from_bottom`, faixa do screensaver) e `cover_blur_fill()` (lyrics/VU), cobrindo Standard/Alternative/Waveform/Studio/lyrics; Metro continua sem backdrop e mantém o fallback do tema. `store_image_luminance()` já roda depois do pack, então o cache em `cover_image_t` e a escolha R10 (`player_ink_select`/`lyrics_backdrop_ink`) passam a usar a luminância pós-overlay; sem varredura nem alloc por frame na GUI. O slider já plumba por `cover_set_backdrop_dim()` + `player_refresh_backdrop()` (release) e o cache existente.
+- **Evidência:** harness `make test-backdrop-ink` OK (480x800/480x720, bloco e tela cheia): tabela OR completa 65/66/67 × 0/65/66/67/100 (luma 65+slider 67 → branco; luma 67+slider 0 → branco; 65+65 → preto; 66+66 → branco), composição exata 100→preto 92/branco 112, 0→0/20, 255→235/255, e2e `v=200`: dim42 pixel 74 (preto, L=0.0672, ink `ffffff`), dim66 pixel 140 (branco, L=0.2565, ink `000000`), dim100 pixel 206 (branco, L=0.6029, ink `000000`). Contraste pós-overlay ≥4.5 texto / ≥3 ícones em todos os casos; 4 quedas leves registradas (dark dim66 19.80→17.76, dark dim100 19.03→17.24, medium dim66 7.57→6.67, light dim100 18.43→18.26), todas ainda >4.5. Acento preservado mantém exceções já documentadas da R10 em fundo médio (<3:1). GDB host 480x800: dark dim42 L=0.0000 pixel `0000` ink `ffffff`; medium dim100 L=0.2565 pixel `8c51` (140,138,140) ink `000000`; light dim100 L=0.8632 pixel `ef7d` (239,239,239) ink `000000`; light dim42 L=0.1006 pixel `5acb` (90,89,90) ink `ffffff`. `test-backdrop-alignment` 483/483 (overlay modelado; screensaver strip sem overlay). Gates: `make host -j$(nproc)` exit 0 sem warnings; smoke headless exit 124; `git diff --check` limpo; sem INIs tocados.
 
 ### Critérios de aceite
 
-- [ ] Overlay branco 8% acima de 66% e preto 8% abaixo, aplicado após blur+dim e antes do foreground, somente no backdrop do Now Playing; tema global inalterado.
-- [ ] Escolha de ink da R10 reavaliada após o overlay; sem varredura de imagem por frame na GUI.
-- [ ] Métricas antes/depois (capas claras/escuras/médias, brilho 0/42/100, 480x800/480x720): texto ≥4.5:1, ícones ≥3:1, acento validado (preservado ou exceção documentada).
-- [ ] Sem regressão de blur/backdrop/acento/Metro, R7/R8/R9/R10/R12; `make host` exit 0 sem warnings novos; smoke headless exit 124; `git diff --check`; commits no branch atual sem push.
+- [x] Overlay branco 8% com OR >= 66 (luminância efetiva ou slider, empate branco) e preto 8% abaixo, aplicado após blur+dim e antes do foreground, somente no backdrop do Now Playing; tema global inalterado.
+- [x] Escolha de ink da R10 reavaliada após o overlay (cache de luminância pós-overlay); sem varredura de imagem por frame na GUI.
+- [x] Métricas antes/depois (capas claras/escuras/médias, brilho 0/42/66/100, 480x800/480x720): texto ≥4.5:1, ícones ≥3:1, acento validado (preservado ou exceção documentada).
+- [x] Sem regressão de blur/backdrop/acento/Metro, R7/R8/R9/R10/R12; `make host` exit 0 sem warnings novos; smoke headless exit 124; `git diff --check`; commits no branch atual sem push.
+- [ ] Device R1/R3PII: validar visualmente o overlay nos dois painéis e layouts (Standard/Alternative/Waveform/Studio/lyrics), Metro sem backdrop, e o contraste do acento em fundo médio.
 
 ### Pendências VERIFICAR
 
-- 66% em luminância relativa WCAG vs percepção visual (ajuste do limiar após teste visual).
-- Interação do overlay com o acento (slider/knob/play) e eventual validação/ajuste.
-- Aplicação em lyrics, Studio e Metro (backdrop próprio/ausente).
-- Device R1/R3PII: contraste e visual do overlay nos dois painéis e layouts.
+- Device R1/R3PII: validar limiar 66% em luminância relativa WCAG vs percepção visual e o visual do overlay (branco/preto 8%) nos dois painéis e layouts (inclui lyrics/Studio; Metro sem backdrop).
+- Device R1/R3PII: confirmar atualização ao vivo no release do slider de brilho/blur e troca de capa/tema/layout, e contraste do acento (slider/knob/play).
+- 66% escolhido por decisão do usuário (@242) com OR do slider; limiar pode ser ajustado após teste visual.
