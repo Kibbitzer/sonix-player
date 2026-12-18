@@ -9,10 +9,15 @@ For each device folder under sonix-packer/assets/*/usr/resource/sonix/language:
   - no language file may have keys that English.ini lacks (stale/typo keys)
   - no file may define the same key twice or leave a value empty
   - every placeholder (%s, %d, ...) in a translation must match English
-Also checks that every tr("key") used in the C source exists in English.ini.
-Indirect keys are checked too: literals passed to the UI helpers that hand
-their text to tr() (settingsrow_*, menu_row, gui_notify_popup, confirm_notice)
-and key-like literals in GUI key arrays.
+  - a UI key translation must not be the key itself (foo = foo)
+Also checks the host mirror (sonix-player/usr/resource/sonix/language) against
+R1 when it is present.
+Also checks that every UI key used in the C source exists in English.ini and
+resolves to a non-empty, non-key value in every language. Extraction covers
+direct tr("key"), literals anywhere inside tr(...) expressions, literals
+passed to the UI helpers that hand their text to tr() (settingsrow_*,
+make_view_choice, menu_row, gui_notify_popup, confirm_notice), key arrays
+(label tables) and the known struct key tables.
 
 Exits non-zero if anything is wrong.
 """
@@ -23,12 +28,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LANG_DIRS = sorted(ROOT.glob("sonix-packer/assets/*/usr/resource/sonix/language"))
+MIRROR_DIR = ROOT / "sonix-player" / "usr" / "resource" / "sonix" / "language"
 SRC = ROOT / "sonix-player" / "src"
+GUI = SRC / "gui"
 REFERENCE = "English.ini"
 PLACEHOLDER = re.compile(r"%[-+#0]*\d*(?:\.\d+)?(?:hh|h|ll|l|z)?[diouxXcsfeEgGp%]")
 
 # UI helpers whose literal argument is a translation key (the helper or one of
 # its callees passes it through tr()). Indexes are the key argument positions.
+# settingsrow_pill_text is absent on purpose: it writes its text as it stands.
 UI_KEY_FUNCS = {
     "settingsrow_title": (2,),
     "settingsrow_page": (2,),
@@ -41,21 +49,37 @@ UI_KEY_FUNCS = {
     "settingsrow_toggle_pills": (1,),
     "settingsrow_pills": (1,),
     "settingsrow_pill": (1,),
-    "settingsrow_pill_text": (1,),
     "settingsrow_toggle_duration": (1,),
     "menu_row": (1,),
     "play_menu_row": (1,),
+    "make_view_choice": (1,),
     "gui_notify_popup": (0,),
     "confirm_notice": (0, 1),
 }
 KEY_LITERAL = re.compile(r"^[a-z][a-z0-9_]*$")
-# Key-like literals in GUI key arrays (e.g. PALETTE_NAMES, ORIENT_NAMES).
+# English words whose tag happens to be the word itself.
+IDENTICAL_OK = {"none"}
+# Key-like literals in GUI key tables (e.g. PALETTE_NAMES, ORIENT_NAMES).
 KEY_ARRAY = re.compile(
-    r"const\s+char\s*\*const\s+[A-Z][A-Z0-9_]*(?:_NAMES|_KEYS|_TAGS|_LABELS|_TITLES)"
-    r"\s*(?:\[[^\]]*\])?\s*=\s*\{([^}]*)\}",
+    r"const\s+char\s*\*const\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*=\s*\{([^}]*)\}",
     re.S,
 )
+KEY_ARRAY_NAME = re.compile(
+    r"^(?:[A-Z][A-Z0-9_]*_(?:NAMES|KEYS|TAGS|LABELS|TITLES|OPTIONS)|NAMES|button_tag)$"
+)
+# Key tables outside the GUI that the GUI settings pages read through helpers.
+EXTRA_KEY_ARRAYS = {
+    ("system/input/keymap.c", "KEYMAP_ACTION_NAMES"),
+    ("system/audio/eq.c", "mseb_band_name"),
+}
 ARRAY_KEY_LITERAL = re.compile(r'"([a-z][a-z0-9]*(?:_[a-z0-9]+)+)"')
+SCALAR_KEY = re.compile(
+    r'const\s+char\s*\*const\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*"([a-z][a-z0-9_]*)"'
+)
+STRUCT_KEY_TABLES = re.compile(
+    r"\b(?:SCREEN_OFF|AUTO_OFF|TIMEZONES)\s*\[[^\]]*\]\s*=\s*\{(.*?)\n\};", re.S
+)
+TILES_LABEL = re.compile(r'\{\s*"[^"]*"\s*,\s*\{\s*"([a-z][a-z0-9_]*)"\s*,')
 
 
 def parse(path):
@@ -135,10 +159,65 @@ def call_literal_args(text, func, indexes):
     return found
 
 
+def tr_expression_keys(text):
+    # Every key-like literal inside a tr(...) call, including ternaries and
+    # string constants expanded by the preprocessor, not just tr("key").
+    found = set()
+    for m in re.finditer(r"\btr\s*\(", text):
+        i, depth, instr, start = m.end(), 1, None, m.end()
+        while i < len(text) and depth:
+            ch = text[i]
+            if instr:
+                if ch == "\\":
+                    i += 1
+                elif ch == instr:
+                    instr = None
+            else:
+                if ch in "\"'":
+                    instr = ch
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+            i += 1
+        if depth:
+            continue
+        for lit in re.findall(r'"([A-Za-z0-9_]+)"', text[start : i - 1]):
+            if KEY_LITERAL.match(lit):
+                found.add(lit)
+    return found
+
+
 def indirect_keys(text):
     found = set()
     for func, indexes in UI_KEY_FUNCS.items():
         found |= call_literal_args(text, func, indexes)
+    return found
+
+
+def source_keys(c, text):
+    found = tr_expression_keys(text) | indirect_keys(text)
+    try:
+        rel = c.relative_to(SRC).as_posix()
+    except ValueError:
+        rel = ""
+    in_gui = GUI in c.parents
+    for m in KEY_ARRAY.finditer(text):
+        name = m.group(1)
+        if in_gui and KEY_ARRAY_NAME.match(name):
+            found |= set(ARRAY_KEY_LITERAL.findall(m.group(2)))
+        elif (rel, name) in EXTRA_KEY_ARRAYS:
+            found |= set(ARRAY_KEY_LITERAL.findall(m.group(2)))
+    if in_gui:
+        for lit in SCALAR_KEY.findall(text):
+            if KEY_LITERAL.match(lit):
+                found.add(lit)
+        for m in STRUCT_KEY_TABLES.finditer(text):
+            found |= set(ARRAY_KEY_LITERAL.findall(m.group(1)))
+        if rel == "gui/library/music.c":
+            for lit in TILES_LABEL.findall(text):
+                if KEY_LITERAL.match(lit):
+                    found.add(lit)
     return found
 
 
@@ -154,16 +233,27 @@ def main():
         print("no language folders found")
         return 1
 
+    used = set()
+    for c in list(SRC.rglob("*.c")) + list(SRC.rglob("*.h")):
+        used |= source_keys(c, c.read_text(encoding="utf-8", errors="replace"))
+
     english_keys = set()
+    english_by_device = {}
     for d in LANG_DIRS:
         device = d.parts[-5]
         ref, ref_dupes, ref_empties = parse(d / REFERENCE)
         english_keys |= ref.keys()
+        english_by_device[device] = set(ref.keys())
         print(f"[{device}] {len(ref)} keys in {REFERENCE}")
         for k, n in ref_dupes:
             err(f"{REFERENCE}:{n}: duplicate key '{k}'")
         for k, n in ref_empties:
             err(f"{REFERENCE}:{n}: empty value for '{k}'")
+        # Runtime harness: every used UI key must resolve in the reference to
+        # something other than its own tag.
+        for k in sorted(used):
+            if k in ref and ref[k] == k and k not in IDENTICAL_OK:
+                err(f"{REFERENCE}: value equals key for '{k}'")
 
         for f in sorted(d.glob("*.ini")):
             if f.name == REFERENCE:
@@ -173,7 +263,8 @@ def main():
             extra = sorted(keys.keys() - ref.keys())
             bad_fmt = [k for k in ref.keys() & keys.keys()
                        if sorted(PLACEHOLDER.findall(ref[k])) != sorted(PLACEHOLDER.findall(keys[k]))]
-            if not (missing or extra or dupes or empties or bad_fmt):
+            same_key = sorted(k for k in used if k in keys and keys[k] == k and k not in IDENTICAL_OK)
+            if not (missing or extra or dupes or empties or bad_fmt or same_key):
                 continue
             print(f" {f.name}:")
             for k in missing:
@@ -186,23 +277,42 @@ def main():
                 err(f"line {n}: empty value for '{k}'")
             for k in sorted(bad_fmt):
                 err(f"placeholders differ from English: {k}")
+            for k in same_key:
+                err(f"value equals key: {k}")
 
-    # Keys used in code that no English file defines: direct tr("key"),
-    # UI helper literal keys, and key-like literals in GUI key arrays.
-    used = set()
-    for c in list(SRC.rglob("*.c")) + list(SRC.rglob("*.h")):
-        text = c.read_text(encoding="utf-8", errors="replace")
-        used |= set(re.findall(r'\btr\("([A-Za-z0-9_]+)"\)', text))
-        used |= indirect_keys(text)
-        if (SRC / "gui") in c.parents:
-            for m in KEY_ARRAY.finditer(text):
-                used |= set(ARRAY_KEY_LITERAL.findall(m.group(1)))
+    if len(english_by_device) > 1:
+        names = list(english_by_device)
+        base = english_by_device[names[0]]
+        for other in names[1:]:
+            if english_by_device[other] != base:
+                for k in sorted(base - english_by_device[other]):
+                    err(f"key '{k}' in {names[0]} {REFERENCE} missing in {other}")
+                for k in sorted(english_by_device[other] - base):
+                    err(f"key '{k}' in {other} {REFERENCE} missing in {names[0]}")
+
+    # Keys used in code that no English file defines.
     undefined = sorted(used - english_keys)
     if undefined:
         print(" source:")
         for k in undefined:
             err(f'key "{k}" has no entry in {REFERENCE}')
 
+    # The host simulator mirror must stay byte-identical to R1 when present.
+    r1 = next((d for d in LANG_DIRS if d.parts[-5] == "R1"), None)
+    if MIRROR_DIR.is_dir() and r1 is not None:
+        expected = sorted(p.name for p in r1.glob("*.ini"))
+        actual = sorted(p.name for p in MIRROR_DIR.glob("*.ini"))
+        for name in sorted(set(expected) - set(actual)):
+            err(f"[host] missing {name}")
+        for name in sorted(set(actual) - set(expected)):
+            err(f"[host] unexpected {name}")
+        for name in sorted(set(expected) & set(actual)):
+            if (MIRROR_DIR / name).read_bytes() != (r1 / name).read_bytes():
+                err(f"[host] {name} differs from R1")
+        print(f"[host] {len(actual)} files mirror R1")
+
+    print(f"runtime UI keys: {len(used)} keys across {len(LANG_DIRS)} devices x "
+          f"{len(list(LANG_DIRS[0].glob('*.ini')))} languages")
     print("OK" if not errors else f"{errors} problem(s)")
     return 1 if errors else 0
 
