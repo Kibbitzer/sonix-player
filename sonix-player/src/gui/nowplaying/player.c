@@ -4283,16 +4283,20 @@ static void cover_fx_snapback(void) {
 
 // The arrival slide, shared by a committed swipe's late decode and by a
 // button/auto step (no swipe pending): one animation, one duration, one
-// easing drives the sleeve in from dir * COVER_FX_IN_PX, the incoming
-// backdrop page in from dir * backdrop_w and the outgoing backdrop page
-// out to -dir * backdrop_w, so sleeve and backdrop pages are adjacent at
-// every progress value and land in the same frame. With no backdrop
-// arrival pending (same picture, no artwork, gestures off) it is exactly
-// the old sleeve-only slide. The caller has already assigned the new
-// picture to current_backdrop; while the arrival runs the canonical
-// surfaces keep showing the held one (backdrop_fx_active), and
+// easing and one pixel displacement drive the sleeve in from
+// dir * COVER_FX_IN_PX and both backdrop pages with it -- the incoming
+// page from the same dir * COVER_FX_IN_PX, the outgoing held page under
+// it out to -dir * COVER_FX_IN_PX -- so the backdrop's leading edge stays
+// on the sleeve's edge at every progress value and both land in the same
+// frame. The held backdrop underneath still covers the whole box while
+// the incoming page travels, so no strip of panel colour is exposed.
+// With no backdrop arrival pending (same picture, no artwork, gestures
+// off) it is exactly the old sleeve-only slide. The caller has already
+// assigned the new picture to current_backdrop; while the arrival runs the
+// canonical surfaces keep showing the held one (backdrop_fx_active), and
 // cover_fx_done() commits them at the end of the slide.
 static void cover_fx_slide_in(bool has_cover, int dir) {
+	const int32_t slide_from = dir * COVER_FX_IN_PX;
 	bool arrival = backdrop_fx_active && held_backdrop.pixels && current_backdrop.pixels &&
 				   !metro_layout_now();
 	cover_fx_reset_all();
@@ -4316,7 +4320,7 @@ static void cover_fx_slide_in(bool has_cover, int dir) {
 		if (bd) {
 			lv_image_set_src(bd, &current_backdrop.dsc);
 			lv_obj_set_style_opa(bd, LV_OPA_COVER, 0);
-			cover_fx_apply(bd, dir * backdrop_w);
+			cover_fx_apply(bd, slide_from);
 			lv_obj_set_hidden(bd, false);
 			if (layout_studio_now && studio_bg) {
 				lv_obj_move_to_index(bd, lv_obj_get_index(studio_bg) + 1);
@@ -4337,9 +4341,8 @@ static void cover_fx_slide_in(bool has_cover, int dir) {
 		}
 		return;
 	}
-	cover_fx_apply(target, dir * COVER_FX_IN_PX);
-	cover_fx_start3(target, 0, NULL, 0, bd, 0, bd_old, bd_old ? -dir * backdrop_w : 0, COVER_FX_IN_MS,
-					false);
+	cover_fx_apply(target, slide_from);
+	cover_fx_start3(target, 0, NULL, 0, bd, 0, bd_old, bd_old ? -slide_from : 0, COVER_FX_IN_MS, false);
 }
 
 static void cover_fx_land(bool has_cover) {
