@@ -217,12 +217,9 @@ static bool album_collect_cb(const char *name, const char *path, const char *art
 	return true;
 }
 
+// Same contract as run_dual_job: called with lock held, drops it for the
+// library walk and returns with it held by nobody, like every job here.
 static void run_album_job(void) {
-	pthread_mutex_lock(&lock);
-	if (!album_job.pending || album_job.running) {
-		pthread_mutex_unlock(&lock);
-		return;
-	}
 	uint32_t generation = album_job.generation;
 	album_job.pending = false;
 	album_job.running = true;
