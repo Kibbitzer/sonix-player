@@ -155,7 +155,7 @@ static int clamp_cols(int value) {
 	return value;
 }
 
-bool screensavergrid_get_enabled(void) { return config_get_bool("screen", "screensaver_covers", true); }
+bool screensavergrid_get_enabled(void) { return config_get_bool("screen", "screensaver_covers", false); }
 
 void screensavergrid_set_enabled(bool on) {
 	config_set_bool("screen", "screensaver_covers", on);

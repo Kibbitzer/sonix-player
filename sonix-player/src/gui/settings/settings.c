@@ -386,6 +386,12 @@ static void build_screen_page(gui_config_t *cfg) {
 	// card's own Screensaver folder.
 	settingsrow_toggle_pills(container, "screensaver", screensaver_toggle_cb, &screensaver_switch,
 							 &screensaver_pills);
+	lv_obj_t *screensaver_note = lv_label_create(container);
+	lv_label_set_long_mode(screensaver_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(screensaver_note, lv_pct(100));
+	lv_obj_add_style(screensaver_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(screensaver_note, &font_ui_22, 0);
+	lv_label_set_text(screensaver_note, tr("screensaver_note"));
 	screensaver_album_pill =
 		settingsrow_pill(screensaver_pills, "screensaver_source_album", SCREENSAVER_SOURCE_ALBUM, screensaver_source_cb);
 	screensaver_images_pill =
@@ -395,6 +401,12 @@ static void build_screen_page(gui_config_t *cfg) {
 	// The charger-only cover grid: its own switch, and how many columns wide
 	// it is laid out. The columns card is hidden while the grid is off.
 	settingsrow_toggle(container, "screensaver_covers", &covers_switch, covers_toggle_cb);
+	lv_obj_t *covers_note = lv_label_create(container);
+	lv_label_set_long_mode(covers_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(covers_note, lv_pct(100));
+	lv_obj_add_style(covers_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(covers_note, &font_ui_22, 0);
+	lv_label_set_text(covers_note, tr("screensaver_covers_note"));
 	covers_cols_card = settingsrow_pills(container, "screensaver_covers_cols", &covers_cols_pills);
 	for (int i = 0; i < 4; i++) {
 		static const char *labels[4] = {"2", "3", "4", "5"};

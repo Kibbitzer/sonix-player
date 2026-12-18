@@ -12,7 +12,7 @@
 // touch or key. Off unless [screen] screensaver_covers says otherwise.
 void screensavergrid_init(gui_config_t *cfg);
 
-// Config-backed on/off ("screen"/"screensaver_covers", default on) and the
+// Config-backed on/off ("screen"/"screensaver_covers", default off) and the
 // grid's width in columns (2..5, clamped; default 3). Used by Settings > Display.
 bool screensavergrid_get_enabled(void);
 void screensavergrid_set_enabled(bool on);
