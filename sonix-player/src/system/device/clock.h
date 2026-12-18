@@ -13,8 +13,10 @@
 // player records that they did, and it puts the value back into the RTC so the
 // next boot starts from the right place.
 
-// True once a time has been set (now or in an earlier session). Until then the
-// status bar shows no clock rather than a wrong one.
+// True once a usable time is known: set by the user or the network, or
+// restored at boot from the RTC, the saved last-seen value or a plausible
+// system clock. Until then the status bar shows no clock rather than a wrong
+// one.
 bool clock_is_set(void);
 
 // Reads the saved state and, if the system clock came up obviously wrong,

@@ -680,6 +680,24 @@ void clock_init(void) {
 		}
 	}
 
+	// A plausible time from the RTC, the saved last-seen value or the system
+	// clock is usable even when no earlier session wrote "configured": the
+	// host always has one, and a device whose kernel restored the RTC has one
+	// too. Without this the status bar showed "--:--" and the first-boot clock
+	// panel asked for the time on every start although the time was valid.
+	bool save = false;
+	if (!clock_set_flag) {
+		clock_set_flag = true;
+		config_set_bool("clock", "configured", true);
+		save = true;
+	}
+	if (remembered < CLOCK_PLAUSIBLE_FROM) {
+		config_set_int("clock", "last_seen", (long)best);
+		save = true;
+	}
+	if (save) {
+		config_save();
+	}
 	mark_reference(best);
 }
 
