@@ -1041,7 +1041,8 @@ static void ink_pair_for_luminance(float lum, lv_color_t *ink, lv_color_t *secon
 }
 
 // Chooses the ink from the backdrop actually on show: black or white by the
-// greater WCAG contrast with its effective luminance (post blur and dim).
+// greater WCAG contrast with its effective luminance (post blur, dim and the
+// R13 contrast overlay; the overlay's luminance cache is stored in cover.c).
 // No backdrop -- Metro layout, placeholder, before the decode -- leaves the
 // tokens off, and the page keeps its theme / light over-cover colours.
 static void player_ink_select(void) {

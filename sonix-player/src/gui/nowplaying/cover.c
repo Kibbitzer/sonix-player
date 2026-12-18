@@ -160,6 +160,58 @@ static void apply_backdrop_dim(uint8_t *rgb, size_t pixels) {
 	}
 }
 
+// R13 contrast overlay: an 8% white wash over a light effective backdrop
+// (or a high brightness setting), an 8% black veil otherwise. The choice is
+// the OR of the effective WCAG relative luminance of the blurred+dimmed
+// backdrop and the [ui] player_backdrop_dim slider, both at 66% or above;
+// the boundary itself picks white. Applied to the backdrop pixels after blur
+// and dim, before the R10 ink is chosen from the cached post-overlay
+// luminance (see store_image_luminance()).
+#define BACKDROP_OVERLAY_THRESHOLD 66
+#define BACKDROP_OVERLAY_LUMA_MIN 0.66f
+#define BACKDROP_OVERLAY_OPA 8
+
+static bool backdrop_overlay_white(float lum) {
+	return lum >= BACKDROP_OVERLAY_LUMA_MIN || cover_backdrop_dim() >= BACKDROP_OVERLAY_THRESHOLD;
+}
+
+// Mean WCAG relative luminance of RGB888 pixels, sampled every fourth pixel
+// each way like luminance_of_rgb565() below. Used before packing, on the
+// blurred and dimmed image, so the overlay decision sees the backdrop that
+// will actually be displayed.
+static float luminance_of_rgb888(const uint8_t *rgb, int w, int h) {
+	if (!rgb || w <= 0 || h <= 0) {
+		return -1.0f;
+	}
+	double sum = 0.0;
+	unsigned count = 0;
+	for (int y = 0; y < h; y += 4) {
+		const uint8_t *row = rgb + (size_t)y * (size_t)w * 3;
+		for (int x = 0; x < w; x += 4) {
+			const uint8_t *p = row + (size_t)x * 3;
+			sum += cover_relative_luminance(((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2]);
+			count++;
+		}
+	}
+	return count ? (float)(sum / count) : -1.0f;
+}
+
+// Integer 8% compositing, no floating drift:
+//   white: (92 * v + 8 * 255 + 50) / 100
+//   black: (92 * v + 50) / 100
+static uint8_t backdrop_overlay_channel(uint8_t v, bool white) {
+	unsigned scaled = (unsigned)v * (100 - BACKDROP_OVERLAY_OPA) + (white ? 255u * BACKDROP_OVERLAY_OPA : 0u);
+	return (uint8_t)((scaled + 50u) / 100u);
+}
+
+static void apply_backdrop_overlay(uint8_t *rgb, int w, int h) {
+	size_t pixels = (size_t)w * (size_t)h;
+	bool white = backdrop_overlay_white(luminance_of_rgb888(rgb, w, h));
+	for (size_t i = 0; i < pixels * 3; i++) {
+		rgb[i] = backdrop_overlay_channel(rgb[i], white);
+	}
+}
+
 // ---------------------------------------------------------------------------
 // raw (decoded, RGB888) images
 // ---------------------------------------------------------------------------
@@ -949,6 +1001,11 @@ static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool fro
 		return false;
 
 	apply_backdrop_dim(rgb, (size_t)box_w * (size_t)box_h);
+	// Screensaver strip (from_bottom) is not the Now Playing backdrop and keeps
+	// its own dim treatment; every player backdrop gets the R13 overlay.
+	if (!from_bottom) {
+		apply_backdrop_overlay(rgb, box_w, box_h);
+	}
 
 	bool ok = pack_rgb565_dithered(rgb, box_w, box_h, out);
 	free(rgb);
@@ -1855,6 +1912,7 @@ bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image
 	}
 
 	apply_backdrop_dim(big, (size_t)out_w * (size_t)out_h);
+	apply_backdrop_overlay(big, out_w, out_h);
 
 	bool ok = pack_rgb565_dithered(big, out_w, out_h, out);
 	free(big);

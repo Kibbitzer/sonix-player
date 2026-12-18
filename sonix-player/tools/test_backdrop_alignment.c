@@ -152,16 +152,39 @@ static void fill_gradient(raw_image_t *raw, int w, int h) {
 	}
 }
 
+// R13 overlay: the harness tests dim 0/42/100. With the slider at 0 or 42 the
+// OR threshold is not met by the slider and the dimmed backdrop is well below
+// 66% luminance, so the black 8% veil applies; at 100 the slider alone forces
+// the white 8% wash. Same integer blend as cover.c's apply_backdrop_overlay().
+static int overlay_channel(int v, bool overlay, int dim) {
+	if (!overlay) {
+		return v;
+	}
+	bool white = dim >= 66;
+	unsigned scaled = (unsigned)v * 92u + (white ? 255u * 8u : 0u);
+	return (int)((scaled + 50u) / 100u);
+}
+
 static void check_rgb(const cover_image_t *img, const char *tag, int x, int y, int er, int eg, int eb,
-					  int tol, int dim) {
+					  int tol, int dim, bool overlay) {
 	int r, g, b;
 	get_rgb(img, x, y, &r, &g, &b);
-	int sr = dim >= 100 ? er : er * dim / 100;
-	int sg = dim >= 100 ? eg : eg * dim / 100;
-	int sb = dim >= 100 ? eb : eb * dim / 100;
-	CHECK(channel_diff(r, sr) <= tol && channel_diff(g, sg) <= tol && channel_diff(b, sb) <= tol,
+	int sr = overlay_channel(dim >= 100 ? er : er * dim / 100, overlay, dim);
+	int sg = overlay_channel(dim >= 100 ? eg : eg * dim / 100, overlay, dim);
+	int sb = overlay_channel(dim >= 100 ? eb : eb * dim / 100, overlay, dim);
+	// The backdrop is packed with the same ordered dither as cover.c; apply
+	// that 565 quantisation to the expected pixel so the tolerance only has to
+	// cover resampling/blur, not the 5/6-bit channel step.
+	int offset = BAYER4[y & 3][x & 3];
+	uint16_t packed = rgb_to_rgb565(dither_channel(sr, offset), dither_channel(sg, offset),
+									dither_channel(sb, offset));
+	unsigned r5 = (packed >> 11) & 0x1F, g6 = (packed >> 5) & 0x3F, b5 = packed & 0x1F;
+	int qr = (int)((r5 << 3) | (r5 >> 2));
+	int qg = (int)((g6 << 2) | (g6 >> 4));
+	int qb = (int)((b5 << 3) | (b5 >> 2));
+	CHECK(channel_diff(r, qr) <= tol && channel_diff(g, qg) <= tol && channel_diff(b, qb) <= tol,
 		  "%s (%d,%d) dim %d: got %02x rgb(%d,%d,%d) want rgb(%d,%d,%d) tol %d", tag, x, y, dim,
-		  pixel565(img, x, y), r, g, b, sr, sg, sb, tol);
+		  pixel565(img, x, y), r, g, b, qr, qg, qb, tol);
 }
 
 static void build_cover_from_raw(const raw_image_t *raw, cover_image_t *cover) {
@@ -211,7 +234,7 @@ static void test_panel_markers(int panel_w, int panel_h, int blur, int dim) {
 				continue;
 			int er, eg, eb;
 			marker_at(x, 479 - y, &er, &eg, &eb);
-			check_rgb(&out, tag, x, y, er, eg, eb, tol, dim);
+			check_rgb(&out, tag, x, y, er, eg, eb, tol, dim, true);
 		}
 	}
 	// Corners: bottom band of the sleeve, reflected.
@@ -219,7 +242,7 @@ static void test_panel_markers(int panel_w, int panel_h, int blur, int dim) {
 	for (int i = 0; i < 4; i++) {
 		int er, eg, eb;
 		marker_at(pts[i][0], 479 - pts[i][1], &er, &eg, &eb);
-		check_rgb(&out, tag, pts[i][0], pts[i][1], er, eg, eb, tol + (blur ? 14 : 0), dim);
+		check_rgb(&out, tag, pts[i][0], pts[i][1], er, eg, eb, tol + (blur ? 14 : 0), dim, true);
 	}
 
 	if (blur == 0 && dim == 100) {
@@ -356,7 +379,7 @@ static void test_panel_gradient(int panel_w, int panel_h) {
 						int er, eg, eb;
 						// Reflection: source (x, 479-y) for a 480x480 sleeve.
 						gradient_at(x, 479 - y, 480, 480, &er, &eg, &eb);
-						check_rgb(&out, tag, x, y, er, eg, eb, tol, dims[di]);
+						check_rgb(&out, tag, x, y, er, eg, eb, tol, dims[di], true);
 					}
 				}
 			}
@@ -422,7 +445,7 @@ static void test_panel_nonsquare(int panel_w, int panel_h) {
 				int sy = (int)lroundf((float)(479 - y) * 400.0f / 480.0f);
 				int er, eg, eb;
 				gradient_at(sx, sy, 600, 400, &er, &eg, &eb);
-				check_rgb(&out, "panel nonsquare", x, y, er, eg, eb, 16, 100);
+				check_rgb(&out, "panel nonsquare", x, y, er, eg, eb, 16, 100, true);
 			}
 		}
 		cover_free(&out);
@@ -467,7 +490,7 @@ static void test_full_geometry(int screen_h) {
 					sy = 479;
 				int er, eg, eb;
 				gradient_at(sx, sy, 480, 480, &er, &eg, &eb);
-				check_rgb(&out, tag, x, y, er, eg, eb, tol, 100);
+				check_rgb(&out, tag, x, y, er, eg, eb, tol, 100, true);
 			}
 		}
 		cover_free(&out);
@@ -506,7 +529,7 @@ static void test_full_geometry(int screen_h) {
 					sy = 479;
 				int er, eg, eb;
 				gradient_at(sx, sy, 480, 480, &er, &eg, &eb);
-				check_rgb(&out, tag, x, y, er, eg, eb, tol, 100);
+				check_rgb(&out, tag, x, y, er, eg, eb, tol, 100, true);
 			}
 		}
 		cover_free(&out);
@@ -550,7 +573,7 @@ static void test_full_markers(int screen_h, int blur) {
 			sy = 479;
 		int er, eg, eb;
 		marker_at(sx, sy, &er, &eg, &eb);
-		check_rgb(&out, tag, x, y, er, eg, eb, tol, 100);
+		check_rgb(&out, tag, x, y, er, eg, eb, tol, 100, true);
 	}
 	// Upright: top of backdrop must be row 0, not row 3 (flipped would show
 	// magenta/cyan at the top).
@@ -575,7 +598,7 @@ static void test_screensaver_bottom(void) {
 				int er, eg, eb;
 				// crop_to_aspect(480,480 -> 480x120) = bottom 120 rows (y 360..480), 1:1.
 				gradient_at(x, 360 + y, 480, 480, &er, &eg, &eb);
-				check_rgb(&out, "screensaver bottom", x, y, er, eg, eb, 14, 100);
+				check_rgb(&out, "screensaver bottom", x, y, er, eg, eb, 14, 100, false);
 			}
 		}
 		cover_free(&out);
