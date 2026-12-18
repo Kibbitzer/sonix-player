@@ -160,3 +160,24 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 - **Diagnóstico dos "—":** não é regressão de código (`sysinfo.c` intacto desde `04680a1`). No host os valores vêm de `usr/resource/sonix/components/system-info.json`, arquivo **untracked** presente só na árvore de código: fora dela o app nem inicia (faltam fontes), e com resources parciais tudo vira "—". Serial sempre veio do efuse (`/proc/jz/efuse/efuse_chip_id`), inexistente no host — por isso "Serial" era "—" mesmo com o JSON presente.
 - **Evidência:** GDB host `sysinfo_git_commit()='a4a667e'`, About com JSON: device HiBy R1, DAC Cirrus Logic CS43131, OS 1.3.3, build 261120261333, serial R1SIM00000000; sem JSON (CWD temporário com fontes): mesmos valores, build `unknown`, commit presente. `python3 tools/check-languages.py` OK (1291 chaves), `make host` exit 0 sem warnings novos, smoke headless exit 124, `git diff --check` limpo.
 - **Pendência:** serial do device permanece real; rebuild final após o commit para o binário carregar o hash novo.
+
+## Revisão 13 — Overlay de contraste no backdrop do Now Playing (planejamento)
+
+- **Objetivo:** uniformizar contraste em fundos claros/escuros sem mudar o tema global. Com brilho efetivo do fundo embaçado **acima de 66%**, overlay **branco 8%** de opacidade; **abaixo**, overlay **preto 8%**.
+- **Status:** planejado; sem código nesta revisão.
+- **Arquivos-alvo (futuro):** `cover.c/.h`, `player.c/.h` (`apply_backdrop_dim`, `player_refresh_backdrop`, `apply_cover_result`), layouts do Now Playing, harness de contraste.
+- **Implementação prevista:** aplicar **após blur + dim e antes do foreground**; limiar 66% (acima branco; abaixo/igual preto); opacidades 8%. Sem varredura de imagem por frame na GUI: calcular junto do backdrop/luminância cacheada, sem alocação por frame. **Interação R10:** o overlay muda a luminância efetiva usada pela R10; reavaliar a escolha de ink preto/branco após o overlay (não sobre o valor pré-overlay).
+
+### Critérios de aceite
+
+- [ ] Overlay branco 8% acima de 66% e preto 8% abaixo, aplicado após blur+dim e antes do foreground, somente no backdrop do Now Playing; tema global inalterado.
+- [ ] Escolha de ink da R10 reavaliada após o overlay; sem varredura de imagem por frame na GUI.
+- [ ] Métricas antes/depois (capas claras/escuras/médias, brilho 0/42/100, 480x800/480x720): texto ≥4.5:1, ícones ≥3:1, acento validado (preservado ou exceção documentada).
+- [ ] Sem regressão de blur/backdrop/acento/Metro, R7/R8/R9/R10/R12; `make host` exit 0 sem warnings novos; smoke headless exit 124; `git diff --check`; commits no branch atual sem push.
+
+### Pendências VERIFICAR
+
+- 66% em luminância relativa WCAG vs percepção visual (ajuste do limiar após teste visual).
+- Interação do overlay com o acento (slider/knob/play) e eventual validação/ajuste.
+- Aplicação em lyrics, Studio e Metro (backdrop próprio/ausente).
+- Device R1/R3PII: contraste e visual do overlay nos dois painéis e layouts.
