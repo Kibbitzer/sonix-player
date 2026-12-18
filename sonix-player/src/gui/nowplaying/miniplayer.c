@@ -7,16 +7,12 @@
 #include "src/gui/flappybird/flappybird.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/gearboy/gearboyplay.h"
-#include "src/gui/gearboy/gearboysettings.h"
-#include "src/gui/gba/gbaplay.h"
+#include "src/gui/library/medialist.h"
 #include "src/gui/library/imageview.h"
 #include "src/gui/library/textview.h"
 #include "src/gui/ebook/ebookreader.h"
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/shell/volume_overlay.h"
-#include "src/gui/audio/peqpage.h"
-#include "src/gui/settings/musicsettings.h"
-#include "src/gui/nowplaying/trackmenu.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/settings/language.h"
 #include "src/gui/settings/screensaver.h"
@@ -113,14 +109,11 @@ static bool blocked(void) {
 		return true;
 	}
 	lv_obj_t *active = lv_screen_active();
-	if (active == musicsettings_screen || active == musicsettings_eq_screen() || active == musicsettings_mseb_screen() ||
-		active == musicsettings_fade_screen() || active == musicsettings_playback_screen() || active == peqpage_screen() ||
-		active == queue_screen || active == details_screen || active == sleep_screen) {
-		return true;
-	}
-	return active == gearboyplay_screen || active == gearboysettings_screen || active == gbaplay_screen ||
-		   active == flappybird_screen || active == imageview_screen || active == textview_screen ||
-		   active == ebookreader_screen;
+	// The bar belongs on the track lists only -- album, playlist and artist
+	// tracks all live on medialist_tracks_screen. Home, the music menu, name
+	// lists, the artist's album list, the playlist browser and every other
+	// page keep it hidden.
+	return active != medialist_tracks_screen;
 }
 
 // Average colour of the RGB565 backdrop, sampled sparsely. Used only to pick a
