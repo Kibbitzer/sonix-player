@@ -126,6 +126,8 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 - **Status:** bloqueado (aguarda confirmação do usuário)
 - **Arquivos-alvo:** topbar/relógio, `cover.c` (`make_backdrop`, `cover_blur_fill`, `backdrop_dim`), pipeline de renderização do backdrop, layouts, Settings ▸ Screen/Display.
 - **Commits de referência:** principal `metro-theme-cover-control-centre` = `3430c184924c678d72f830c36b54b2348429c076`; worktree GBA `gba-gpsp-skeleton` = `7a6b65d427ed7b7c87b58ed32ef33a0e29748a71`
+- **Item 3 (backdrop) — host concluído; device pendente:** `make_backdrop` agora reflete a banda inferior do recorte quadrado exibido da capa em torno da emenda (mesmo X, Y invertido, escala 1:1, centro alinhado, cobertura total, sem esticamento) no painel de controles (Standard/Alternative/Waveform); no full-screen upright (Studio/letras) faz centre-crop preservando aspecto; a faixa inferior do screensaver permanece sem flip. `cover_blur_fill` voltou a centre-cropar por aspecto. Harness `tools/test_backdrop_alignment.c` + alvo `make test-backdrop-alignment`: capa sintética 480x480 assimétrica (blocos 4x2 e gradiente R=x/G=y), 480x800 (painel 480x320) e 480x720 (painel 480x240), blur 0/50/100, dim 0/42/100, caminhos fresh/cache/não-quadrado e `cover_blur_fill`; **483/483 checks OK** (antes da correção: 265/510 falhas, incluindo desalinhamento de borda/esticamento). Largura de transição blur 0/50/100 = 2/42/80 px (480x800) e 2/42/78 px (480x720); R10 `make test-backdrop-ink` continua OK. `make host -j$(nproc)` exit 0 sem warnings, smoke headless exit 124, `git diff --check` limpo.
+- **Pergunta exata ao usuário (semântica do espelho):** o backdrop do painel deve ser a reflexão vertical da capa abaixo da emenda (inverte Y, mantém X; implementado) ou um espelho esquerda-direita (inverte X, mantém Y)?
 
 ### Critérios de aceite (após confirmação)
 
@@ -138,7 +140,8 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 
 - Causa exata do `--:--` (código da topbar vs ambiente do host/device, RTC/timezone).
 - Origem exata da lockscreen e configuração existente; confirmar com o usuário em qual tela/gesto ela surgiu.
-- Semântica visual desejada do "espelho" do backdrop (alinhamento/reflexão/recorte) e causa do desalinhamento residual nos commits atuais.
+- Semântica visual desejada do "espelho" do backdrop: confirmar com o usuário se é reflexão vertical abaixo da capa (inverte Y, mantém X; implementado/verificado no host) ou espelho esquerda-direita (inverte X, mantém Y).
+- Backdrop item 3: validar visualmente no device R1/R3PII (480x800/480x720, tema claro/escuro, Standard/Alternative/Waveform/Studio/lyrics) e confirmar que a reflexão/recorte atende; sem alocação full-screen extra por frame (memória inalterada).
 
 ## Extra — Commit do git no About e valores simulados no host (pedido atual)
 
