@@ -275,7 +275,7 @@ TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=buil
 			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
-.PHONY: all host target clean compile_commands.json
+.PHONY: all host target clean compile_commands.json test-backdrop-ink
 
 all: host compile_commands.json
 
@@ -284,6 +284,21 @@ host: $(HOST_BIN) compile_commands.json
 $(HOST_BIN): $(HOST_OBJS)
 	$(HOST_LD) -o $@ $(HOST_OBJS) $(HOST_LDFLAGS)
 	@echo "Host build complete: Run './$(HOST_BIN)' to start the simulator."
+
+# R10 backdrop luminance/ink unit harness. It includes cover.c (so cover.o is
+# left out) and supplies its own main() (so main.o is left out), linking the
+# rest of the host objects as they are.
+BACKDROP_INK_TEST = build_host/test_backdrop_ink
+test-backdrop-ink: $(BACKDROP_INK_TEST)
+	./$(BACKDROP_INK_TEST)
+
+$(BACKDROP_INK_TEST): build_host/test_backdrop_ink.o \
+		$(filter-out build_host/main.o build_host/gui/nowplaying/cover.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_backdrop_ink.o: tools/test_backdrop_ink.c src/gui/nowplaying/cover.c src/gui/nowplaying/cover.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
 
 # The key that opens streaming-keys.bin (src/system/streaming/streamkeys.h),
 # kept outside git and compiled into streamkeys.c. The header is rewritten only
