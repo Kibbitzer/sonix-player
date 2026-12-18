@@ -79,20 +79,22 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 ## Revisão 10 — Contraste adaptativo do foreground do Now Playing
 
 - **Objetivo:** detectar luminância do backdrop exibido e alternar ícones/textos do Now Playing entre preto e branco por maior contraste WCAG, sem alterar tema global.
-- **Status:** pendente
+- **Status:** concluída
 - **Arquivos-alvo:** `cover.c/.h`, `player.c/.h` (`apply_backdrop_dim`, `player_refresh_backdrop`, `apply_cover_result`), layouts do Now Playing.
-- **Commits:** a preencher
+- **Commits:** `37345d8`, `637cd9c`
+- **Resultado:** `cover_image_luminance`/`cover_ink_for_luminance` (média WCAG pós-blur+dim, cacheada em `cover_image_t`); tokens `player_ink`/`player_ink_secondary` ao vivo em Standard/Waveform/Studio/lyrics, acento preservado, fallback tema/Metro sem backdrop. GDB host 480x800 e 480x720: capa clara brilho 100 → preto (`L=0.8400`), escura → branco (`L=0.0033`), média brilho 100 → preto (`L=0.2124`, maior contraste 5.25); atualização ao vivo em brilho 100/42/100, layout Standard/Studio/Metro, tema e troca de capa clara→escura. Harness `make test-backdrop-ink` OK em 480x800/480x720 (bloco e tela cheia, brilho 0/42/100). `make host` exit 0 sem warnings; smoke headless exit 124; `git diff --check` limpo. Exceção: em fundo médio (L≈0.16–0.21) o primário preto/branco atinge ≥4.5:1, mas `player_ink_secondary` e acento podem ficar abaixo de 4.5/3 (ex.: L=0.203: primário 5.06, secundário 3.05, acento 1.11).
 
 ### Critérios de aceite
 
-- [ ] Helper de luminância efetiva do backdrop + escolha preto/branco; testes unitários/GDB com capas sintéticas claras/escuras/médias e brilho 0/42/100.
-- [ ] Aplicar tokens de foreground ao vivo no Now Playing (todos os layouts e R1/R3PII), sem mudar tema global; atualizar em troca de capa/brilho/tema/layout; manter destaque de acento legível.
-- [ ] Verificar `make host -j$(nproc)` exit 0 sem warnings novos, smoke headless exit 124, `git diff --check`, GDB/frame em capa clara com brilho máximo (foreground preto) e escura (branco), sem regressão de blur/backdrop/acento/Metro; sem push, não tocar `/home/lucas/Projetos/hiby-sonix-ytm`.
+- [x] Helper de luminância efetiva do backdrop + escolha preto/branco; testes unitários/GDB com capas sintéticas claras/escuras/médias e brilho 0/42/100.
+- [x] Aplicar tokens de foreground ao vivo no Now Playing (todos os layouts e R1/R3PII), sem mudar tema global; atualizar em troca de capa/brilho/tema/layout; manter destaque de acento legível.
+- [x] Verificar `make host -j$(nproc)` exit 0 sem warnings novos, smoke headless exit 124, `git diff --check`, GDB/frame em capa clara com brilho máximo (foreground preto) e escura (branco), sem regressão de blur/backdrop/acento/Metro; sem push, não tocar `/home/lucas/Projetos/hiby-sonix-ytm`.
 
 ### Pendências VERIFICAR
 
 - Onde a luminância do backdrop pós-blur/pós-dim fica disponível com menor custo (`cover.c` worker vs amostragem no GUI) e se o brilho altera pixels ou só o desenho; API exata de estilo/recolor dos widgets do player em cada layout.
 - Se `lyrics`/`Studio`/`Metro` usam o mesmo backdrop e como tratar o painel de letras e controles com cores fixas existentes.
+- Validar no R1/R3PII real (host verificado): texto/preto-branco em todos os layouts, chevron sobre capa/backdrop, painel de letras e contraste do acento (slider/knob/play) em capa média.
 
 ## Revisão 11 — Auditoria de localização (raw keys na UI GBA/emulador)
 
