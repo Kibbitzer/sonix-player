@@ -2,7 +2,13 @@
 // ink it selects. Includes cover.c to reach the static backdrop builders and
 // exercises them on synthetic solid light, dark, medium and near-crossover
 // covers at brightness 0/42/100, for the controls block and full-screen shapes
-// of 480x800 and 480x720 panels.
+// of 480x800 and 480x720 panels. It checks the primary and secondary ink
+// helpers and measures the accent's contrast (documented exception when <3:1;
+// the accent itself is never changed).
+//
+// Limitation: `player_backdrop_ink` and the widget token application live in
+// player.c and need the GUI; the harness does not link player.c. Those are
+// covered by GDB on the host binary, not here.
 //
 // Built and run with `make test-backdrop-ink`.
 
@@ -33,6 +39,7 @@ void display_wake_begin(void *disp) { (void)disp; }
 void display_wake_end(void *disp) { (void)disp; }
 
 static int failures;
+static int accent_exceptions;
 
 #define CHECK(cond, ...)                                                                                               \
 	do {                                                                                                               \
@@ -106,22 +113,33 @@ static void check_image(const char *shape, int w, int h, const synth_t *s, int d
 	float best = on_black >= on_white ? on_black : on_white;
 	uint32_t expect = on_black >= on_white ? 0x000000u : 0xFFFFFFu;
 	float chosen = contrast_on_luminance(ink, lum);
-	float secondary = contrast_on_luminance(ink == 0x000000u ? 0x333333u : 0xC8C8C8u, lum);
+	uint32_t dim_candidate = ink == 0x000000u ? 0x333333u : 0xC8C8C8u;
+	float dim_contrast = contrast_on_luminance(dim_candidate, lum);
+	uint32_t expect_secondary = dim_contrast >= 4.5f ? dim_candidate : ink;
+	uint32_t secondary_ink = cover_secondary_ink_for_luminance(lum, ink);
+	float secondary = contrast_on_luminance(secondary_ink, lum);
 	uint32_t accent = cover_accent_normalize(0x0078D7u);
 	float accent_c = accent ? contrast_on_luminance(accent, lum) : 0.0f;
 
 	printf("%-13s %4dx%-4d %-12s dim=%3d lum=%.4f ink=%06x contrast=%.2f (best %.2f) "
-		   "secondary=%.2f accent=%.2f\n",
-		   shape, w, h, s->name, dim, lum, ink, chosen, best, secondary, accent_c);
+		   "sec=%06x contrast=%.2f accent=%06x contrast=%.2f\n",
+		   shape, w, h, s->name, dim, lum, ink, chosen, best, secondary_ink, secondary, accent, accent_c);
 
 	CHECK(out->has_luminance, "%s %s dim %d: luminance not cached", shape, s->name, dim);
 	CHECK(fabsf(out->luminance - lum) < 1e-6f, "%s %s dim %d: cached luminance mismatch", shape, s->name, dim);
 	CHECK(ink == expect, "%s %s dim %d: ink %06x not max contrast (%06x)", shape, s->name, dim, ink, expect);
 	CHECK(chosen >= best - 1e-3f, "%s %s dim %d: chosen contrast %.3f below best %.3f", shape, s->name, dim, chosen, best);
 	CHECK(best >= 4.5f, "%s %s dim %d: primary contrast %.2f below 4.5", shape, s->name, dim, best);
-	if (chosen < 4.5f || secondary < 4.5f || accent_c < 3.0f) {
-		printf("  EXCEPTION %s %s dim=%d: primary=%.2f secondary=%.2f accent=%.2f on L=%.4f\n", shape, s->name, dim,
-			   chosen, secondary, accent_c, lum);
+	CHECK(chosen >= 4.5f, "%s %s dim %d: chosen primary contrast %.2f below 4.5", shape, s->name, dim, chosen);
+	CHECK(secondary_ink == expect_secondary, "%s %s dim %d: secondary %06x want %06x (L=%.4f)", shape, s->name, dim,
+		  secondary_ink, expect_secondary, lum);
+	CHECK(secondary >= 4.5f, "%s %s dim %d: secondary contrast %.2f below 4.5 (ink %06x on L=%.4f)", shape, s->name,
+		  dim, secondary, secondary_ink, lum);
+	if (accent_c < 3.0f) {
+		printf("  ACCENT_EXCEPTION %s %s dim=%d: accent=%06x contrast=%.2f <3.0 on L=%.4f "
+			   "(accent kept unchanged)\n",
+			   shape, s->name, dim, accent, accent_c, lum);
+		accent_exceptions++;
 	}
 }
 
@@ -144,6 +162,19 @@ static void check_unit_helpers(void) {
 				  cover_ink_for_luminance(cover_relative_luminance(samples[i])),
 			  "accent foreground disagrees with ink helper for %06x", samples[i]);
 	}
+
+	// Secondary ink keeps the dimmer grey when it holds >=4.5:1, and falls
+	// back to the primary ink when it would not.
+	CHECK(cover_secondary_ink_for_luminance(0.9f, 0x000000u) == 0x333333u,
+		  "black ink on white surface should keep #333 secondary");
+	CHECK(cover_secondary_ink_for_luminance(0.0f, 0xFFFFFFu) == 0xC8C8C8u,
+		  "white ink on black surface should keep #CCCCCC secondary");
+	CHECK(cover_secondary_ink_for_luminance(0.1792f, 0x000000u) == 0x000000u,
+		  "black ink near crossover should fall back to primary");
+	CHECK(cover_secondary_ink_for_luminance(0.1210f, 0xFFFFFFu) == 0xFFFFFFu,
+		  "white ink on 0.121 surface should fall back to primary");
+	CHECK(cover_secondary_ink_for_luminance(0.2124f, 0x000000u) == 0x000000u,
+		  "black ink on 0.212 surface should fall back to primary");
 }
 
 static void run_shape_bar(const char *shape, int panel_w, int panel_h) {
@@ -207,6 +238,7 @@ static void check_expectations(void) {
 		{"dark", 16, 16, 16, 0, 0xFFFFFFu},
 		{"medium", 128, 128, 128, 100, 0x000000u},
 		{"medium", 128, 128, 128, 42, 0xFFFFFFu},
+		{"medium", 128, 128, 128, 0, 0xFFFFFFu},
 	};
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		raw_image_t raw;
@@ -220,6 +252,10 @@ static void check_expectations(void) {
 			uint32_t ink = cover_ink_for_luminance(lum);
 			CHECK(ink == cases[i].expect, "expectation %s dim %d: ink %06x want %06x", cases[i].name,
 				  cases[i].dim, ink, cases[i].expect);
+			uint32_t sec = cover_secondary_ink_for_luminance(lum, ink);
+			float sec_c = contrast_on_luminance(sec, lum);
+			CHECK(sec_c >= 4.5f, "expectation %s dim %d: secondary %06x contrast %.2f below 4.5",
+				  cases[i].name, cases[i].dim, sec, sec_c);
 			cover_free(&out);
 		}
 		free(raw.pixels);
@@ -237,6 +273,6 @@ int main(void) {
 		fprintf(stderr, "backdrop ink: %d failure(s)\n", failures);
 		return 1;
 	}
-	printf("backdrop ink: all checks passed\n");
+	printf("backdrop ink: all checks passed (accent <3:1 exceptions documented: %d)\n", accent_exceptions);
 	return 0;
 }

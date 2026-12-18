@@ -1550,6 +1550,21 @@ uint32_t cover_ink_for_luminance(float y) {
 	return on_black >= on_white ? 0x000000u : 0xFFFFFFu;
 }
 
+static float luminance_contrast(uint32_t rgb, float base_lum) {
+	float c = cover_relative_luminance(rgb);
+	float hi = c > base_lum ? c : base_lum;
+	float lo = c > base_lum ? base_lum : c;
+	return (hi + 0.05f) / (lo + 0.05f);
+}
+
+uint32_t cover_secondary_ink_for_luminance(float y, uint32_t ink) {
+	if (y < 0.0f) {
+		y = 0.0f;
+	}
+	uint32_t dim = ink == 0x000000u ? 0x333333u : 0xC8C8C8u;
+	return luminance_contrast(dim, y) >= 4.5f ? dim : ink;
+}
+
 uint32_t cover_accent_foreground(uint32_t rgb) {
 	return cover_ink_for_luminance(cover_relative_luminance(rgb));
 }

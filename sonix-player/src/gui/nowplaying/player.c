@@ -1036,7 +1036,7 @@ static void cover_show(bool have_cover) {
 static void ink_pair_for_luminance(float lum, lv_color_t *ink, lv_color_t *secondary, uint32_t *rgb) {
 	*rgb = cover_ink_for_luminance(lum);
 	*ink = lv_color_hex(*rgb);
-	*secondary = *rgb == 0x000000u ? lv_color_make(0x33, 0x33, 0x33) : lv_color_make(200, 200, 200);
+	*secondary = lv_color_hex(cover_secondary_ink_for_luminance(lum, *rgb));
 }
 
 // Chooses the ink from the backdrop actually on show: black or white by the

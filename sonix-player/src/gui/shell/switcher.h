@@ -46,8 +46,9 @@ void back_btn_player_mode(bool in_player);
 // says so to whatever lines up with it.
 void back_btn_player_below_bar(bool below);
 
-// True while the open player shows a loaded cover: the chevron sits on the
-// always-dark artwork backdrop, so it goes white regardless of the theme.
+// True while the open player shows a loaded cover: the chevron sits over the
+// artwork/backdrop and takes the over-cover ink (white until the player hands
+// over the adaptive one).
 void back_btn_over_cover(bool over_cover);
 
 // The colour the chevron wears while over a cover, as 0xRRGGBB; white by

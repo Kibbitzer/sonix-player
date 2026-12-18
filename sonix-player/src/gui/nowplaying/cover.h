@@ -214,6 +214,13 @@ float cover_image_luminance(const cover_image_t *img);
 // ~0.179: a lighter surface gets black ink, a darker one white.
 uint32_t cover_ink_for_luminance(float lum);
 
+// The dimmer supporting ink for a surface of relative luminance `lum`, given
+// the primary `ink` from cover_ink_for_luminance(): #333333 on black ink and
+// #CCCCCC on white. When that dimmer colour would fall below 4.5:1 against
+// the surface, the primary ink is returned instead so supporting text stays
+// readable; the hierarchy is kept only when it is safe.
+uint32_t cover_secondary_ink_for_luminance(float lum, uint32_t ink);
+
 // Puts a derived colour in usable accent shape: HSV saturation at least ~0.55
 // (raising chroma around the same hue), relative luminance normalised to
 // ~0.179 -- the value whose WCAG contrast is maximally even against black

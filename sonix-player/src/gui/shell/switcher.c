@@ -27,7 +27,8 @@ static lv_obj_t *back_btn;
 static lv_obj_t *back_btn_icon;
 
 // Chevron colour state: white only when it sits over the player's dark
-// artwork backdrop (see back_btn_over_cover / back_btn_player_mode).
+// artwork backdrop (see back_btn_over_cover / back_btn_over_cover_ink /
+// back_btn_player_mode).
 static bool chevron_in_player;
 static bool chevron_over_cover;
 static uint32_t chevron_over_cover_ink = 0xFFFFFFu;
@@ -669,10 +670,10 @@ void switch_screen_cb(lv_event_t *e) {
 	switch_screen(target_screen);
 }
 
-// The chevron sits over the artwork when the player is open with a cover
-// loaded, and the artwork backdrop is always the dark treatment, so there it
-// must be light regardless of the theme. Both halves of that condition are
-// tracked, because either can change while the other holds.
+// The chevron sits over the artwork/backdrop when the player is open with a
+// cover loaded: white by default, or the adaptive ink the player hands over
+// with back_btn_over_cover_ink(). Both halves of that condition are tracked,
+// because either can change while the other holds.
 static void chevron_apply_color(void) {
 	if (!back_btn_icon) {
 		return;
