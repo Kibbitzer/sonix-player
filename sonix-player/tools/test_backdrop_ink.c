@@ -95,6 +95,24 @@ static void set_dim(int pct) {
 	backdrop_dim_loaded = true;
 }
 
+// Harness-side single-value wrappers over the production m-based helpers
+// (cover.c snapshots the slider once inside apply_backdrop_overlay()).
+static float backdrop_overlay_m(float lum) {
+	return backdrop_overlay_m_with(lum, cover_backdrop_dim());
+}
+
+static bool backdrop_overlay_white(float lum) {
+	return backdrop_overlay_white_m(backdrop_overlay_m(lum));
+}
+
+static int backdrop_overlay_alpha_pct(float lum) {
+	return backdrop_overlay_alpha_pct_m(backdrop_overlay_m(lum));
+}
+
+static int backdrop_overlay_alpha255(float lum) {
+	return backdrop_overlay_alpha255_from_pct(backdrop_overlay_alpha_pct(lum));
+}
+
 typedef struct {
 	const char *name;
 	unsigned r, g, b;

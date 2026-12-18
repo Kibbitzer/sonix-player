@@ -175,12 +175,13 @@ static void apply_backdrop_dim(uint8_t *rgb, size_t pixels) {
 #define BACKDROP_OVERLAY_WHITE_MAX 25
 #define BACKDROP_OVERLAY_BLACK_MAX 15
 
-// Effective brightness percent used for the colour and ramp: the larger of
-// the backdrop's relative luminance (0..1 scaled to 0..100) and the slider.
-static float backdrop_overlay_m(float lum) {
+// Effective brightness percent from one luminance and one slider snapshot:
+// the larger of the backdrop's relative luminance (0..1 scaled to 0..100)
+// and the slider, clamped to 0..100.
+static float backdrop_overlay_m_with(float lum, int dim_pct) {
 	float luma_pct = lum * 100.0f;
-	float dim_pct = (float)cover_backdrop_dim();
-	float m = luma_pct > dim_pct ? luma_pct : dim_pct;
+	float dim = (float)dim_pct;
+	float m = luma_pct > dim ? luma_pct : dim;
 	if (m < 0.0f) {
 		m = 0.0f;
 	} else if (m > 100.0f) {
@@ -189,15 +190,15 @@ static float backdrop_overlay_m(float lum) {
 	return m;
 }
 
-static bool backdrop_overlay_white(float lum) {
-	return backdrop_overlay_m(lum) >= (float)BACKDROP_OVERLAY_THRESHOLD;
+static bool backdrop_overlay_white_m(float m) {
+	return m >= (float)BACKDROP_OVERLAY_THRESHOLD;
 }
 
-// Overlay opacity as whole percent, rounded to nearest and clamped to the
-// ramp maximum. Boundary 66 and the nearest below round to 0% (no overlay).
-static int backdrop_overlay_alpha_pct(float lum) {
-	float m = backdrop_overlay_m(lum);
-	bool white = m >= (float)BACKDROP_OVERLAY_THRESHOLD;
+// Overlay opacity as whole percent from an already-taken m, rounded to nearest
+// and clamped to the ramp maximum. Boundary 66 and the nearest below round to
+// 0% (no overlay).
+static int backdrop_overlay_alpha_pct_m(float m) {
+	bool white = backdrop_overlay_white_m(m);
 	float a;
 	int max_pct;
 	if (white) {
@@ -225,8 +226,7 @@ static int backdrop_overlay_alpha_pct(float lum) {
 
 // Convert the whole-percent opacity to 0..255 with integer rounding half up:
 // a255 = (a_pct * 255 + 50) / 100, clamped to 0..255 (white max 64, black 38).
-static int backdrop_overlay_alpha255(float lum) {
-	int pct = backdrop_overlay_alpha_pct(lum);
+static int backdrop_overlay_alpha255_from_pct(int pct) {
 	int a = (pct * 255 + 50) / 100;
 	if (a < 0) {
 		a = 0;
@@ -282,8 +282,12 @@ static uint8_t backdrop_overlay_channel(uint8_t c, int a, bool white) {
 static void apply_backdrop_overlay(uint8_t *rgb, int w, int h) {
 	size_t pixels = (size_t)w * (size_t)h;
 	float lum = luminance_of_rgb888(rgb, w, h);
-	bool white = backdrop_overlay_white(lum);
-	int a = backdrop_overlay_alpha255(lum);
+	// Snapshot the slider once: m, colour and alpha must agree on the same
+	// value even if the setting changes while an async rebuild is running.
+	int dim_pct = cover_backdrop_dim();
+	float m = backdrop_overlay_m_with(lum, dim_pct);
+	bool white = backdrop_overlay_white_m(m);
+	int a = backdrop_overlay_alpha255_from_pct(backdrop_overlay_alpha_pct_m(m));
 	if (a <= 0) {
 		return;
 	}
