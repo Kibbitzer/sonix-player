@@ -15,6 +15,14 @@ bool gbinput_start(const gbinput_zone_t *zones, int count, void (*on_menu)(void)
 	(void)on_menu;
 	return false;
 }
+bool gbinput_start_with_keys(const gbinput_zone_t *zones, int count, void (*on_menu)(void),
+							 void (*set_keys)(uint16_t)) {
+	(void)zones;
+	(void)count;
+	(void)on_menu;
+	(void)set_keys;
+	return false;
+}
 void gbinput_stop(void) {}
 bool gbinput_active(void) { return false; }
 void gbinput_set_glass(int width, int height) {
@@ -53,6 +61,7 @@ static volatile bool active_flag;
 static gbinput_zone_t zones[MAX_ZONES];
 static int zone_count;
 static void (*menu_cb)(void);
+static void (*keys_sink)(uint16_t) = gearboy_set_keys;
 
 // The screen size raw coordinates are mapped onto, set by gbinput_set_glass().
 // Defaults to the R3 Pro II's panel. (Not panel_: PANEL_H is panel.h's guard.)
@@ -121,12 +130,31 @@ static int scale(int value, int lo, int hi, int size) {
 // Glass coordinates to screen coordinates, rotation included. The rotation has
 // to be applied by hand because lv_evdev_set_calibration() only does it for
 // LVGL, which is not in this path: without it, on a flipped screen the D-pad
-// would answer to the A/B buttons.
+// would answer to the A/B buttons. glass_w/glass_h are the PHYSICAL panel
+// (gbaplay passes the original, unrotated resolution): raw scales onto
+// those first, then the mode transposes -- 180 inverts both axes as
+// before, 270 applies LVGL's rotate_point itself (lv_display.c:
+// logical x is the physical y, logical y is the physical width
+// minus x), the same map the core applies to indev points. Gearboy
+// never leaves 0/180, so its
+// portrait path here is untouched.
 static void to_screen(int raw_x, int raw_y, int *out_x, int *out_y) {
 	int x = scale(raw_x, abs_min_x, abs_max_x, glass_w);
 	int y = scale(raw_y, abs_min_y, abs_max_y, glass_h);
 
-	if (display_get_rotated()) {
+	if (display_get_rotation_mode() == LV_DISPLAY_ROTATION_270) {
+		int lx = y;
+		int ly = glass_w - 1 - x;
+		x = lx;
+		y = ly;
+	} else if (display_get_rotation_mode() == LV_DISPLAY_ROTATION_90) {
+		// The inverse transpose: logical x is the physical height
+		// minus y, logical y is the physical x.
+		int lx = glass_h - 1 - y;
+		int ly = x;
+		x = lx;
+		y = ly;
+	} else if (display_get_rotated()) {
 		x = glass_w - 1 - x;
 		y = glass_h - 1 - y;
 	}
@@ -354,7 +382,7 @@ static void *reader_thread(void *arg) {
 			}
 			last_mask = mask;
 
-			gearboy_set_keys((uint16_t)(mask & ~GBINPUT_KEY_MENU));
+			keys_sink((uint16_t)(mask & ~GBINPUT_KEY_MENU));
 
 			pending_count = 0;
 			pending_x = pending_y = pending_id = -1;
@@ -362,7 +390,7 @@ static void *reader_thread(void *arg) {
 	}
 
 	close(fd);
-	gearboy_set_keys(0);
+	keys_sink(0);
 	active_flag = false;
 	return NULL;
 }
@@ -399,6 +427,11 @@ static uint16_t held_mask(held_t *held, const contact_t *pending, int count) {
 }
 
 bool gbinput_start(const gbinput_zone_t *list, int count, void (*on_menu)(void)) {
+	return gbinput_start_with_keys(list, count, on_menu, gearboy_set_keys);
+}
+
+bool gbinput_start_with_keys(const gbinput_zone_t *list, int count, void (*on_menu)(void),
+							 void (*set_keys)(uint16_t)) {
 	if (active_flag) {
 		return true;
 	}
@@ -422,6 +455,7 @@ bool gbinput_start(const gbinput_zone_t *list, int count, void (*on_menu)(void))
 	memcpy(zones, list, (size_t)count * sizeof(zones[0]));
 	zone_count = count;
 	menu_cb = on_menu;
+	keys_sink = set_keys ? set_keys : gearboy_set_keys;
 
 	int fd = open(node, O_RDONLY | O_NONBLOCK);
 	if (fd < 0) {
@@ -463,7 +497,8 @@ void gbinput_stop(void) {
 	}
 	active_flag = false;
 	menu_cb = NULL;
-	gearboy_set_keys(0);
+	keys_sink(0);
+	keys_sink = gearboy_set_keys;
 	panel_touch_enable(true);
 }
 

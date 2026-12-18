@@ -55,6 +55,14 @@ void gbinput_set_glass(int width, int height);
 // LVGL. May be NULL.
 bool gbinput_start(const gbinput_zone_t *zones, int count, void (*on_menu)(void));
 
+// gbinput_start() with the key sink named by the caller: the zones carry
+// whatever mask the game uses (GB_KEY_* for Gearboy, GBA_KEY_* for the
+// Advance), and the sink applies it (gearboy_set_keys, gba_set_keys). NULL
+// falls back to gearboy_set_keys. The reader is emulator-agnostic; only the
+// sink differs, so GB and GBA share one reader instead of two copies.
+bool gbinput_start_with_keys(const gbinput_zone_t *zones, int count, void (*on_menu)(void),
+							 void (*set_keys)(uint16_t));
+
 // Hands the screen back and stops the thread. Also clears the buttons, or the
 // last direction held would stay held forever.
 void gbinput_stop(void);

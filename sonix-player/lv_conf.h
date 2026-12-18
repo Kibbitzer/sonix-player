@@ -164,6 +164,11 @@
 #ifdef HOST_BUILD
   #define LV_USE_SDL 1
   #define LV_SDL_INCLUDE_PATH <SDL2/SDL.h>
+  /* PARTIAL, not DIRECT: only the SDL flush's partial path rotates an
+   * area into the portrait texture (lv_sdl_sw.c flush_cb). DIRECT hands
+   * the logical frame straight to SDL_UpdateTexture with the portrait
+   * stride, so the 90-degree GBA landscape layout shears. */
+  #define LV_SDL_RENDER_MODE LV_DISPLAY_RENDER_MODE_PARTIAL
   #define LV_USE_LINUX_FBDEV 0
   #define LV_USE_EVDEV 0
 #else

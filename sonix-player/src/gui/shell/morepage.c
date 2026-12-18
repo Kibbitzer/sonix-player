@@ -42,7 +42,12 @@ void morepage_init(gui_config_t *cfg) {
 	// here is exactly the size of a tile there. The grid is laid out as full
 	// even with fewer entries, so the only tile sits where it would with six --
 	// top left -- instead of floating in the middle of a page of its own.
-	gridpage_build(morepage_screen, cfg, entries, (int)(sizeof(entries) / sizeof(entries[0])), 2, 3, true);
+	// GBA lives inside the Gearboy tile now (its GB|GBC|GBA pills), so
+	// this page is back to exactly the 2x3 grid; the scrolling the
+	// Music page uses stays as a safety net.
+	lv_obj_t *grid = gridpage_build(morepage_screen, cfg, entries,
+									(int)(sizeof(entries) / sizeof(entries[0])), 2, 3, true);
+	gridpage_set_scrolling(grid);
 
 	settingsrow_title(morepage_screen, cfg, "more");
 }

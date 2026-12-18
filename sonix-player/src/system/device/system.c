@@ -32,6 +32,8 @@
 #include "src/system/library/audiobookdb.h"
 #include "src/system/audio/eq.h"
 #include "src/system/remote/dlna.h"
+#include "src/gba/gbacore.h"
+#include "src/system/gba/gba.h"
 #include "src/system/gearboy/gbdb.h"
 #include "src/system/input/hookclicks.h"
 #include "src/system/input/keymap.h"
@@ -1651,6 +1653,48 @@ static void handle_key_press(const char *node, int code, bool headset) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// GBA landscape shoulders: volume up is L, next song is R
+//
+// While the GBA page is up in landscape (gba_keys_armed(), set by
+// gbaplay.c), the two case keys under the landscape player's thumbs
+// stop being volume and skip and become the game's shoulder buttons,
+// each on its own -- volume up alone is L, next alone is R, no
+// combination. Captured by kernel code, before any remapping: on the
+// R3 Pro II NEXTSONG is the upper media key, which is the "next"
+// button in the hand (see media_keys_swapped), remapping it to
+// something else must not move the game key, and the cable remote
+// (headset) is never captured. Portrait, paused, screen off, menu or
+// system overlay up: the keys are exactly what they always were.
+// ---------------------------------------------------------------------------
+// The shoulder bit a captured key carries. In rotation 90 the
+// player is held the other way up, so the case keys swap hands:
+// volume up is under the right thumb (R) and next under the left
+// (L). The release path asks the same question, so a key still
+// matches the bit it set even if the mode changed under it.
+static uint16_t gba_shoulder_for_code(int code) {
+	bool swapped = display_get_rotation_mode() == LV_DISPLAY_ROTATION_90;
+	if (code == KEY_VOLUMEUP) {
+		return swapped ? GBA_KEY_R : GBA_KEY_L;
+	}
+	if (code == KEY_NEXTSONG) {
+		return swapped ? GBA_KEY_L : GBA_KEY_R;
+	}
+	return 0;
+}
+
+static bool gba_shoulder_bit(int code, bool headset, uint16_t *bit) {
+	if (headset || !gba_keys_armed() || !gba_running() || gba_paused() || !power_screen_is_on()) {
+		return false;
+	}
+	uint16_t b = gba_shoulder_for_code(code);
+	if (!b) {
+		return false;
+	}
+	*bit = b;
+	return true;
+}
+
 // Carries out what the clicks on the cable remote's centre button added up to
 // (see hookclicks.h for why they are counted here at all).
 static void run_hook_gesture(hook_clicks_t *clicks) {
@@ -1710,6 +1754,9 @@ static void *input_thread_func(void *arg) {
 	uint32_t dbl_until = 0;
 	// The held key has already repeated its action: its release is not a click.
 	bool held_repeated = false;
+	// Shoulder bits this thread captured for the GBA (see above): while
+	// any is set the held key does not repeat, seek or defer.
+	uint16_t phys_gba_mask = 0;
 
 	for (;;) {
 		// The deadline is whatever the held key is waiting for; with nothing
@@ -1717,7 +1764,7 @@ static void *input_thread_func(void *arg) {
 		int timeout = -1;
 		uint32_t now = now_ms();
 
-		if (key_repeats_held(held, info->headset)) {
+		if (key_repeats_held(held, info->headset) && !phys_gba_mask) {
 			timeout = (int)(next_repeat > now ? next_repeat - now : 0);
 		} else if (held == KEY_POWER && !long_press_done) {
 			uint32_t due = held_since + POWER_LONG_PRESS_MS;
@@ -1771,7 +1818,7 @@ static void *input_thread_func(void *arg) {
 			bool suppressed = combo_active();
 
 			// The wait may have ended for another deadline than the held key's.
-			if (key_repeats_held(held, info->headset)) {
+			if (key_repeats_held(held, info->headset) && !phys_gba_mask) {
 				if ((int32_t)(now - next_repeat) < 0) {
 					continue;
 				}
@@ -1852,6 +1899,27 @@ static void *input_thread_func(void *arg) {
 				device_state_scrub_commit();
 			}
 
+			// GBA landscape shoulders (see gba_shoulder_bit): this key is
+			// the game's L or R now, and nothing else it might have meant
+			// -- no volume step or repeat up, no deferred skip or seek,
+			// no double-click -- may fire from it. The combination above
+			// still owns its keys when it has fired.
+			uint16_t shoulder_bit = 0;
+			if (!combo && gba_shoulder_bit(ev.code, info->headset, &shoulder_bit)) {
+				gba_phys_key(shoulder_bit, true);
+				phys_gba_mask |= shoulder_bit;
+				held = ev.code;
+				held_since = now_ms();
+				long_press_done = false;
+				deferred = false;
+				seeked = false;
+				held_repeated = false;
+				dbl_first = false;
+				dbl_code = -1;
+				override_button = KEYMAP_BTN_COUNT;
+				continue;
+			}
+
 			// A first click waiting: this press is its second click, or it
 			// was a single click after all and does its own action now.
 			bool second_click = false;
@@ -1918,6 +1986,17 @@ static void *input_thread_func(void *arg) {
 
 		if (ev.value == 0) {
 			bool combo = !info->headset && combo_release(ev.code);
+
+			// A captured shoulder coming up: its bit goes now, whatever
+			// mode the page is in by the time the finger lifts (a pause
+			// or a mode swap already cleared the mask; clearing again
+			// is harmless, and deferred/dbl_first were never set, so
+			// the release below stays a non-event).
+			uint16_t shoulder_bit = gba_shoulder_for_code(ev.code);
+			if (shoulder_bit && (phys_gba_mask & shoulder_bit)) {
+				gba_phys_key(shoulder_bit, false);
+				phys_gba_mask &= (uint16_t)~shoulder_bit;
+			}
 
 			if (ev.code == KEY_POWER && !long_press_done && !combo) {
 				// Short press: the screen toggle.

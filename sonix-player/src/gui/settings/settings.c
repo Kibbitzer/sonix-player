@@ -29,6 +29,7 @@
 #include "src/system/device/power.h"
 #include "src/system/device/screenshot.h"
 #include "src/system/device/system.h"
+#include "src/system/gba/gba.h"
 
 lv_obj_t *settings_screen;
 
@@ -178,6 +179,27 @@ static void rotate_toggle_cb(lv_event_t *e) {
 	}
 }
 
+// GBA landscape: the preference only. The rotation itself happens on
+// the GBA play page (display_set_rotation_mode replaces the 180 above
+// for as long as a game runs landscape and restores it on leaving);
+// this switch just persists it, beside rotate_180 under [screen].
+// The switch is the coarse form of the orientation enum: on means
+// landscape 270, off means portrait. The emulator settings page
+// chooses the exact mode, 270 or 90; this switch reflects either
+// as "on" and writes 270.
+static lv_obj_t *gba_land_switch;
+
+static void gba_land_toggle_cb(lv_event_t *e) {
+	(void)e;
+	bool on = lv_obj_has_state(gba_land_switch, LV_STATE_CHECKED);
+
+	gba_orientation_set(on ? GBA_ORIENT_LAND270 : GBA_ORIENT_PORTRAIT);
+
+	if (on && !display_landscape_supported()) {
+		gui_notify_popup("settings_rotation_unavailable");
+	}
+}
+
 // The lowest level offered. The stock player never writes below 5 of its
 // Blanking this panel powers its touch controller down with it, so the only
 // way back is the power key. Thirty seconds is the default; "never" is there
@@ -259,6 +281,16 @@ static void screensettings_loaded_cb(lv_event_t *e) {
 	}
 	lv_slider_set_value(brightness_slider, (int32_t)value, LV_ANIM_OFF);
 	brightness_show_value(value, max);
+
+	// The emulator settings page writes the same preference: resync
+	// from it (any landscape mode reads as on).
+	if (gba_land_switch) {
+		if (gba_orientation_get() != GBA_ORIENT_PORTRAIT) {
+			lv_obj_add_state(gba_land_switch, LV_STATE_CHECKED);
+		} else {
+			lv_obj_remove_state(gba_land_switch, LV_STATE_CHECKED);
+		}
+	}
 }
 
 // The slider's fill re-reads the palette after a theme/accent change.
@@ -375,6 +407,13 @@ static void build_screen_page(gui_config_t *cfg) {
 	settingsrow_toggle(container, "settings_rotate_screen", &rotate_switch, rotate_toggle_cb);
 	if (config_get_int("screen", "rotate_180", 0)) {
 		lv_obj_add_state(rotate_switch, LV_STATE_CHECKED);
+	}
+
+	// The GBA page sideways. The emulator settings page chooses the
+	// exact orientation; either writes the same [screen] preference.
+	settingsrow_toggle(container, "settings_gba_landscape", &gba_land_switch, gba_land_toggle_cb);
+	if (gba_orientation_get() != GBA_ORIENT_PORTRAIT) {
+		lv_obj_add_state(gba_land_switch, LV_STATE_CHECKED);
 	}
 
 	lv_obj_add_event_cb(screensettings_screen, screensettings_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
