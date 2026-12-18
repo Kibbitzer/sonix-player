@@ -50,6 +50,10 @@ void back_btn_player_below_bar(bool below);
 // always-dark artwork backdrop, so it goes white regardless of the theme.
 void back_btn_over_cover(bool over_cover);
 
+// The colour the chevron wears while over a cover, as 0xRRGGBB; white by
+// default. The player sets it from the backdrop's effective luminance.
+void back_btn_over_cover_ink(uint32_t rgb);
+
 // The chevron in `color` while `screen` is the page on screen, for a page that
 // paints itself in a colour of its own and needs the arrow to stay readable on
 // it. Pass false with the same screen to give the chevron back its theme

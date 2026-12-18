@@ -162,6 +162,12 @@ void player_restore_list(const char *const *list, int count, int start_index, bo
 const lv_image_dsc_t *player_cover_image(void);
 const lv_image_dsc_t *player_backdrop_image(void);
 
+// The ink (0x000000 or 0xFFFFFF) the Now Playing chrome is drawn in over the
+// backdrop currently shown, in *rgb. False when no backdrop is up and the
+// page keeps its theme / light over-cover colours. Cheap: the backdrop
+// carries its effective luminance from cover.c.
+bool player_backdrop_ink(uint32_t *rgb);
+
 // Registers a callback run immediately before that artwork is freed, so
 // whoever borrowed it can drop its references first. One at a time; NULL
 // clears it.

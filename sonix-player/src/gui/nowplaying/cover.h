@@ -21,6 +21,8 @@ typedef struct {
 	uint32_t tone;		 // cover_page_tone() at COVER_PAGE_LIGHT_FROM: the sleeve's colour,
 	int16_t tone_luma;	 // its brightness as a whole,
 	bool tone_light;	 // and whether a page in it is a light one
+	bool has_luminance;	 // `luminance` below is filled in
+	float luminance;	 // mean WCAG relative luminance of the displayed pixels (0..1)
 	bool has_accent;	 // `accent` below is filled in (a grey sleeve has none)
 	uint32_t accent;	 // derived highlight colour as 0xRRGGBB, clamped for use as an accent
 	uint8_t accent_method; // cover_accent_method_t `accent` was extracted with; a
@@ -200,6 +202,17 @@ uint32_t cover_accent_of(const cover_image_t *cover);
 // ratio, 1..21.
 float cover_relative_luminance(uint32_t rgb);
 float cover_contrast_ratio(uint32_t a, uint32_t b);
+
+// Mean WCAG relative luminance (0..1) of a picture's displayed pixels, or -1
+// when there is none. Backdrops keep it with them, worked out once after blur
+// and dim, so the player can choose its ink without walking the image on the
+// interface thread.
+float cover_image_luminance(const cover_image_t *img);
+
+// Black (0x000000) or white (0xFFFFFF), whichever has the greater WCAG
+// contrast with a surface of relative luminance `lum`. The crossover is
+// ~0.179: a lighter surface gets black ink, a darker one white.
+uint32_t cover_ink_for_luminance(float lum);
 
 // Puts a derived colour in usable accent shape: HSV saturation at least ~0.55
 // (raising chroma around the same hue), relative luminance normalised to

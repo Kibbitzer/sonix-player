@@ -30,6 +30,7 @@ static lv_obj_t *back_btn_icon;
 // artwork backdrop (see back_btn_over_cover / back_btn_player_mode).
 static bool chevron_in_player;
 static bool chevron_over_cover;
+static uint32_t chevron_over_cover_ink = 0xFFFFFFu;
 
 // A page painted in a colour of its own -- an album in the colours of its
 // sleeve -- and the colour the chevron takes on it so it stays readable.
@@ -677,7 +678,7 @@ static void chevron_apply_color(void) {
 		return;
 	}
 	if (chevron_in_player && chevron_over_cover) {
-		lv_obj_set_style_image_recolor(back_btn_icon, lv_color_white(), 0);
+		lv_obj_set_style_image_recolor(back_btn_icon, lv_color_hex(chevron_over_cover_ink), 0);
 		lv_obj_set_style_image_recolor_opa(back_btn_icon, LV_OPA_COVER, 0);
 	} else if (!chevron_in_player && chevron_tint_screen && chevron_page == chevron_tint_screen) {
 		lv_obj_set_style_image_recolor(back_btn_icon, chevron_tint, 0);
@@ -690,6 +691,11 @@ static void chevron_apply_color(void) {
 
 void back_btn_over_cover(bool over_cover) {
 	chevron_over_cover = over_cover;
+	chevron_apply_color();
+}
+
+void back_btn_over_cover_ink(uint32_t rgb) {
+	chevron_over_cover_ink = rgb;
 	chevron_apply_color();
 }
 

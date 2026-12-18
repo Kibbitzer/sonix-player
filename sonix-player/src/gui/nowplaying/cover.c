@@ -831,6 +831,49 @@ static bool make_scaled(const raw_image_t *src, int box_w, int box_h, cover_fit_
 	return ok;
 }
 
+// Mean WCAG relative luminance of the pixels as displayed. Sampled every
+// fourth pixel each way, as cover_mean_luma() samples it; the backdrop is
+// smooth after blurring, so the answer does not move in the last decimal.
+static float luminance_of_rgb565(const cover_image_t *img) {
+	int w = (int)img->dsc.header.w;
+	int h = (int)img->dsc.header.h;
+	int stride = (int)img->dsc.header.stride / 2;
+	if (w <= 0 || h <= 0 || stride < w) {
+		return -1.0f;
+	}
+	double sum = 0.0;
+	unsigned count = 0;
+	for (int y = 0; y < h; y += 4) {
+		const uint16_t *row = (const uint16_t *)img->pixels + (size_t)y * stride;
+		for (int x = 0; x < w; x += 4) {
+			uint16_t c = row[x];
+			unsigned r5 = (c >> 11) & 0x1F, g6 = (c >> 5) & 0x3F, b5 = c & 0x1F;
+			unsigned r = (r5 << 3) | (r5 >> 2), g = (g6 << 2) | (g6 >> 4), b = (b5 << 3) | (b5 >> 2);
+			sum += cover_relative_luminance((r << 16) | (g << 8) | b);
+			count++;
+		}
+	}
+	return count ? (float)(sum / count) : -1.0f;
+}
+
+float cover_image_luminance(const cover_image_t *img) {
+	if (!img || !img->pixels) {
+		return -1.0f;
+	}
+	if (img->has_luminance) {
+		return img->luminance;
+	}
+	return luminance_of_rgb565(img);
+}
+
+static void store_image_luminance(cover_image_t *img) {
+	float lum = luminance_of_rgb565(img);
+	if (lum >= 0.0f) {
+		img->has_luminance = true;
+		img->luminance = lum;
+	}
+}
+
 // Builds the upside-down, blurred, dimmed copy that sits behind the controls.
 // The blur is a shrink, box-blur passes, then an interpolated stretch: visually
 // a soft gaussian-like smear for a few hundred kilobytes of work.
@@ -900,6 +943,9 @@ static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool fro
 
 	bool ok = pack_rgb565_dithered(rgb, box_w, box_h, out);
 	free(rgb);
+	if (ok) {
+		store_image_luminance(out);
+	}
 	return ok;
 }
 
@@ -1495,11 +1541,17 @@ uint32_t cover_accent_normalize(uint32_t rgb) {
 	return out ? out : 0;
 }
 
-uint32_t cover_accent_foreground(uint32_t rgb) {
-	float y = cover_relative_luminance(rgb);
+uint32_t cover_ink_for_luminance(float y) {
+	if (y < 0.0f) {
+		y = 0.0f;
+	}
 	float on_black = (y + 0.05f) / 0.05f;
 	float on_white = 1.05f / (y + 0.05f);
 	return on_black >= on_white ? 0x000000u : 0xFFFFFFu;
+}
+
+uint32_t cover_accent_foreground(uint32_t rgb) {
+	return cover_ink_for_luminance(cover_relative_luminance(rgb));
 }
 
 // The extraction under one method, snapshotted by the caller: the accent
@@ -1782,6 +1834,9 @@ bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image
 
 	bool ok = pack_rgb565_dithered(big, out_w, out_h, out);
 	free(big);
+	if (ok) {
+		store_image_luminance(out);
+	}
 	return ok;
 }
 

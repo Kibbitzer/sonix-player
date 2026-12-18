@@ -76,6 +76,7 @@ static void update_fav_button(void);
 static void update_speed_button(void);
 static void update_format_label(const device_state_t *state);
 static void update_repeat_button(void);
+static const cover_image_t *player_ink_backdrop(void);
 
 // The colour the chrome on this page is drawn in: the theme's accent normally,
 // and the sleeve's own while the alternative layout is up. Everything else on
@@ -399,6 +400,16 @@ static double view_length;
 // button wears its white disc there (it has to stand out against artwork);
 // on the plain no-cover panel it is flat, like prev and next.
 static bool chrome_over_cover;
+
+// The foreground tokens of the Now Playing chrome over its blurred backdrop.
+// Chosen from the backdrop's effective luminance (see
+// cover_image_luminance()): black or white by the greater WCAG contrast.
+// `player_ink_active` is false while no backdrop is up, where callers keep
+// the theme / light over-cover colours as before.
+static bool player_ink_active;
+static uint32_t player_ink_rgb;
+static lv_color_t player_ink;
+static lv_color_t player_ink_secondary;
 
 // While a station connects, stop, previous and next are greyed out and do
 // nothing: the connection is on its way, and pulling it down or starting the
@@ -1019,6 +1030,34 @@ static void cover_show(bool have_cover) {
 	}
 }
 
+// The pair of inks for a backdrop of relative luminance `lum`: black or white
+// by the greater WCAG contrast, and the second, dimmer one for supporting
+// labels. *rgb is the chosen primary as 0xRRGGBB.
+static void ink_pair_for_luminance(float lum, lv_color_t *ink, lv_color_t *secondary, uint32_t *rgb) {
+	*rgb = cover_ink_for_luminance(lum);
+	*ink = lv_color_hex(*rgb);
+	*secondary = *rgb == 0x000000u ? lv_color_make(0x33, 0x33, 0x33) : lv_color_make(200, 200, 200);
+}
+
+// Chooses the ink from the backdrop actually on show: black or white by the
+// greater WCAG contrast with its effective luminance (post blur and dim).
+// No backdrop -- Metro layout, placeholder, before the decode -- leaves the
+// tokens off, and the page keeps its theme / light over-cover colours.
+static void player_ink_select(void) {
+	player_ink_active = false;
+	player_ink_rgb = 0;
+	const cover_image_t *bg = player_ink_backdrop();
+	if (!bg) {
+		return;
+	}
+	float lum = cover_image_luminance(bg);
+	if (lum < 0.0f) {
+		return;
+	}
+	ink_pair_for_luminance(lum, &player_ink, &player_ink_secondary, &player_ink_rgb);
+	player_ink_active = true;
+}
+
 static void set_over_cover(bool on) {
 	chrome_over_cover = on;
 	// Metro layout puts the controls on a black page whether or not a sleeve
@@ -1027,26 +1066,32 @@ static void set_over_cover(bool on) {
 	// call, what counts as a dark background behind the chrome.
 	bool metro = metro_layout_now();
 	bool light_chrome = on || metro;
+	player_ink_select();
+	bool ink = player_ink_active;
 
 	lv_obj_t *const text_objs[] = {song_title_label, elapsed_label, remaining_label};
 	lv_obj_t *const dim_objs[] = {song_artist_label, format_label, queue_position_label};
 	lv_obj_t *const icon_objs[] = {prev_icon, next_icon};
 
 	for (size_t i = 0; i < sizeof(text_objs) / sizeof(text_objs[0]); i++) {
-		if (!text_objs[i]) {
-			continue;
+		if (!text_objs[i] || (layout_alt_now && text_objs[i] == song_title_label)) {
+			continue; // the alternative layout's pills own their ink (paint_alt_tint)
 		}
-		if (light_chrome) {
+		if (ink) {
+			lv_obj_set_style_text_color(text_objs[i], player_ink, 0);
+		} else if (light_chrome) {
 			lv_obj_set_style_text_color(text_objs[i], lv_color_white(), 0);
 		} else {
 			lv_obj_remove_local_style_prop(text_objs[i], LV_STYLE_TEXT_COLOR, 0);
 		}
 	}
 	for (size_t i = 0; i < sizeof(dim_objs) / sizeof(dim_objs[0]); i++) {
-		if (!dim_objs[i]) {
+		if (!dim_objs[i] || (layout_alt_now && dim_objs[i] == song_artist_label)) {
 			continue;
 		}
-		if (light_chrome) {
+		if (ink) {
+			lv_obj_set_style_text_color(dim_objs[i], player_ink_secondary, 0);
+		} else if (light_chrome) {
 			lv_obj_set_style_text_color(dim_objs[i], lv_color_make(200, 200, 200), 0);
 		} else {
 			lv_obj_remove_local_style_prop(dim_objs[i], LV_STYLE_TEXT_COLOR, 0);
@@ -1056,7 +1101,10 @@ static void set_over_cover(bool on) {
 		if (!icon_objs[i]) {
 			continue;
 		}
-		if (light_chrome) {
+		if (ink) {
+			lv_obj_set_style_image_recolor(icon_objs[i], player_ink, 0);
+			lv_obj_set_style_image_recolor_opa(icon_objs[i], LV_OPA_COVER, 0);
+		} else if (light_chrome) {
 			lv_obj_set_style_image_recolor(icon_objs[i], lv_color_white(), 0);
 			lv_obj_set_style_image_recolor_opa(icon_objs[i], LV_OPA_COVER, 0);
 		} else {
@@ -1064,9 +1112,14 @@ static void set_over_cover(bool on) {
 			lv_obj_remove_local_style_prop(icon_objs[i], LV_STYLE_IMAGE_RECOLOR_OPA, 0);
 		}
 	}
+	if (more_btn_icon) {
+		lv_obj_set_style_image_recolor(more_btn_icon, ink ? player_ink : lv_color_make(150, 150, 150), 0);
+		lv_obj_set_style_image_recolor_opa(more_btn_icon, LV_OPA_COVER, 0);
+	}
 
-	// The disc: white over artwork and in the dark theme, where white reads
-	// as the brightest thing on screen. The one case it has to go dark is the
+	// The disc: the adaptive ink over a backdrop, else white over artwork and
+	// in the dark theme, where white reads as the brightest thing on screen.
+	// The one case it has to go dark is the
 	// light theme with no cover -- a white disc on a near-white panel is
 	// invisible. Metro layout is the other dark case: a white disc is exactly
 	// the overlay Metro does not draw, so there the disc is the flat grey of
@@ -1078,9 +1131,10 @@ static void set_over_cover(bool on) {
 	// set directly, as changing the registered radius would lose it.
 	if (play_btn) {
 		bool white_disc = !metro && (on || theme()->dark);
-		lv_color_t disc = metro ? lv_color_make(43, 43, 43)
-								: white_disc ? lv_color_white()
-											 : theme()->surface_pressed;
+		lv_color_t disc = ink ? player_ink
+							: metro ? lv_color_make(43, 43, 43)
+							  : white_disc ? lv_color_white()
+										   : theme()->surface_pressed;
 		lv_obj_set_style_bg_color(play_btn, disc, 0);
 		lv_obj_set_style_bg_opa(play_btn, LV_OPA_COVER, 0);
 		lv_obj_set_style_radius(play_btn, metro ? 0 : theme_radius(LV_RADIUS_CIRCLE), 0);
@@ -1089,11 +1143,15 @@ static void set_over_cover(bool on) {
 		lv_obj_set_style_image_recolor(play_btn_icon, chrome_accent(), 0);
 		lv_obj_set_style_image_recolor_opa(play_btn_icon, LV_OPA_COVER, 0);
 	}
+	update_fav_button(); // star and the icons whose inactive colour follows the ink
+	update_repeat_button();
+	update_speed_button();
 
 	// The floating chevron parks over the artwork's top-left corner; in Metro
 	// layout that corner is black even with no sleeve, so it wears the light
 	// colour there too.
 	back_btn_over_cover(light_chrome);
+	back_btn_over_cover_ink(ink ? player_ink_rgb : 0xFFFFFFu);
 }
 
 // Told before the loaded track's artwork is freed. The screensaver borrows
@@ -1881,6 +1939,45 @@ static void lyrics_head_sync(void) {
 // colours.
 static bool lyrics_look_on;
 
+// The backdrop whose luminance picks the chrome ink: the full-screen lyrics
+// copy when the words have taken the page over, otherwise the controls /
+// Studio backdrop (the held one while an arrival still shows it). NULL in
+// Metro layout, which shows no blurred copy.
+static const cover_image_t *player_ink_backdrop(void) {
+	if (metro_layout_now()) {
+		return NULL;
+	}
+	if (lyrics_look_on && !layout_studio_now && lyrics_screen_pic.pixels) {
+		return &lyrics_screen_pic;
+	}
+	if (backdrop_fx_active && held_backdrop.pixels) {
+		return &held_backdrop;
+	}
+	if (current_backdrop.pixels) {
+		return &current_backdrop;
+	}
+	if (held_backdrop.pixels) {
+		return &held_backdrop;
+	}
+	return NULL;
+}
+
+// The inks for the words, when they sit on a blurred backdrop (Studio's own,
+// or the screen-sized copy of the other arrangements -- never Metro's black).
+static bool lyrics_backdrop_ink(lv_color_t *ink, lv_color_t *secondary) {
+	if (metro_layout_now() || !lyrics_backdrop()) {
+		return false;
+	}
+	const cover_image_t *img = layout_studio_now ? &current_backdrop : &lyrics_screen_pic;
+	float lum = cover_image_luminance(img);
+	if (lum < 0.0f) {
+		return false;
+	}
+	uint32_t rgb;
+	ink_pair_for_luminance(lum, ink, secondary, &rgb);
+	return true;
+}
+
 static void lyrics_look(bool on) {
 	if (layout_studio_now || metro_layout_now()) {
 		on = false; // Studio is the look already; Metro shows no blurred copy
@@ -1905,15 +2002,24 @@ static void lyrics_look(bool on) {
 		lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_IMAGE_OPA, 0);
 	}
 	lyrics_look_on = on;
-	// The words are white over a blurred sleeve -- and over Metro layout's
-	// black page, which has no sleeve to blur -- and in the theme's own
-	// colour over the page's own background where there is neither picture.
-	bool on_dark = lyrics_backdrop() != NULL || metro_layout_now();
-	lv_color_t ink = on_dark ? lv_color_white() : theme()->text_primary;
+	// The words follow the backdrop's effective luminance; over Metro
+	// layout's black page (no sleeve to blur) they stay white, and over the
+	// page's own background where there is neither picture they keep the
+	// theme's colours.
+	lv_color_t ink, secondary;
+	if (!lyrics_backdrop_ink(&ink, &secondary)) {
+		bool on_dark = lyrics_backdrop() != NULL || metro_layout_now();
+		ink = on_dark ? lv_color_white() : theme()->text_primary;
+		secondary = on_dark ? lv_color_make(200, 200, 200) : theme()->text_secondary;
+	}
 	lv_obj_set_style_text_color(lyrics_view, ink, 0);
 	lv_obj_set_style_text_color(lyrics_note, ink, 0);
 	lv_obj_set_style_text_color(lyrics_head_title, ink, 0);
-	lv_obj_set_style_text_color(lyrics_head_artist, on_dark ? lv_color_make(200, 200, 200) : theme()->text_secondary, 0);
+	lv_obj_set_style_text_color(lyrics_head_artist, secondary, 0);
+	// The controls on the same surface follow the same ink (this also runs
+	// when the words page comes or goes, which changes the background under
+	// them from the controls' own block to the full-screen copy and back).
+	set_over_cover(chrome_over_cover);
 }
 
 // What travels with the sleeve: it goes out to the left as the words come in.
@@ -1991,9 +2097,17 @@ static void lyrics_find_sync(bool full) {
 	}
 	lv_obj_set_pos(lyrics_find_btn, width - STUDIO_MARGIN - beside - LYRICS_FIND_BTN, back_btn_centre_y() - LYRICS_FIND_BTN / 2);
 	lyrics_find_make_room(layout_studio_now ? studio_text_col : layout_alt_now ? lyrics_head_col : NULL);
-	// The ink of the names beside it: white over the blurred sleeve, the
-	// theme's own over the page's background.
-	lv_obj_set_style_image_recolor(lyrics_find_icon, lyrics_backdrop() ? lv_color_white() : theme()->text_primary, 0);
+	// The ink of the names beside it: the backdrop's adaptive ink over the
+	// blurred sleeve, white where that gives none, and the theme's own over
+	// the page's background.
+	lv_color_t find_ink = theme()->text_primary;
+	if (lyrics_backdrop()) {
+		lv_color_t secondary;
+		if (!lyrics_backdrop_ink(&find_ink, &secondary)) {
+			find_ink = lv_color_white();
+		}
+	}
+	lv_obj_set_style_image_recolor(lyrics_find_icon, find_ink, 0);
 	lv_obj_set_hidden(lyrics_find_btn, false);
 	lv_obj_move_foreground(lyrics_find_btn);
 }
@@ -4299,6 +4413,7 @@ static void backdrop_commit_canonical(void) {
 	cover_fx_reset_obj(studio_bg); // its last ride ends wherever it ended
 	backdrop_held_hide();
 	cover_free(&held_backdrop);
+	set_over_cover(chrome_over_cover); // the ink follows the canonical backdrop now shown
 }
 
 // Ends an arrival in place: the canonical surfaces take the incoming
@@ -4856,6 +4971,13 @@ const lv_image_dsc_t *player_backdrop_image(void) {
 	return held_backdrop.pixels ? &held_backdrop.dsc : NULL; // still the one on screen while the next decodes
 }
 
+bool player_backdrop_ink(uint32_t *rgb) {
+	if (rgb) {
+		*rgb = player_ink_rgb;
+	}
+	return player_ink_active;
+}
+
 static void update_repeat_button(void);
 
 // Whether the player was last dressed for Metro (see metro_player_apply()).
@@ -5248,7 +5370,10 @@ static void update_fav_button(void) {
 		lv_obj_set_style_image_recolor(fav_btn_icon, lv_color_make(246, 211, 45), 0); // Adwaita yellow
 	} else {
 		lv_image_set_src(fav_btn_icon, metro_layout_now() ? &icon_metro_star : &icon_star);
-		lv_obj_set_style_image_recolor(fav_btn_icon, layout_alt_now ? alt_ink() : lv_color_make(150, 150, 150), 0);
+		lv_color_t outline = layout_alt_now ? alt_ink()
+								: player_ink_active ? player_ink
+													: lv_color_make(150, 150, 150);
+		lv_obj_set_style_image_recolor(fav_btn_icon, outline, 0);
 	}
 	lv_obj_set_style_image_recolor_opa(fav_btn_icon, LV_OPA_COVER, 0);
 }
@@ -5467,7 +5592,8 @@ static void update_speed_button(void) {
 	}
 	bool normal = speed_current_permille() == AUDIOBOOK_SPEED_NORMAL;
 	lv_image_set_src(speed_btn_icon, metro_layout_now() ? &icon_metro_play_speed : &icon_play_speed);
-	lv_obj_set_style_image_recolor(speed_btn_icon, normal ? lv_color_make(100, 100, 100) : chrome_accent(), 0);
+	lv_color_t inactive = player_ink_active ? player_ink : lv_color_make(100, 100, 100);
+	lv_obj_set_style_image_recolor(speed_btn_icon, normal ? inactive : chrome_accent(), 0);
 	lv_obj_set_style_image_recolor_opa(speed_btn_icon, LV_OPA_COVER, 0);
 }
 
@@ -5517,7 +5643,7 @@ static void update_repeat_button(void) {
 	// The active mode wears the accent colour of the moment, read each time
 	// rather than frozen, so it follows a change of accent.
 	lv_color_t active = chrome_accent();
-	lv_color_t inactive = lv_color_make(100, 100, 100);
+	lv_color_t inactive = player_ink_active ? player_ink : lv_color_make(100, 100, 100);
 
 	const lv_image_dsc_t *icon;
 	lv_color_t color;
