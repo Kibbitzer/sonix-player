@@ -2300,6 +2300,99 @@ static void lyrics_commit(bool on) {
 	}
 }
 
+// Double tap on the sleeve toggles lyrics when swipe gestures are on. The
+// single tap keeps its toggle action but waits out the same 400 ms window as
+// LVGL's double click (and the book's bookmark double tap) before acting, so
+// the two taps of a double tap never toggle twice. Only a tap on the sleeve
+// (or the lyrics page over it) arms this; controls never reach it.
+#define COVER_DOUBLE_TAP_MS LV_INDEV_DEF_DOUBLE_CLICK_TIME
+#define COVER_DOUBLE_TAP_PX 60
+
+static bool cover_tap_pending; // single toggle waiting for a possible second tap
+static uint32_t cover_tap_at;
+static lv_point_t cover_tap_point;
+static lv_timer_t *cover_tap_timer;
+
+static void cover_tap_cancel(void) {
+	cover_tap_pending = false;
+	cover_tap_at = 0;
+	if (cover_tap_timer) {
+		lv_timer_pause(cover_tap_timer);
+	}
+}
+
+static void cover_tap_flush(void) {
+	if (!cover_tap_pending) {
+		return;
+	}
+	cover_tap_pending = false;
+	cover_tap_at = 0;
+	if (cover_tap_timer) {
+		lv_timer_pause(cover_tap_timer);
+	}
+	if (sheet_open && power_screen_is_on() && player_swipe_gestures() && lyrics_pane) {
+		lyrics_commit(!lyrics_now);
+	}
+}
+
+static void cover_tap_timer_cb(lv_timer_t *timer) {
+	(void)timer;
+	cover_tap_flush();
+}
+
+static bool cover_tap_is_double(const lv_point_t *p) {
+	if (!cover_tap_at || lv_tick_elaps(cover_tap_at) > COVER_DOUBLE_TAP_MS) {
+		return false;
+	}
+	if (LV_ABS(p->x - cover_tap_point.x) > COVER_DOUBLE_TAP_PX ||
+		LV_ABS(p->y - cover_tap_point.y) > COVER_DOUBLE_TAP_PX) {
+		return false;
+	}
+	cover_tap_cancel();
+	return true;
+}
+
+// A single tap that toggles lyrics: wait out the double-tap window first. If
+// the second tap lands soon and near on the same surface, one toggle happens
+// at once instead of two.
+static void cover_tap_toggle(const lv_point_t *p) {
+	if (cover_tap_is_double(p)) {
+		lyrics_commit(!lyrics_now);
+		return;
+	}
+	if (cover_tap_pending) {
+		cover_tap_flush();
+	} else {
+		cover_tap_cancel();
+	}
+	cover_tap_pending = true;
+	cover_tap_at = lv_tick_get();
+	cover_tap_point = *p;
+	if (!cover_tap_timer) {
+		cover_tap_timer = lv_timer_create(cover_tap_timer_cb, COVER_DOUBLE_TAP_MS, NULL);
+	}
+	lv_timer_reset(cover_tap_timer);
+	lv_timer_resume(cover_tap_timer);
+}
+
+// A tap on a timed lyric line seeks at once (its existing single-tap action).
+// Record it too, so a quick second tap on the line closes the page instead of
+// seeking twice.
+static bool cover_tap_line(const lv_point_t *p) {
+	if (cover_tap_is_double(p)) {
+		lyrics_commit(!lyrics_now);
+		return true;
+	}
+	if (cover_tap_pending) {
+		cover_tap_flush();
+	} else {
+		cover_tap_cancel();
+	}
+	cover_tap_at = lv_tick_get();
+	cover_tap_point = *p;
+	return false;
+}
+
 // The words for the file playing have been read: a page wanted and up stays
 // up if there are any and goes if there are none; one wanted and put away for
 // a track without words comes back on the first track that has some.
@@ -2578,8 +2671,8 @@ static void lyrics_drag_cb(lv_event_t *e) {
 	if (!indev || !lyrics_pane) {
 		return;
 	}
-	if (opening && player_swipe_gestures()) {
-		return; // the cover's swipe now changes track; tap toggles lyrics
+	if (player_swipe_gestures()) {
+		return; // horizontal swipes are track changes now; double tap toggles lyrics
 	}
 
 	if (code == LV_EVENT_PRESSED) {
@@ -2616,6 +2709,7 @@ static void lyrics_drag_cb(lv_event_t *e) {
 				return;
 			}
 			engaged = true;
+			cover_tap_cancel();
 			lyrics_swiped = true;
 			if (asking) {
 				return; // the sleeve stays: there is no page to bring
@@ -2660,10 +2754,7 @@ static void lyrics_drag_cb(lv_event_t *e) {
 // A tap on a timed line plays from where it is sung.
 static void lyrics_tap_cb(lv_event_t *e) {
 	(void)e;
-	if (lyrics_swiped || !lyrics_cur.synced || !lyrics_view) {
-		if (!lyrics_swiped && lyrics_view && player_swipe_gestures() && lyrics_now) {
-			lyrics_commit(false); // tap off a line closes the lyrics page
-		}
+	if (lyrics_swiped || !lyrics_view) {
 		return;
 	}
 	lv_indev_t *indev = lv_indev_active();
@@ -2672,12 +2763,22 @@ static void lyrics_tap_cb(lv_event_t *e) {
 	}
 	lv_point_t p;
 	lv_indev_get_point(indev, &p);
+	bool gestures_on = player_swipe_gestures() && lyrics_now;
+	if (!lyrics_cur.synced) {
+		if (gestures_on) {
+			cover_tap_toggle(&p); // tap off a line toggles the lyrics page
+		}
+		return;
+	}
 	uint32_t count = lv_obj_get_child_count(lyrics_view);
 	for (uint32_t i = 0; i < count && i < (uint32_t)lyrics_cur.count; i++) {
 		lv_area_t area;
 		lv_obj_get_coords(lv_obj_get_child(lyrics_view, i), &area);
 		// The gap between two lines belongs to the one above it.
 		if (p.y >= area.y1 && p.y <= area.y2 + LYRICS_LINE_GAP) {
+			if (gestures_on && cover_tap_line(&p)) {
+				return; // second tap of a double tap closes the page
+			}
 			int32_t ms = lyrics_cur.lines[i].ms;
 			if (ms < 0) {
 				return;
@@ -2692,8 +2793,8 @@ static void lyrics_tap_cb(lv_event_t *e) {
 			return;
 		}
 	}
-	if (player_swipe_gestures() && lyrics_now) {
-		lyrics_commit(false);
+	if (gestures_on) {
+		cover_tap_toggle(&p); // tap off a line toggles the lyrics page
 	}
 }
 
@@ -6256,6 +6357,7 @@ void player_swipe_gestures_set(bool on) {
 		return;
 	}
 	swipe_gestures = on;
+	cover_tap_cancel();
 	config_set_bool("screen", "player_swipe_gestures", on);
 	config_save();
 	if (!on) {
@@ -6529,6 +6631,7 @@ void player_sheet_open(bool animate) {
 		return;
 	}
 
+	cover_tap_cancel();
 	sheet_minimized = false;
 	lv_anim_delete(player_screen, sheet_anim_y_cb);
 	lv_obj_set_y(player_screen, 0);
@@ -6575,6 +6678,7 @@ static void sheet_hidden_anim_ready_cb(lv_anim_t *a) {
 
 void player_sheet_close(bool animate) {
 	bool was_open = sheet_open;
+	cover_tap_cancel();
 	lv_anim_delete(player_screen, sheet_anim_y_cb);
 	lv_obj_set_y(player_screen, 0);
 	sheet_open = false;
@@ -6962,6 +7066,7 @@ static void player_swipe_cb(lv_event_t *e) {
 				tracking = false; // swipe up does nothing
 				return;
 			}
+			cover_tap_cancel();
 			swipe_committed = true;
 		}
 		uint32_t now = lv_tick_get();
@@ -6990,7 +7095,7 @@ static void player_swipe_cb(lv_event_t *e) {
 		if (!engaged) {
 			if (code == LV_EVENT_RELEASED && player_swipe_gestures() && on_cover &&
 				!player_sheet_drag_active() && !switcher_back_drag_active()) {
-				lyrics_commit(!lyrics_now);
+				cover_tap_toggle(&p);
 			}
 			engaged = false;
 			return;
@@ -7271,6 +7376,9 @@ void player_init(gui_config_t *cfg) {
 	sleep_timer = lv_timer_create(sleep_timer_cb, 1000, NULL);
 	lv_timer_pause(sleep_timer); // apply_playback_status starts it when there is a stretch to count
 	power_slow_in_standby(sleep_timer, 5000);
+
+	cover_tap_timer = lv_timer_create(cover_tap_timer_cb, COVER_DOUBLE_TAP_MS, NULL);
+	lv_timer_pause(cover_tap_timer); // one press of the sleeve at a time
 
 	lv_obj_t *below_slider_group = lv_obj_create(player_menu);
 	below_slider_obj = below_slider_group;
