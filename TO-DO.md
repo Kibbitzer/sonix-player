@@ -99,24 +99,24 @@ Fonte: `PLAN.md` linhas 269-503. Não editar `PLAN.md`.
 ## Revisão 11 — Auditoria de localização (raw keys na UI GBA/emulador)
 
 - **Objetivo:** nenhuma chave `tr()`/label crua na UI do emulador em nenhum dos 14 idiomas, R1/R3PII e mirror host.
-- **Status:** pendente
+- **Status:** concluída (host/stinkpad; validação visual em R1/R3PII real pendente)
 - **Arquivos-alvo:** `src/gui/{gba,gearboy,shell,settings}`, `tools/extract_strings.py`, `tools/check-languages.py`, 28 INIs tracked (`sonix-packer/assets/{R1,R3PII}/usr/resource/sonix/language/*.ini`), mirror host `sonix-player/usr/resource/sonix/language/*.ini`.
-- **Commits:** a preencher
+- **Commits:** `eedb925`, `118ae8e`
+- **Resultado:** auditoria estática de 914 chaves de UI (tr direto/expressão, `make_view_choice`, arrays/tabelas `settingsrow_*`, `menu_row`, `gui_notify_popup`, `TIMEZONES`/`SCREEN_OFF`/`AUTO_OFF`, `KEYMAP_ACTION_NAMES`, `mseb_band_name`, `TILES`) × 14 línguas × R1/R3PII + host: todas presentes, não vazias, sem placeholder divergente e sem valor igual à chave; as chaves reportadas (`gearboy_gba`, `gba_empty_note`, `gba_settings`, `gba_shader_*`, `gba_orientation*`) já existiam nos 28 INIs atuais (raw key em runtime aponta runtime/binário desatualizado). Restauradas nos 28 INIs as chaves legadas removidas em `6117fe1` (`gba`, `gba_start_failed`, `gba_starting_the_game`, `gba_create_save_state`, `gba_load_save_state`, `gba_quit_the_game`, `gba_state_save_failed`, `gba_no_saved_state`, `Pixel perfect`, `GBC`, `GBC Dot matrix`, `GB Dot matrix`) para downgrade; ajustadas notas PT (GBC pasta/cartão SD, sem estado salvo). `check-languages.py` agora acusa chave ausente/vazia/igual à chave, valida mirror host byte-idêntico ao R1 e resolve as 914 chaves de UI nas 14 línguas: OK nos dois devices (`1317 keys`, `runtime UI keys: 914 ...`, `[host] 14 files mirror R1`). GDB no host com `SONIX_CONFIG` alternando Português BR/English/Japanese: `lang: ... 1317 texts`, `tr("gearboy_gba")`, `tr("gba_empty_note")`, `tr("gba_settings")`, `tr("gba_shader_lcd")`, `tr("gba_orientation_land270")`, `tr("gearboy_starting_the_game")`, `tr("settings_gba_landscape")` retornam texto traduzido nos 3 idiomas. `make host -j$(nproc)` exit 0, 0 warnings; smoke headless exit 124 (log `lang: English, 1317 texts`); `git diff --check` limpo; stinkpad via Syncthing sync (28 tracked + 14 host, `check-languages.py` OK, rebuild remoto exit 0, smoke log `1317 texts`). Sem push; `/home/lucas/Projetos/hiby-sonix-ytm` intocado.
 
 ### Critérios de aceite
 
-- [ ] Nenhuma chave crua (`*_*`) visível na UI do emulador/menu/configurações em Português BR, English e demais 14 idiomas testados.
-- [ ] `check-languages.py` acusa ausência/vazio/chave-como-valor e passa OK em R1/R3PII após correções.
-- [ ] 28 INIs tracked + mirror host atualizados e sincronizados no stinkpad; build/execução remotos usam o recurso atualizado.
-- [ ] `make host -j$(nproc)` exit 0 sem warnings novos; smoke headless exit 124; `git diff --check` limpo.
-- [ ] Sem segredos/ROMs/BIOS/saves no repo; commits lógicos no branch correspondente sem push; não tocar `/home/lucas/Projetos/hiby-sonix-ytm`.
+- [x] Nenhuma chave crua (`*_*`) visível na UI do emulador/menu/configurações em Português BR, English e demais 14 idiomas testados (harness 14 línguas + GDB host PT/EN/JA).
+- [x] `check-languages.py` acusa ausência/vazio/chave-como-valor e passa OK em R1/R3PII após correções.
+- [x] 28 INIs tracked + mirror host atualizados e sincronizados no stinkpad; build/execução remotos usam o recurso atualizado.
+- [x] `make host -j$(nproc)` exit 0 sem warnings novos; smoke headless exit 124; `git diff --check` limpo.
+- [x] Sem segredos/ROMs/BIOS/saves no repo; commits lógicos no branch correspondente sem push; não tocar `/home/lucas/Projetos/hiby-sonix-ytm`.
 
 ### Pendências VERIFICAR
 
-- Nomes exatos das chaves cruas vistas pelo usuário (`gearboy_gba`, `gb_empty_note`, outras) e em qual tela/idioma.
-- Se o problema está no runtime host/stinkpad (`usr/resource/sonix/language` desatualizado) ou em alguma língua/chave ainda faltante no branch GBA.
-- Em qual branch/build o usuário testou (worktree GBA `gba-gpsp-skeleton` vs branch principal `metro-theme-cover-control-centre`, que não tem GBA).
-- Cobertura de chaves para textos de estado/erro e caminhos dinâmicos no extractor atual.
+- Device real R1/R3PII não conectado nesta sessão: repetir navegação visual GB/GBC/GBA, configurações, orientação/shaders e menu in-game em Português BR, English e um terceiro idioma; se a UI ainda mostrar chave crua, atualizar/reflashar o pacote de runtime (`/usr/resource/sonix/language`) ou o binário do device.
+- Origem exata do relato (`gearboy_gba`, `gb_empty_note`, etc.): provável binário/runtime antigo, pois `gb_empty_note` não existe no histórico git; confirmar build/device do usuário.
+- `src/gui/settings/settings.c` `TIMEZONES`/`SCREEN_OFF` e arrays dinâmicos cobertos pelo extractor; novos caminhos dinâmicos futuros devem ser adicionados ao extractor.
 
 ## Revisão 12 — Relógio `--:--`, lockscreen inesperada, backdrop desalinhado
 
