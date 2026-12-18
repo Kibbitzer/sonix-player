@@ -240,7 +240,7 @@ void miniplayer_refresh(void) {
 	}
 
 	bool show = false;
-	if (has_track && !blocked()) {
+	if (has_track && player_sheet_is_minimized() && !blocked()) {
 		show = true;
 	}
 

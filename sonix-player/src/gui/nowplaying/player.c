@@ -105,6 +105,7 @@ static lv_timer_t *sleep_timer;
 // lv_tick_get()'s, which is the same clock the timer is driven by.
 static lv_timer_t *smooth_timer;
 static bool sheet_open; // the player panel is the page on show
+static bool sheet_minimized; // closed by the user (back/close/swipe-down), not by menus
 
 // "Always show the status bar" (Settings > Appearance): the bar stays up over
 // the player too. Over the picture that runs to the top edge -- Standard and
@@ -6455,6 +6456,13 @@ static void sheet_move_to(int x, bool animate) {
 
 bool player_sheet_is_open(void) { return sheet_open; }
 
+bool player_sheet_is_minimized(void) { return sheet_minimized; }
+
+void player_sheet_minimize(bool animate) {
+	sheet_minimized = true;
+	player_sheet_close(animate);
+}
+
 bool player_sheet_drag_active(void) { return drag_committed || swipe_committed; }
 
 // The status bar over the open player, when it stays up there: blurring the
@@ -6517,6 +6525,7 @@ void player_sheet_open(bool animate) {
 		return;
 	}
 
+	sheet_minimized = false;
 	lv_anim_delete(player_screen, sheet_anim_y_cb);
 	lv_obj_set_y(player_screen, 0);
 	if (!sheet_open) {
@@ -6615,6 +6624,7 @@ static void player_sheet_close_down(void) {
 	if (!sheet_open) {
 		return;
 	}
+	sheet_minimized = true;
 	lv_anim_delete(player_screen, sheet_anim_x_cb);
 	lv_anim_delete(player_screen, sheet_anim_y_cb);
 	lv_anim_t a;
@@ -6719,7 +6729,7 @@ static void sheet_drag_cb(lv_event_t *e) {
 		if (opening) {
 			commit ? player_sheet_open(true) : player_sheet_close(true);
 		} else {
-			commit ? player_sheet_close(true) : player_sheet_open(true);
+			commit ? player_sheet_minimize(true) : player_sheet_open(true);
 		}
 
 		// The flag must not outlive the gesture. Waiting for the next PRESSED on

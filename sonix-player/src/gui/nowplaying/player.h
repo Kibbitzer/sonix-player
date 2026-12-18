@@ -128,12 +128,18 @@ bool player_current_podcast_feed(long long *id_out, podcast_feed_t *feed_out);
 
 bool player_sheet_is_open(void);
 
+// True after the user deliberately minimized the sheet (back/close or swipe
+// down) until it is reopened. Menus and settings close the sheet with
+// player_sheet_close() and leave this false, so the mini-player stays hidden.
+bool player_sheet_is_minimized(void);
+
 // True while the gesture in progress has been claimed as a sideways drag. The
 // tap handlers on the pages behind check this so that swiping the player in
 // across a button does not also press it.
 bool player_sheet_drag_active(void);
 void player_sheet_open(bool animate);
 void player_sheet_close(bool animate);
+void player_sheet_minimize(bool animate);
 
 // Makes `obj` a place the sheet can be dragged from. `opening` picks the
 // direction: true for a surface behind the sheet (drag left to bring it in),
