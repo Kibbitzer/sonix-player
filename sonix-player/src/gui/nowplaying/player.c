@@ -20,8 +20,13 @@
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/popover.h"
+#include "src/gui/shell/powermenu.h"
 #include "src/gui/shell/quickpanel.h"
+#include "src/gui/shell/volume_overlay.h"
 #include "src/gui/shell/scrolltext.h"
+#include "src/gui/settings/screensaver.h"
+#include "src/gui/settings/screensavergrid.h"
+#include "src/gui/settings/timeset.h"
 #include "src/gui/nowplaying/trackmenu.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
@@ -1898,10 +1903,13 @@ static void lyrics_follow(double seconds) {
 	}
 }
 
+static void cover_tap_cancel(void);
+
 static void lyrics_scroll_cb(lv_event_t *e) {
 	(void)e;
 	// A finger, not the column following the music: that scrolls from a timer.
 	if (lv_indev_active()) {
+		cover_tap_cancel();
 		lv_anim_delete(lyrics_view, lyrics_scroll_exec);
 		lyrics_user_until = lv_tick_get() + LYRICS_USER_HOLD_MS;
 		lyrics_centred = false;
@@ -2311,14 +2319,24 @@ static void lyrics_commit(bool on) {
 static bool cover_tap_pending; // single toggle waiting for a possible second tap
 static uint32_t cover_tap_at;
 static lv_point_t cover_tap_point;
+static const void *cover_tap_target; // cover surface or lyric line the first tap hit
 static lv_timer_t *cover_tap_timer;
 
 static void cover_tap_cancel(void) {
 	cover_tap_pending = false;
 	cover_tap_at = 0;
+	cover_tap_target = NULL;
 	if (cover_tap_timer) {
 		lv_timer_pause(cover_tap_timer);
 	}
+}
+
+// Anything the sleeve does not own over it: an overlay opening while a single
+// tap waits out the double-tap window must not get a toggle behind it.
+static bool cover_tap_overlay_open(void) {
+	return quickpanel_is_open() || popover_is_open() || confirm_is_open() || gui_popup_visible() ||
+		   gui_modal_visible() || powermenu_is_open() || volume_overlay_is_visible() || screensaver_is_visible() ||
+		   screensavergrid_is_visible() || timeset_is_open() || !power_screen_is_on();
 }
 
 static void cover_tap_flush(void) {
@@ -2327,10 +2345,11 @@ static void cover_tap_flush(void) {
 	}
 	cover_tap_pending = false;
 	cover_tap_at = 0;
+	cover_tap_target = NULL;
 	if (cover_tap_timer) {
 		lv_timer_pause(cover_tap_timer);
 	}
-	if (sheet_open && power_screen_is_on() && player_swipe_gestures() && lyrics_pane) {
+	if (!cover_tap_overlay_open() && sheet_open && power_screen_is_on() && player_swipe_gestures() && lyrics_pane) {
 		lyrics_commit(!lyrics_now);
 	}
 }
@@ -2340,8 +2359,8 @@ static void cover_tap_timer_cb(lv_timer_t *timer) {
 	cover_tap_flush();
 }
 
-static bool cover_tap_is_double(const lv_point_t *p) {
-	if (!cover_tap_at || lv_tick_elaps(cover_tap_at) > COVER_DOUBLE_TAP_MS) {
+static bool cover_tap_is_double(const lv_point_t *p, const void *target) {
+	if (!cover_tap_at || cover_tap_target != target || lv_tick_elaps(cover_tap_at) > COVER_DOUBLE_TAP_MS) {
 		return false;
 	}
 	if (LV_ABS(p->x - cover_tap_point.x) > COVER_DOUBLE_TAP_PX ||
@@ -2355,8 +2374,8 @@ static bool cover_tap_is_double(const lv_point_t *p) {
 // A single tap that toggles lyrics: wait out the double-tap window first. If
 // the second tap lands soon and near on the same surface, one toggle happens
 // at once instead of two.
-static void cover_tap_toggle(const lv_point_t *p) {
-	if (cover_tap_is_double(p)) {
+static void cover_tap_toggle(const lv_point_t *p, const void *target) {
+	if (cover_tap_is_double(p, target)) {
 		lyrics_commit(!lyrics_now);
 		return;
 	}
@@ -2368,6 +2387,7 @@ static void cover_tap_toggle(const lv_point_t *p) {
 	cover_tap_pending = true;
 	cover_tap_at = lv_tick_get();
 	cover_tap_point = *p;
+	cover_tap_target = target;
 	if (!cover_tap_timer) {
 		cover_tap_timer = lv_timer_create(cover_tap_timer_cb, COVER_DOUBLE_TAP_MS, NULL);
 	}
@@ -2376,10 +2396,10 @@ static void cover_tap_toggle(const lv_point_t *p) {
 }
 
 // A tap on a timed lyric line seeks at once (its existing single-tap action).
-// Record it too, so a quick second tap on the line closes the page instead of
-// seeking twice.
-static bool cover_tap_line(const lv_point_t *p) {
-	if (cover_tap_is_double(p)) {
+// Record it too, keyed by that line's object, so a quick second tap on the
+// SAME line closes the page while a tap on a neighbouring line still seeks.
+static bool cover_tap_line(const lv_point_t *p, const void *line) {
+	if (cover_tap_is_double(p, line)) {
 		lyrics_commit(!lyrics_now);
 		return true;
 	}
@@ -2390,6 +2410,7 @@ static bool cover_tap_line(const lv_point_t *p) {
 	}
 	cover_tap_at = lv_tick_get();
 	cover_tap_point = *p;
+	cover_tap_target = line;
 	return false;
 }
 
@@ -2766,18 +2787,19 @@ static void lyrics_tap_cb(lv_event_t *e) {
 	bool gestures_on = player_swipe_gestures() && lyrics_now;
 	if (!lyrics_cur.synced) {
 		if (gestures_on) {
-			cover_tap_toggle(&p); // tap off a line toggles the lyrics page
+			cover_tap_toggle(&p, lyrics_view); // tap off a line toggles the lyrics page
 		}
 		return;
 	}
 	uint32_t count = lv_obj_get_child_count(lyrics_view);
 	for (uint32_t i = 0; i < count && i < (uint32_t)lyrics_cur.count; i++) {
 		lv_area_t area;
-		lv_obj_get_coords(lv_obj_get_child(lyrics_view, i), &area);
+		lv_obj_t *line = lv_obj_get_child(lyrics_view, i);
+		lv_obj_get_coords(line, &area);
 		// The gap between two lines belongs to the one above it.
 		if (p.y >= area.y1 && p.y <= area.y2 + LYRICS_LINE_GAP) {
-			if (gestures_on && cover_tap_line(&p)) {
-				return; // second tap of a double tap closes the page
+			if (gestures_on && cover_tap_line(&p, line)) {
+				return; // second tap of a double tap on the same line closes the page
 			}
 			int32_t ms = lyrics_cur.lines[i].ms;
 			if (ms < 0) {
@@ -2794,7 +2816,7 @@ static void lyrics_tap_cb(lv_event_t *e) {
 		}
 	}
 	if (gestures_on) {
-		cover_tap_toggle(&p); // tap off a line toggles the lyrics page
+		cover_tap_toggle(&p, lyrics_view); // tap off a line toggles the lyrics page
 	}
 }
 
@@ -2834,12 +2856,14 @@ static void lyrics_build(void) {
 
 	// The title and artist at the top, Studio's head, over the whole screen and
 	// above the sleeve. Copies of the two in the row below, which keeps its
-	// place so the controls do not move.
+	// place so the controls do not move. Clickable and not bubbling: a tap on
+	// this header is not a tap on the sleeve beneath it (no double-tap lyrics).
 	lyrics_head = lv_obj_create(player_screen);
 	lv_obj_remove_style_all(lyrics_head);
 	lv_obj_set_ignore_layout(lyrics_head, true);
 	lv_obj_set_scrollable(lyrics_head, false);
-	lv_obj_set_clickable(lyrics_head, false);
+	lv_obj_set_clickable(lyrics_head, true);
+	lv_obj_set_event_bubble(lyrics_head, false);
 	lv_obj_set_hidden(lyrics_head, true);
 
 	lv_obj_t *col = lv_obj_create(lyrics_head);
@@ -6174,6 +6198,7 @@ static void book_summary_action(void *user) {
 // The overflow button: the book's menu on a book, the episode queue on a
 // podcast, the track menu on anything else.
 static void more_btn_event_cb(lv_event_t *e) {
+	cover_tap_cancel();
 	if (audiobook_mode) {
 		static const popover_item_t BOOK_ITEMS[] = {
 			{"chapters", book_chapters_action, NULL},
@@ -6873,6 +6898,7 @@ static void panel_edge_drag_cb(lv_event_t *e) {
 	lv_event_code_t code = lv_event_get_code(e);
 	if (code == LV_EVENT_PRESSED) {
 		lv_indev_get_point(indev, &start);
+		cover_tap_cancel();
 		tracking = !quickpanel_is_open();
 		engaged = false;
 		return;
@@ -7095,7 +7121,7 @@ static void player_swipe_cb(lv_event_t *e) {
 		if (!engaged) {
 			if (code == LV_EVENT_RELEASED && player_swipe_gestures() && on_cover &&
 				!player_sheet_drag_active() && !switcher_back_drag_active()) {
-				cover_tap_toggle(&p);
+				cover_tap_toggle(&p, cover_panel);
 			}
 			engaged = false;
 			return;
