@@ -680,6 +680,14 @@ void clock_init(void) {
 		}
 	}
 
+	// The fallback can be below the plausible threshold when the system clock
+	// itself was never set. That is still no usable time: leave the clock unset
+	// instead of marking a 1970 reading as valid.
+	if (best < CLOCK_PLAUSIBLE_FROM) {
+		clock_set_flag = false;
+		return;
+	}
+
 	// A plausible time from the RTC, the saved last-seen value or the system
 	// clock is usable even when no earlier session wrote "configured": the
 	// host always has one, and a device whose kernel restored the RTC has one
