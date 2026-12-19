@@ -83,7 +83,7 @@
 // Breathing room inside the transport scrim when the card shows album art:
 // keeps the end buttons off the rounded scrim sides and the glyphs off its
 // top/bottom edges. The default card keeps the strip flush (0).
-#define NP_ART_TRANSPORT_PAD_H 16
+#define NP_ART_TRANSPORT_PAD_H 32
 #define NP_ART_TRANSPORT_PAD_V 10
 #define NP_INFO_GAP 10	   // vertical: title / artist
 #define NP_TRANSPORT_PAD_TOP 22 // cover/text block -> the controls under it
