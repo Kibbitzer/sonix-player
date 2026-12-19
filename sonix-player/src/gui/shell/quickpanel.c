@@ -270,7 +270,8 @@ static lv_obj_t *np_cover;
 static cover_image_t np_cover_image;
 static bool np_cover_has;
 static bool np_cover_waiting;
-static bool np_cover_art; // the outstanding/current image is the album-art card
+static bool np_cover_art;       // the outstanding request is the album-art card
+static bool np_cover_shown_art; // np_cover_image is an album-art card composite
 static int np_cover_art_w, np_cover_art_h;
 static char np_cover_path[512];
 static bool np_art_mode;
@@ -425,6 +426,24 @@ static void np_art_apply_text_ink(void) {
 // the new one lands or the track goes away. With the album-art card option on,
 // the worker returns the left blurred gradient + right original composite, and
 // the card's text ink follows its local left-field luminance (black or white).
+bool quickpanel_art_card_keep_pending(bool enabled, bool have_image, bool image_is_art, bool will_request) {
+	return enabled && have_image && image_is_art && will_request;
+}
+
+static void np_cover_clear_image(void) {
+	lv_image_set_src(np_cover, NULL);
+	lv_image_set_src(np_art_bg, NULL);
+	if (np_cover_has) {
+		cover_free(&np_cover_image);
+		np_cover_has = false;
+	}
+	np_cover_shown_art = false;
+	lv_obj_set_hidden(np_cover, true);
+	lv_obj_set_hidden(np_art_bg, true);
+	np_art_has_ink = false;
+	np_art_ink_rgb = 0;
+}
+
 static void refresh_np_cover(const device_state_t *state) {
 	if (!np_cover_box || !np_cover) {
 		return;
@@ -442,23 +461,20 @@ static void refresh_np_cover(const device_state_t *state) {
 	bool changed = strcmp(path, np_cover_path) != 0 || np_cover_art != art ||
 				   (art && (np_cover_art_w != art_w || np_cover_art_h != art_h));
 	if (changed) {
+		bool will_request = path[0] && (!art || (art_w >= 2 && art_h >= 2));
+		// Keep the previous art card up while the next track's composite
+		// decodes, so a track change does not blink to the default card.
+		bool keep = quickpanel_art_card_keep_pending(art, np_cover_has, np_cover_shown_art, will_request);
 		snprintf(np_cover_path, sizeof(np_cover_path), "%s", path);
-		lv_image_set_src(np_cover, NULL);
-		lv_image_set_src(np_art_bg, NULL);
-		if (np_cover_has) {
-			cover_free(&np_cover_image);
-			np_cover_has = false;
-		}
-		lv_obj_set_hidden(np_cover, true);
-		lv_obj_set_hidden(np_art_bg, true);
 		np_cover_waiting = false;
 		np_cover_art = art;
 		np_cover_art_w = art_w;
 		np_cover_art_h = art_h;
-		np_art_has_ink = false;
-		np_art_ink_rgb = 0;
 		coverloader_release(COVERLOADER_QUICKPANEL);
-		if (path[0] && (!art || (art_w >= 2 && art_h >= 2))) {
+		if (!keep) {
+			np_cover_clear_image();
+		}
+		if (will_request) {
 			coverloader_start();
 			int pw = 0, ph = 0;
 			player_cover_box(&pw, &ph);
@@ -484,22 +500,27 @@ static void refresh_np_cover(const device_state_t *state) {
 			np_cover_image = image;
 			np_cover_image.dsc.data = np_cover_image.pixels; // struct moved, buffer did not
 			np_cover_has = true;
-			np_art_has_ink = np_cover_art && np_cover_image.has_text_luminance;
+			np_cover_shown_art = np_cover_art;
+			np_art_has_ink = np_cover_shown_art && np_cover_image.has_text_luminance;
+			np_art_ink_rgb = 0;
 			if (np_art_has_ink) {
 				np_art_ink_rgb = cover_ink_for_luminance(np_cover_image.text_luminance);
 				np_art_ink = lv_color_hex(np_art_ink_rgb);
 			}
 			np_cover_waiting = false;
 		} else if (finished) {
-			np_cover_waiting = false; // no artwork: default card fallback stays
+			np_cover_waiting = false;
+			// No artwork for this track: only now fall back to the default
+			// card, dropping any art retained from the previous track.
+			np_cover_clear_image();
 		}
 	}
 
-	// Only present the album-art layout once the composite image is really
-	// here. A missing sleeve, or the gap before the worker answers, keeps the
-	// existing card (square cover box + centred text) instead of bare text on
-	// the theme surface.
-	bool show_art = art && np_cover_has && np_cover_art;
+	// Only present the album-art layout once a composite image is here. While
+	// the next one decodes the previous art card stays up; a track with no
+	// sleeve at all falls back to the existing card (square cover box + centred
+	// text) instead of bare text on the theme surface.
+	bool show_art = art && np_cover_has && np_cover_shown_art;
 	if (show_art != np_art_mode) {
 		np_art_mode = show_art;
 		np_art_apply_layout(show_art);
@@ -509,7 +530,7 @@ static void refresh_np_cover(const device_state_t *state) {
 		lv_image_set_src(np_art_bg, &np_cover_image.dsc);
 		lv_obj_set_hidden(np_art_bg, false);
 		lv_obj_set_hidden(np_cover, true);
-	} else if (np_cover_has && !np_cover_art) {
+	} else if (np_cover_has && !np_cover_shown_art) {
 		lv_image_set_src(np_art_bg, NULL);
 		lv_obj_set_hidden(np_art_bg, true);
 		lv_obj_set_hidden(np_cover, false);

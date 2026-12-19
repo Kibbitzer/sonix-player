@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "src/gui/nowplaying/cover.c"
+#include "src/gui/shell/quickpanel.h"
 
 bool display_rotation_supported(void) { return false; }
 bool display_landscape_supported(void) { return false; }
@@ -342,7 +343,28 @@ static void test_markers(int W, int H) {
 	cover_free(&src);
 }
 
+static void test_pending_retention(void) {
+	// Track change with option on: previous art card stays up while the next
+	// composite decodes (no flicker to the default card).
+	CHECK(quickpanel_art_card_keep_pending(true, true, true, true),
+		  "pending: enabled + previous art + request must keep the art card");
+	// First track with no image yet: nothing to keep, default card until it lands.
+	CHECK(!quickpanel_art_card_keep_pending(true, false, false, true),
+		  "pending: first track without image must not keep anything");
+	// Option just enabled while the square cover was on screen: that image is not
+	// an art card, so it is dropped while the composite is built.
+	CHECK(!quickpanel_art_card_keep_pending(true, true, false, true),
+		  "pending: square cover is not an art card to retain");
+	// Option off: never retain the art card.
+	CHECK(!quickpanel_art_card_keep_pending(false, true, true, true),
+		  "pending: option off must not keep the art card");
+	// No track / no request: old art must be cleared, not left stale.
+	CHECK(!quickpanel_art_card_keep_pending(true, true, true, false),
+		  "pending: no new request must clear the previous art");
+}
+
 int main(void) {
+	test_pending_retention();
 	const int sizes[2][2] = {{450, 334}, {450, 294}};
 	for (int si = 0; si < 2; si++) {
 		int W = sizes[si][0], H = sizes[si][1];

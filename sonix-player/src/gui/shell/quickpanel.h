@@ -25,6 +25,11 @@ bool quickpanel_is_open(void);
 bool quickpanel_art_card_enabled(void);
 void quickpanel_art_card_set(bool on);
 
+// True when a track change should keep the previous album-art composite on
+// screen while the new one decodes, instead of falling back to the default
+// card. Exposed for the harness.
+bool quickpanel_art_card_keep_pending(bool enabled, bool have_image, bool image_is_art, bool will_request);
+
 // Interactive open/close: the sheet follows the finger instead of jumping the
 // moment a drag starts. The status bar drives the downward gesture, the panel
 // itself the upward one; both call the same three.

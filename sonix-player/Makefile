@@ -326,7 +326,8 @@ $(BACKDROP_ART_TEST): build_host/test_quickpanel_art.o \
 		$(filter-out build_host/main.o build_host/gui/nowplaying/cover.o,$(HOST_OBJS))
 	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
 
-build_host/test_quickpanel_art.o: tools/test_quickpanel_art.c src/gui/nowplaying/cover.c src/gui/nowplaying/cover.h
+build_host/test_quickpanel_art.o: tools/test_quickpanel_art.c src/gui/nowplaying/cover.c src/gui/nowplaying/cover.h \
+		src/gui/shell/quickpanel.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
 
