@@ -159,6 +159,10 @@ static float mean_left_lum(const cover_image_t *img, int flat) {
 }
 
 static void test_solid(const char *name, int W, int H, unsigned r, unsigned g, unsigned b, int blur, bool expect_light) {
+	int text_w = W * ART_CARD_TEXT_PCT / 100;
+	if (text_w < 1) {
+		text_w = 1;
+	}
 	uint16_t srcbuf[240 * 240];
 	cover_image_t src;
 	make_solid(&src, srcbuf, 240, 240, r, g, b);
@@ -174,18 +178,12 @@ static void test_solid(const char *name, int W, int H, unsigned r, unsigned g, u
 	CHECK(out.has_luminance, "%s %dx%d blur %d: overall luminance not cached", name, W, H, blur);
 	CHECK(out.has_text_luminance, "%s %dx%d blur %d: text luminance not returned", name, W, H, blur);
 
-	int flat = W * ART_CARD_LEFT_PCT / 100;
-	int fade = W * ART_CARD_FADE_PCT / 100;
-	if (fade < 1) {
-		fade = 1;
-	}
-
 	// Left field is toned away from its source luminance: dark darker, light
 	// lighter; ink is the WCAG black/white with >= 4.5 contrast.
 	float src_lum = cover_relative_luminance(((r << 16) | (g << 8) | b));
 	uint32_t ink = cover_ink_for_luminance(out.text_luminance);
 	float c_left = contrast_on_lum(ink, out.text_luminance);
-	float c_mean = contrast_on_lum(ink, mean_left_lum(&out, flat));
+	float c_mean = contrast_on_lum(ink, mean_left_lum(&out, text_w));
 	CHECK(out.text_luminance > 0.0f, "%s %dx%d blur %d: non-positive text luminance", name, W, H, blur);
 	CHECK(c_left >= 4.5f, "%s %dx%d blur %d: left ink %06x contrast %.2f < 4.5", name, W, H, blur, ink, c_left);
 	CHECK(c_mean >= 4.5f, "%s %dx%d blur %d: left field mean contrast %.2f < 4.5", name, W, H, blur, c_mean);
@@ -200,7 +198,7 @@ static void test_solid(const char *name, int W, int H, unsigned r, unsigned g, u
 	}
 
 	// Returned text luminance agrees with the actual left field pixels.
-	float calc = mean_left_lum(&out, flat);
+	float calc = mean_left_lum(&out, text_w);
 	CHECK(fabsf(calc - out.text_luminance) < 0.025f,
 		  "%s %dx%d blur %d: text_lum %.4f vs measured %.4f", name, W, H, blur, out.text_luminance, calc);
 
@@ -213,13 +211,63 @@ static void test_solid(const char *name, int W, int H, unsigned r, unsigned g, u
 		  "%s %dx%d blur %d: right side (%d,%d) rgb(%d,%d,%d) not original (%d,%d,%d)", name, W, H, blur, rx, ry, rr,
 		  rg, rb, er, eg, eb);
 
-	// Fade midpoint sits halfway between left and right (solid cover, so exact).
-	int lr, lg, lb, mr, mg, mb;
-	get_rgb(&out, 10, H / 2, &lr, &lg, &lb);
-	get_rgb(&out, flat + fade / 2, H / 2, &mr, &mg, &mb);
-	CHECK(cdiff(mr, (lr + rr) / 2) <= 12 && cdiff(mg, (lg + rg) / 2) <= 12 && cdiff(mb, (lb + rb) / 2) <= 12,
-		  "%s %dx%d blur %d: fade midpoint rgb(%d,%d,%d) not between left(%d,%d,%d) right(%d,%d,%d)", name, W, H,
-		  blur, mr, mg, mb, lr, lg, lb, rr, rg, rb);
+	// (a) The right edge (t=1) is the exact original layer.
+	int r0r, r0g, r0b;
+	get_rgb(&out, W - 1, H / 2, &r0r, &r0g, &r0b);
+	CHECK(cdiff(r0r, er) <= 12 && cdiff(r0g, eg) <= 12 && cdiff(r0b, eb) <= 12,
+		  "%s %dx%d blur %d: right edge (%d,%d) rgb(%d,%d,%d) not original (%d,%d,%d)", name, W, H, blur, W - 1,
+		  H / 2, r0r, r0g, r0b, er, eg, eb);
+
+	// (b) The left edge (t=0) is the toned blurred layer (uniform solid).
+	int l0r, l0g, l0b;
+	get_rgb(&out, 0, H / 2, &l0r, &l0g, &l0b);
+	int tr = expect_light ? 255 - (255 - er) * ART_CARD_TONE_PCT / 100 : er * ART_CARD_TONE_PCT / 100;
+	int tg = expect_light ? 255 - (255 - eg) * ART_CARD_TONE_PCT / 100 : eg * ART_CARD_TONE_PCT / 100;
+	int tb = expect_light ? 255 - (255 - eb) * ART_CARD_TONE_PCT / 100 : eb * ART_CARD_TONE_PCT / 100;
+	CHECK(cdiff(l0r, tr) <= 12 && cdiff(l0g, tg) <= 12 && cdiff(l0b, tb) <= 12,
+		  "%s %dx%d blur %d: left edge rgb(%d,%d,%d) not toned blur (%d,%d,%d)", name, W, H, blur, l0r, l0g, l0b,
+		  tr, tg, tb);
+	CHECK(cdiff(l0r, r0r) >= 4 || cdiff(l0g, r0g) >= 4 || cdiff(l0b, r0b) >= 4,
+		  "%s %dx%d blur %d: left and right edges identical (%d,%d,%d)", name, W, H, blur, l0r, l0g, l0b);
+
+	// (c) Linear opacity t=x/(w-1) across the whole width; samples follow
+	// the two layer colours, and on a large-tone cover the sweep is monotonic.
+	int denom = W - 1;
+	const int xs[5] = {0, denom / 4, denom / 2, denom * 3 / 4, denom};
+	int sweep[5];
+	for (int i = 0; i < 5; i++) {
+		int x = xs[i];
+		int sr, sg, sb;
+		get_rgb(&out, x, H / 2, &sr, &sg, &sb);
+		int erp = (l0r * (denom - x) + r0r * x + denom / 2) / denom;
+		int egp = (l0g * (denom - x) + r0g * x + denom / 2) / denom;
+		int ebp = (l0b * (denom - x) + r0b * x + denom / 2) / denom;
+		CHECK(cdiff(sr, erp) <= 18 && cdiff(sg, egp) <= 18 && cdiff(sb, ebp) <= 18,
+			  "%s %dx%d blur %d: x=%d rgb(%d,%d,%d) not linear mask (%d,%d,%d)", name, W, H, blur, x, sr, sg, sb,
+			  erp, egp, ebp);
+		sweep[i] = sr + sg + sb;
+	}
+	int tone_delta = (l0r + l0g + l0b) - (r0r + r0g + r0b);
+	if (tone_delta > 30) {
+		for (int i = 1; i < 5; i++) {
+			CHECK(sweep[i] <= sweep[i - 1], "%s %dx%d blur %d: mask not monotonically decreasing at x=%d (%d > %d)",
+				  name, W, H, blur, xs[i], sweep[i], sweep[i - 1]);
+		}
+	} else if (tone_delta < -30) {
+		for (int i = 1; i < 5; i++) {
+			CHECK(sweep[i] >= sweep[i - 1], "%s %dx%d blur %d: mask not monotonically increasing at x=%d (%d < %d)",
+				  name, W, H, blur, xs[i], sweep[i], sweep[i - 1]);
+		}
+	}
+
+	// Midpoint of the full-width mask sits halfway between left and right.
+	int xm = denom / 2;
+	int mr, mg, mb;
+	get_rgb(&out, xm, H / 2, &mr, &mg, &mb);
+	CHECK(cdiff(mr, (l0r + r0r) / 2) <= 12 && cdiff(mg, (l0g + r0g) / 2) <= 12 &&
+			  cdiff(mb, (l0b + r0b) / 2) <= 12,
+		  "%s %dx%d blur %d: midpoint x=%d rgb(%d,%d,%d) not between left(%d,%d,%d) right(%d,%d,%d)", name, W, H,
+		  blur, xm, mr, mg, mb, l0r, l0g, l0b, r0r, r0g, r0b);
 
 	// Full coverage: no black/zero holes on solid non-black covers.
 	int zr, zg, zb;
@@ -271,9 +319,41 @@ static void test_markers_blur(int W, int H) {
 			continue;
 		}
 		left_w[i] = marker_edge_width(&out, 30);
-		right_w[i] = marker_edge_width(&out, W - 20);
-		right_ref[i][0] = pixel565(&out, W - 20, H / 8);
-		right_ref[i][1] = pixel565(&out, W - 20, H * 7 / 8);
+		right_w[i] = marker_edge_width(&out, W - 1);
+		right_ref[i][0] = pixel565(&out, W - 1, H / 8);
+		right_ref[i][1] = pixel565(&out, W - 1, H * 7 / 8);
+		// (d) Both layers share the full-card geometry: the marker's vertical
+		// boundary stays at the centre for every blur level (a half-width blur
+		// would shift the left-side colours across the boundary).
+		int tr, tg, tb, gr, gg, gb, br, bg, bb, yr, yg, yb;
+		get_rgb(&out, W * 30 / 100, H / 4, &tr, &tg, &tb);
+		get_rgb(&out, W * 70 / 100, H / 4, &gr, &gg, &gb);
+		get_rgb(&out, W * 30 / 100, H * 3 / 4, &br, &bg, &bb);
+		get_rgb(&out, W * 70 / 100, H * 3 / 4, &yr, &yg, &yb);
+		CHECK(tr > tg + 10 && tr > tb + 10,
+			  "markers blur %d %dx%d: top-left layer squeezed (rgb %d,%d,%d)", blurs[i], W, H, tr, tg, tb);
+		CHECK(gg > gr + 10 && gg > gb + 10,
+			  "markers blur %d %dx%d: top-right layer squeezed (rgb %d,%d,%d)", blurs[i], W, H, gr, gg, gb);
+		CHECK(bb > br + 10 && bb > bg + 10,
+			  "markers blur %d %dx%d: bottom-left layer squeezed (rgb %d,%d,%d)", blurs[i], W, H, br, bg, bb);
+		CHECK(yr > yb + 10 && yg > yb + 10,
+			  "markers blur %d %dx%d: bottom-right layer squeezed (rgb %d,%d,%d)", blurs[i], W, H, yr, yg, yb);
+		int top_mid = -1, bot_mid = -1;
+		for (int x = W / 8; x < W - W / 8; x++) {
+			int r, g, b;
+			get_rgb(&out, x, H / 4, &r, &g, &b);
+			if (top_mid < 0 && g > r) {
+				top_mid = x;
+			}
+			get_rgb(&out, x, H * 3 / 4, &r, &g, &b);
+			if (bot_mid < 0 && r > b) {
+				bot_mid = x;
+			}
+		}
+		CHECK(top_mid >= W * 42 / 100 && top_mid <= W * 58 / 100,
+			  "markers blur %d %dx%d: top layer boundary x=%d not centred", blurs[i], W, H, top_mid);
+		CHECK(bot_mid >= W * 42 / 100 && bot_mid <= W * 58 / 100,
+			  "markers blur %d %dx%d: bottom layer boundary x=%d not centred", blurs[i], W, H, bot_mid);
 		cover_free(&out);
 	}
 	CHECK(left_w[0] >= 0 && left_w[1] >= 0 && left_w[2] >= 0, "markers blur %dx%d: edge not measurable", W, H);
@@ -305,11 +385,6 @@ static void test_markers(int W, int H) {
 		cover_free(&src);
 		return;
 	}
-	int flat = W * ART_CARD_LEFT_PCT / 100;
-	int fade = W * ART_CARD_FADE_PCT / 100;
-	if (fade < 1) {
-		fade = 1;
-	}
 	// Right field must show the original centre-cropped to W:H, orientation
 	// unchanged: top-right green, bottom-right yellow from the source quadrants.
 	int exp_tr[3], exp_br[3];
@@ -337,8 +412,15 @@ static void test_markers(int W, int H) {
 	get_rgb(&out, 30, H * 3 / 4, &br, &bg, &bb);
 	CHECK(tr > tb, "markers %dx%d: left top not warm (rgb %d,%d,%d)", W, H, tr, tg, tb);
 	CHECK(bb > br, "markers %dx%d: left bottom not cool (rgb %d,%d,%d)", W, H, br, bg, bb);
-	// Right field remains untouched at the fade end.
-	CHECK(flat + fade < W - 20, "markers %dx%d: flat+fade %d leaves no right field", W, H, flat + fade);
+	// Rightmost column (t=1) is the untouched original cover.
+	get_rgb(&out, W - 1, 12, &r, &g, &b);
+	CHECK(cdiff(r, exp_tr[0]) <= 14 && cdiff(g, exp_tr[1]) <= 14 && cdiff(b, exp_tr[2]) <= 14,
+		  "markers %dx%d: right edge top rgb(%d,%d,%d) not original green (%d,%d,%d)", W, H, r, g, b, exp_tr[0],
+		  exp_tr[1], exp_tr[2]);
+	get_rgb(&out, W - 1, H - 13, &r, &g, &b);
+	CHECK(cdiff(r, exp_br[0]) <= 14 && cdiff(g, exp_br[1]) <= 14 && cdiff(b, exp_br[2]) <= 14,
+		  "markers %dx%d: right edge bottom rgb(%d,%d,%d) not original yellow (%d,%d,%d)", W, H, r, g, b,
+		  exp_br[0], exp_br[1], exp_br[2]);
 	cover_free(&out);
 	cover_free(&src);
 }

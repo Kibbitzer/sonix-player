@@ -2009,14 +2009,14 @@ bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image
 // ---------------------------------------------------------------------------
 // quickpanel album-art card
 //
-// Left side: blurred sleeve, pushed away from the text colour according to its
-// own effective luminance -- darker when the cover is dark, lighter when it is
-// light -- fading into the untouched centre-cropped original on the right. One
+// Two full-card layers of the same sleeve crop and geometry: the original on
+// the bottom and the blurred, luminance-toned copy over it, with a linear
+// opacity mask 100% blur at the left edge to 0% at the right (t = x/(w-1)).
+// The left text field keeps its own luminance sample for black/white ink. One
 // worker pass per cover change; the card only swaps the finished RGB565 image.
 // ---------------------------------------------------------------------------
 
-#define ART_CARD_LEFT_PCT 48
-#define ART_CARD_FADE_PCT 17
+#define ART_CARD_TEXT_PCT 48
 #define ART_CARD_TONE_PCT BACKDROP_BRIGHTNESS_DEFAULT
 
 static float rgb_mean_luminance(const uint8_t *rgb, int w, int h, int x_end) {
@@ -2060,6 +2060,9 @@ bool cover_build_art_card(const cover_image_t *src, int out_w, int out_h, cover_
 	raw_image_t base = {.pixels = opened.pixels, .w = opened.w, .h = opened.h};
 	crop_t fill = crop_to_aspect(base.w, base.h, out_w, out_h);
 
+	// Both layers use the exact same full-card crop (fill) and output box: the
+	// blur is built at half resolution in both axes only for speed, then
+	// stretched back to out_w x out_h with the original's geometry.
 	uint8_t *original = resample_rgb(&base, &fill, out_w, out_h, false);
 	if (!original) {
 		raw_free(&opened);
@@ -2103,34 +2106,31 @@ bool cover_build_art_card(const cover_image_t *src, int out_w, int out_h, cover_
 	bool lighten = cover_ink_for_luminance(blur_lum) == 0x000000u;
 	art_card_tone(blurred, (size_t)out_w * (size_t)out_h, lighten);
 
-	int flat = out_w * ART_CARD_LEFT_PCT / 100;
-	if (flat < 1)
-		flat = 1;
-	int fade = out_w * ART_CARD_FADE_PCT / 100;
-	if (fade < 1)
-		fade = 1;
+	int text_w = out_w * ART_CARD_TEXT_PCT / 100;
+	if (text_w < 1)
+		text_w = 1;
+	int denom = out_w - 1;
+	if (denom < 1)
+		denom = 1;
+	// out = blur * (1 - t) + orig * t, t = x/(w-1): at x=0 the blurred layer
+	// is fully opaque, at x=w-1 only the original remains, and the transition
+	// spans the whole width. Both layers share the same full-card crop/scale.
 	for (int y = 0; y < out_h; y++) {
 		uint8_t *o_row = original + (size_t)y * out_w * 3;
 		const uint8_t *b_row = blurred + (size_t)y * out_w * 3;
 		for (int x = 0; x < out_w; x++) {
-			int w_blur;
-			if (x < flat) {
-				w_blur = 256;
-			} else if (x < flat + fade) {
-				w_blur = 256 * (flat + fade - x) / fade;
-			} else {
-				w_blur = 0;
-			}
+			int w_orig = x;
+			int w_blur = denom - x;
 			uint8_t *o = o_row + (size_t)x * 3;
 			const uint8_t *b = b_row + (size_t)x * 3;
 			for (int c = 0; c < 3; c++) {
-				o[c] = (uint8_t)((b[c] * w_blur + o[c] * (256 - w_blur) + 128) >> 8);
+				o[c] = (uint8_t)((b[c] * w_blur + o[c] * w_orig + denom / 2) / denom);
 			}
 		}
 	}
 	free(blurred);
 
-	float text_lum = rgb_mean_luminance(original, out_w, out_h, flat);
+	float text_lum = rgb_mean_luminance(original, out_w, out_h, text_w);
 	bool ok = pack_rgb565_dithered(original, out_w, out_h, out);
 	free(original);
 	if (ok) {

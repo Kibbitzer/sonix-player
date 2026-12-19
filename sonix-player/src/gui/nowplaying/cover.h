@@ -158,12 +158,14 @@ bool cover_blur_copy(const cover_image_t *src, cover_image_t *out);
 // covers the controls. The caller owns `out` and must cover_free() it.
 bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image_t *out);
 
-// The quickpanel's album-art now-playing card background: the left field is a
-// blurred copy of the sleeve, darkened when the sleeve is dark and lightened
-// when it is light (using its effective WCAG luminance), fading to the original
-// cover on the right. out is out_w x out_h RGB565; text_luminance reports the
-// mean relative luminance of the left text field so the card can pick black or
-// white text locally. Runs on the loader worker; no per-frame work.
+// The quickpanel's album-art now-playing card background: two full-card layers
+// with the same crop and scale -- the original on the bottom, and a blurred
+// copy on top, darkened/lightened by its WCAG luminance for contrast -- blended
+// by a linear opacity mask from 100% blur at the left edge to 0% at the right
+// (t = x/(w-1), across the whole width). out is out_w x out_h RGB565;
+// text_luminance reports the mean relative luminance of the left text field
+// so the card can pick black or white text locally. Runs on the loader worker;
+// no per-frame work.
 bool cover_build_art_card(const cover_image_t *src, int out_w, int out_h, cover_image_t *out);
 
 // The one colour that stands for a sleeve, as 0xRRGGBB. Cover Flow throws it
