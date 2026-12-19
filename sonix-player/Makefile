@@ -275,7 +275,7 @@ TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=buil
 			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
-.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment
+.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art
 
 all: host compile_commands.json
 
@@ -312,6 +312,21 @@ $(BACKDROP_ALIGNMENT_TEST): build_host/test_backdrop_alignment.o \
 	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
 
 build_host/test_backdrop_alignment.o: tools/test_backdrop_alignment.c src/gui/nowplaying/cover.c src/gui/nowplaying/cover.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# R15 quickpanel album-art card harness: left luminance-toned blurred gradient
+# and right untouched original at 450x334/450x294, light/dark/medium/markers,
+# blur 0/50/100 and WCAG text ink.
+BACKDROP_ART_TEST = build_host/test_quickpanel_art
+test-quickpanel-art: $(BACKDROP_ART_TEST)
+	./$(BACKDROP_ART_TEST)
+
+$(BACKDROP_ART_TEST): build_host/test_quickpanel_art.o \
+		$(filter-out build_host/main.o build_host/gui/nowplaying/cover.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_quickpanel_art.o: tools/test_quickpanel_art.c src/gui/nowplaying/cover.c src/gui/nowplaying/cover.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
 

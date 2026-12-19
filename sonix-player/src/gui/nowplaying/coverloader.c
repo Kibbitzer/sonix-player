@@ -18,6 +18,9 @@ typedef struct {
 	// Above zero: the picture is made from the player's cover at this size
 	// (cover_load_shared) rather than as a list thumbnail.
 	int share_w, share_h;
+	// Above zero: build the quickpanel's album-art card background at this
+	// size from that shared cover instead of returning a square thumbnail.
+	int art_w, art_h;
 
 	uint32_t generation; // bumped by every request and every release
 	bool pending;		 // asked for, not started
@@ -338,6 +341,7 @@ static void *worker(void *arg) {
 		memcpy(path, slot->path, sizeof(path));
 		int size = slot->size;
 		int share_w = slot->share_w, share_h = slot->share_h;
+		int art_w = slot->art_w, art_h = slot->art_h;
 		uint32_t generation = slot->generation;
 
 		slot->pending = false;
@@ -345,8 +349,22 @@ static void *worker(void *arg) {
 		pthread_mutex_unlock(&lock);
 
 		cover_image_t image;
-		bool found = share_w > 0 ? cover_load_shared(path, share_w, share_h, size, &image)
-								  : cover_thumb_load(path, false, size, &image);
+		bool found = false;
+		memset(&image, 0, sizeof(image));
+		if (art_w > 0 && art_h > 0) {
+			cover_image_t shared;
+			int src_size = art_w > art_h ? art_w : art_h;
+			bool have = cover_load_shared(path, share_w > 0 ? share_w : src_size,
+										  share_h > 0 ? share_h : src_size, src_size, &shared);
+			if (have) {
+				found = cover_build_art_card(&shared, art_w, art_h, &image);
+				cover_free(&shared);
+			}
+		} else if (share_w > 0) {
+			found = cover_load_shared(path, share_w, share_h, size, &image);
+		} else {
+			found = cover_thumb_load(path, false, size, &image);
+		}
 
 		pthread_mutex_lock(&lock);
 		slot->running = false;
@@ -429,6 +447,8 @@ void coverloader_start(void) {
 static void discard(slot_t *slot) {
 	slot->generation++;
 	slot->pending = false;
+	slot->art_w = 0;
+	slot->art_h = 0;
 
 	if (slot->done && slot->found) {
 		cover_free(&slot->image);
@@ -452,6 +472,8 @@ void coverloader_request(int slot_index, const char *path, int size) {
 	slot->size = size;
 	slot->share_w = 0;
 	slot->share_h = 0;
+	slot->art_w = 0;
+	slot->art_h = 0;
 	slot->pending = true;
 
 	pthread_cond_signal(&wakeup);
@@ -472,6 +494,31 @@ void coverloader_request_shared(int slot_index, const char *path, int size, int 
 	slot->size = size;
 	slot->share_w = player_w;
 	slot->share_h = player_h;
+	slot->art_w = 0;
+	slot->art_h = 0;
+	slot->pending = true;
+
+	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_request_quickpanel_art(int slot_index, const char *path, int player_w, int player_h, int out_w,
+										int out_h) {
+	if (slot_index < 0 || slot_index >= COVERLOADER_SLOTS || !path || out_w < 2 || out_h < 2) {
+		return;
+	}
+
+	pthread_mutex_lock(&lock);
+
+	slot_t *slot = &slots[slot_index];
+	discard(slot);
+
+	snprintf(slot->path, sizeof(slot->path), "%s", path);
+	slot->size = 0;
+	slot->share_w = player_w;
+	slot->share_h = player_h;
+	slot->art_w = out_w;
+	slot->art_h = out_h;
 	slot->pending = true;
 
 	pthread_cond_signal(&wakeup);

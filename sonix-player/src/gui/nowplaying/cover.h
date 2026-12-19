@@ -23,6 +23,8 @@ typedef struct {
 	bool tone_light;	 // and whether a page in it is a light one
 	bool has_luminance;	 // `luminance` below is filled in
 	float luminance;	 // mean WCAG relative luminance of the displayed pixels (0..1)
+	bool has_text_luminance; // `text_luminance` below is filled in (album-art card)
+	float text_luminance;	 // mean WCAG relative luminance of the left text field (0..1)
 	bool has_accent;	 // `accent` below is filled in (a grey sleeve has none)
 	uint32_t accent;	 // derived highlight colour as 0xRRGGBB, clamped for use as an accent
 	uint8_t accent_method; // cover_accent_method_t `accent` was extracted with; a
@@ -155,6 +157,14 @@ bool cover_blur_copy(const cover_image_t *src, cover_image_t *out);
 // behind the whole screen in the arrangements whose own blurred copy only
 // covers the controls. The caller owns `out` and must cover_free() it.
 bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image_t *out);
+
+// The quickpanel's album-art now-playing card background: the left field is a
+// blurred copy of the sleeve, darkened when the sleeve is dark and lightened
+// when it is light (using its effective WCAG luminance), fading to the original
+// cover on the right. out is out_w x out_h RGB565; text_luminance reports the
+// mean relative luminance of the left text field so the card can pick black or
+// white text locally. Runs on the loader worker; no per-frame work.
+bool cover_build_art_card(const cover_image_t *src, int out_w, int out_h, cover_image_t *out);
 
 // The one colour that stands for a sleeve, as 0xRRGGBB. Cover Flow throws it
 // under the record in the middle; the player's alternative layout tints the

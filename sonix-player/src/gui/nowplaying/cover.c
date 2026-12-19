@@ -2007,6 +2007,143 @@ bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image
 }
 
 // ---------------------------------------------------------------------------
+// quickpanel album-art card
+//
+// Left side: blurred sleeve, pushed away from the text colour according to its
+// own effective luminance -- darker when the cover is dark, lighter when it is
+// light -- fading into the untouched centre-cropped original on the right. One
+// worker pass per cover change; the card only swaps the finished RGB565 image.
+// ---------------------------------------------------------------------------
+
+#define ART_CARD_LEFT_PCT 48
+#define ART_CARD_FADE_PCT 17
+#define ART_CARD_TONE_PCT BACKDROP_BRIGHTNESS_DEFAULT
+
+static float rgb_mean_luminance(const uint8_t *rgb, int w, int h, int x_end) {
+	double sum = 0.0;
+	unsigned count = 0;
+	int step = 4;
+	for (int y = 0; y < h; y += step) {
+		const uint8_t *row = rgb + (size_t)y * w * 3;
+		for (int x = 0; x < x_end; x += step) {
+			uint32_t c = ((uint32_t)row[x * 3 + 0] << 16) | ((uint32_t)row[x * 3 + 1] << 8) | row[x * 3 + 2];
+			sum += cover_relative_luminance(c);
+			count++;
+		}
+	}
+	return count ? (float)(sum / count) : -1.0f;
+}
+
+static void art_card_tone(uint8_t *rgb, size_t pixels, bool lighten) {
+	for (size_t i = 0; i < pixels * 3; i++) {
+		if (lighten) {
+			rgb[i] = (uint8_t)(255 - ((255 - rgb[i]) * ART_CARD_TONE_PCT) / 100);
+		} else {
+			rgb[i] = (uint8_t)((rgb[i] * ART_CARD_TONE_PCT) / 100);
+		}
+	}
+}
+
+bool cover_build_art_card(const cover_image_t *src, int out_w, int out_h, cover_image_t *out) {
+	if (!out) {
+		return false;
+	}
+	memset(out, 0, sizeof(*out));
+	if (!src || !src->pixels || out_w < 2 || out_h < 2) {
+		return false;
+	}
+
+	raw_image_t opened;
+	if (!raw_from_cover(src, &opened)) {
+		return false;
+	}
+	raw_image_t base = {.pixels = opened.pixels, .w = opened.w, .h = opened.h};
+	crop_t fill = crop_to_aspect(base.w, base.h, out_w, out_h);
+
+	uint8_t *original = resample_rgb(&base, &fill, out_w, out_h, false);
+	if (!original) {
+		raw_free(&opened);
+		return false;
+	}
+
+	int small_w = out_w / BACKDROP_SCALE_DIVISOR;
+	int small_h = out_h / BACKDROP_SCALE_DIVISOR;
+	if (small_w < 2)
+		small_w = 2;
+	if (small_h < 2)
+		small_h = 2;
+	uint8_t *small = resample_rgb(&base, &fill, small_w, small_h, false);
+	raw_free(&opened);
+	if (!small) {
+		free(original);
+		return false;
+	}
+
+	int blur_radius, blur_passes;
+	backdrop_blur_params(&blur_radius, &blur_passes);
+	uint8_t *scratch = blur_passes ? malloc((size_t)small_w * small_h * 3) : NULL;
+	if (scratch) {
+		for (int i = 0; i < blur_passes; i++) {
+			box_blur_pass(small, scratch, small_w, small_h, blur_radius);
+		}
+		free(scratch);
+	}
+	raw_image_t tiny = {.pixels = small, .w = small_w, .h = small_h};
+	crop_t whole = {0, 0, small_w, small_h};
+	uint8_t *blurred = resample_rgb(&tiny, &whole, out_w, out_h, false);
+	free(small);
+	if (!blurred) {
+		free(original);
+		return false;
+	}
+
+	float blur_lum = rgb_mean_luminance(blurred, out_w, out_h, out_w);
+	// Existing crossover helper: white ink means a dark surface (darken the
+	// left); black ink means a light one (lighten it).
+	bool lighten = cover_ink_for_luminance(blur_lum) == 0x000000u;
+	art_card_tone(blurred, (size_t)out_w * (size_t)out_h, lighten);
+
+	int flat = out_w * ART_CARD_LEFT_PCT / 100;
+	if (flat < 1)
+		flat = 1;
+	int fade = out_w * ART_CARD_FADE_PCT / 100;
+	if (fade < 1)
+		fade = 1;
+	for (int y = 0; y < out_h; y++) {
+		uint8_t *o_row = original + (size_t)y * out_w * 3;
+		const uint8_t *b_row = blurred + (size_t)y * out_w * 3;
+		for (int x = 0; x < out_w; x++) {
+			int w_blur;
+			if (x < flat) {
+				w_blur = 256;
+			} else if (x < flat + fade) {
+				w_blur = 256 * (flat + fade - x) / fade;
+			} else {
+				w_blur = 0;
+			}
+			uint8_t *o = o_row + (size_t)x * 3;
+			const uint8_t *b = b_row + (size_t)x * 3;
+			for (int c = 0; c < 3; c++) {
+				o[c] = (uint8_t)((b[c] * w_blur + o[c] * (256 - w_blur) + 128) >> 8);
+			}
+		}
+	}
+	free(blurred);
+
+	float text_lum = rgb_mean_luminance(original, out_w, out_h, flat);
+	bool ok = pack_rgb565_dithered(original, out_w, out_h, out);
+	free(original);
+	if (ok) {
+		store_image_luminance(out);
+		if (text_lum >= 0.0f) {
+			out->has_text_luminance = true;
+			out->text_luminance = text_lum;
+		}
+	}
+	return ok;
+}
+
+// ---------------------------------------------------------------------------
 // building the finished images
 //
 // Decoding is the one operation here that can ask for more memory than the

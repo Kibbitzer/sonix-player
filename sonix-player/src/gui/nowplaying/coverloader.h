@@ -62,6 +62,12 @@ void coverloader_request(int slot, const char *path, int size);
 // with.
 void coverloader_request_shared(int slot, const char *path, int size, int player_w, int player_h);
 
+// The quickpanel's album-art card background at out_w x out_h, built on the
+// worker from the player's shared cover of `path` (one decode, no duplicate;
+// cover_build_art_card). Collected with coverloader_take().
+void coverloader_request_quickpanel_art(int slot, const char *path, int player_w, int player_h, int out_w,
+										int out_h);
+
 // Forgets the slot: anything pending is abandoned and anything already decoded
 // for it is freed.
 void coverloader_release(int slot);
