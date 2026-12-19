@@ -80,6 +80,11 @@
 #define NP_SKIP_SIZE 44	 // prev/next
 #define NP_SMALL_SIZE 33 // repeat/star, the ends of the single transport row
 #define NP_TRANSPORT_GAP 5 // minimum gap between the transport buttons
+// Breathing room inside the transport scrim when the card shows album art:
+// keeps the end buttons off the rounded scrim sides and the glyphs off its
+// top/bottom edges. The default card keeps the strip flush (0).
+#define NP_ART_TRANSPORT_PAD_H 16
+#define NP_ART_TRANSPORT_PAD_V 10
 #define NP_INFO_GAP 10	   // vertical: title / artist
 #define NP_TRANSPORT_PAD_TOP 22 // cover/text block -> the controls under it
 // Card column: cover and text block above, full-width controls row below.
@@ -368,6 +373,8 @@ static void np_art_apply_layout(bool on) {
 		lv_obj_set_style_bg_color(np_transport, lv_color_black(), 0);
 		lv_obj_set_style_bg_opa(np_transport, LV_OPA_80, 0);
 		theme_set_radius(np_transport, 12, 0);
+		lv_obj_set_style_pad_hor(np_transport, NP_ART_TRANSPORT_PAD_H, 0);
+		lv_obj_set_style_pad_ver(np_transport, NP_ART_TRANSPORT_PAD_V, 0);
 	} else {
 		lv_obj_set_flex_align(np_card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 		lv_obj_set_height(np_top, NP_COVER_SIZE);
@@ -384,6 +391,7 @@ static void np_art_apply_layout(bool on) {
 		lv_obj_remove_local_style_prop(np_title, LV_STYLE_TEXT_COLOR, 0);
 		lv_obj_remove_local_style_prop(np_artist, LV_STYLE_TEXT_COLOR, 0);
 		lv_obj_set_style_bg_opa(np_transport, 0, 0);
+		lv_obj_set_style_pad_all(np_transport, 0, 0);
 	}
 	lv_obj_set_style_pad_row(np_card, NP_TRANSPORT_PAD_TOP, 0);
 }
@@ -2620,9 +2628,10 @@ void quickpanel_init(gui_config_t *cfg) {
 
 	// One full-width row for all five buttons (repeat, prev, play, next,
 	// star): 33+44+52+44+33 = 226 spread across the whole 410 px strip by
-	// SPACE_BETWEEN -- edge buttons flush with the strip's ends, inside the
-	// card's padding, never past them; NP_TRANSPORT_GAP is the minimum gap
-	// if the strip were ever narrower than the buttons plus four of those.
+	// SPACE_BETWEEN -- edge buttons flush with the strip's ends (inset by the
+	// scrim padding in art mode), inside the card's padding, never past them;
+	// NP_TRANSPORT_GAP is the minimum gap if the strip were ever narrower than
+	// the buttons plus four of those.
 	lv_obj_t *transport_row = lv_obj_create(transport);
 	lv_obj_set_size(transport_row, lv_pct(100), NP_PLAY_SIZE);
 	lv_obj_set_style_bg_opa(transport_row, 0, 0);
