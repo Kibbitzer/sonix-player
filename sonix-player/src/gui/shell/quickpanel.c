@@ -308,7 +308,7 @@ static bool quickpanel_metro_icons(void) {
 
 static void refresh_repeat_icon(void) {
 	lv_color_t active = theme()->accent;
-	lv_color_t inactive = np_art_has_ink ? np_art_ink : lv_color_make(128, 128, 128);
+	lv_color_t inactive = np_art_mode ? lv_color_white() : lv_color_make(128, 128, 128);
 	const lv_image_dsc_t *glyph;
 	lv_color_t color;
 
@@ -345,7 +345,7 @@ static void refresh_repeat_icon(void) {
 // the transport keeps its bottom strip. Turning it back off restores every
 // original size and placement.
 static void np_art_apply_layout(bool on) {
-	if (!np_card || !np_top || !np_info || !np_art_bg || !np_title || !np_artist) {
+	if (!np_card || !np_top || !np_info || !np_art_bg || !np_title || !np_artist || !np_transport || !np_cover_box) {
 		return;
 	}
 	lv_obj_set_style_clip_corner(np_card, on, 0);
@@ -362,6 +362,12 @@ static void np_art_apply_layout(bool on) {
 		lv_obj_set_height(np_title, lv_font_get_line_height(&font_ui_26));
 		lv_obj_set_style_text_font(np_artist, &font_ui_24, 0);
 		lv_obj_set_height(np_artist, lv_font_get_line_height(&font_ui_24));
+		// Transport spans the fade and the right original cover, where the
+		// left-field ink says nothing about contrast. A dark scrim with 80%
+		// opacity guarantees white glyphs >= 4.5:1 even over a white cover.
+		lv_obj_set_style_bg_color(np_transport, lv_color_black(), 0);
+		lv_obj_set_style_bg_opa(np_transport, LV_OPA_80, 0);
+		theme_set_radius(np_transport, 12, 0);
 	} else {
 		lv_obj_set_flex_align(np_card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 		lv_obj_set_height(np_top, NP_COVER_SIZE);
@@ -377,6 +383,7 @@ static void np_art_apply_layout(bool on) {
 		lv_obj_set_height(np_artist, lv_font_get_line_height(&font_ui_22));
 		lv_obj_remove_local_style_prop(np_title, LV_STYLE_TEXT_COLOR, 0);
 		lv_obj_remove_local_style_prop(np_artist, LV_STYLE_TEXT_COLOR, 0);
+		lv_obj_set_style_bg_opa(np_transport, 0, 0);
 	}
 	lv_obj_set_style_pad_row(np_card, NP_TRANSPORT_PAD_TOP, 0);
 }
@@ -422,21 +429,6 @@ static void refresh_np_cover(const device_state_t *state) {
 		art_w = lv_obj_get_width(np_card);
 		art_h = lv_obj_get_height(np_card);
 	}
-	bool layout_change = art != np_art_mode;
-	if (layout_change) {
-		np_art_mode = art;
-		np_art_apply_layout(art);
-	}
-	if (art) {
-		np_art_bg_fit();
-		if (!np_cover_has || !np_cover_art) {
-			np_art_has_ink = false;
-			if (np_art_bg) {
-				lv_obj_set_hidden(np_art_bg, true);
-			}
-		}
-		lv_obj_set_hidden(np_cover, true);
-	}
 
 	const char *path = !state->live && state->current_file[0] ? state->current_file : "";
 	bool changed = strcmp(path, np_cover_path) != 0 || np_cover_art != art ||
@@ -472,40 +464,54 @@ static void refresh_np_cover(const device_state_t *state) {
 			np_cover_waiting = true;
 		}
 	}
-	if (!np_cover_waiting) {
-		return;
-	}
-	cover_image_t image;
-	bool finished = false;
-	if (coverloader_take(COVERLOADER_QUICKPANEL, &image, &finished)) {
-		lv_image_set_src(np_cover, NULL);
-		lv_image_set_src(np_art_bg, NULL);
-		if (np_cover_has) {
-			cover_free(&np_cover_image);
-		}
-		np_cover_image = image;
-		np_cover_image.dsc.data = np_cover_image.pixels; // the struct moved, the buffer did not
-		np_cover_has = true;
-		if (np_cover_art) {
-			lv_image_set_src(np_art_bg, &np_cover_image.dsc);
-			lv_obj_set_hidden(np_art_bg, false);
-			lv_obj_set_hidden(np_cover, true);
-			if (np_cover_image.has_text_luminance) {
-				np_art_has_ink = true;
+	if (np_cover_waiting) {
+		cover_image_t image;
+		bool finished = false;
+		if (coverloader_take(COVERLOADER_QUICKPANEL, &image, &finished)) {
+			lv_image_set_src(np_cover, NULL);
+			lv_image_set_src(np_art_bg, NULL);
+			if (np_cover_has) {
+				cover_free(&np_cover_image);
+			}
+			np_cover_image = image;
+			np_cover_image.dsc.data = np_cover_image.pixels; // struct moved, buffer did not
+			np_cover_has = true;
+			np_art_has_ink = np_cover_art && np_cover_image.has_text_luminance;
+			if (np_art_has_ink) {
 				np_art_ink_rgb = cover_ink_for_luminance(np_cover_image.text_luminance);
 				np_art_ink = lv_color_hex(np_art_ink_rgb);
-			} else {
-				np_art_has_ink = false;
 			}
-		} else {
-			lv_obj_set_hidden(np_art_bg, true);
-			lv_obj_set_hidden(np_cover, false);
-			lv_image_set_src(np_cover, &np_cover_image.dsc);
-			np_art_has_ink = false;
+			np_cover_waiting = false;
+		} else if (finished) {
+			np_cover_waiting = false; // no artwork: default card fallback stays
 		}
-		np_cover_waiting = false;
-	} else if (finished) {
-		np_cover_waiting = false; // no artwork: theme card/cover_bg fallback stays
+	}
+
+	// Only present the album-art layout once the composite image is really
+	// here. A missing sleeve, or the gap before the worker answers, keeps the
+	// existing card (square cover box + centred text) instead of bare text on
+	// the theme surface.
+	bool show_art = art && np_cover_has && np_cover_art;
+	if (show_art != np_art_mode) {
+		np_art_mode = show_art;
+		np_art_apply_layout(show_art);
+	}
+	if (show_art) {
+		np_art_bg_fit();
+		lv_image_set_src(np_art_bg, &np_cover_image.dsc);
+		lv_obj_set_hidden(np_art_bg, false);
+		lv_obj_set_hidden(np_cover, true);
+	} else if (np_cover_has && !np_cover_art) {
+		lv_image_set_src(np_art_bg, NULL);
+		lv_obj_set_hidden(np_art_bg, true);
+		lv_obj_set_hidden(np_cover, false);
+		lv_image_set_src(np_cover, &np_cover_image.dsc);
+	} else {
+		lv_image_set_src(np_art_bg, NULL);
+		lv_obj_set_hidden(np_art_bg, true);
+		lv_obj_set_hidden(np_cover, true);
+		lv_obj_set_hidden(np_cover_box, false);
+		np_art_has_ink = false;
 	}
 }
 
@@ -620,7 +626,9 @@ static void refresh_now_playing_card(void) {
 																			  : &icon_metro_next_10);
 		}
 	}
-	lv_color_t flat_ink = np_art_has_ink ? np_art_ink : theme()->text_primary;
+	// The transport sits over the fade and the right original cover, not over
+	// the left text field; its dark scrim (art mode) guarantees white glyphs.
+	lv_color_t flat_ink = np_art_mode ? lv_color_white() : theme()->text_primary;
 	if (np_prev_icon) {
 		lv_obj_set_style_image_recolor(np_prev_icon, flat_ink, 0);
 	}
@@ -650,10 +658,8 @@ static void refresh_now_playing_card(void) {
 	lv_obj_set_style_image_recolor(np_play_icon, theme()->accent, 0);
 	lv_obj_set_style_image_recolor_opa(np_play_icon, LV_OPA_COVER, 0);
 	if (np_play_btn) {
-		lv_color_t disc = theme()->dark ? lv_color_white() : theme()->surface_pressed;
-		if (np_art_has_ink) {
-			disc = np_art_ink_rgb ? lv_color_white() : lv_color_black();
-		}
+		lv_color_t disc = np_art_mode ? lv_color_white()
+									  : (theme()->dark ? lv_color_white() : theme()->surface_pressed);
 		lv_obj_set_style_bg_color(np_play_btn, disc, 0);
 	}
 
@@ -690,7 +696,7 @@ static void refresh_now_playing_card(void) {
 	}
 	lv_image_set_src(np_star_icon, quickpanel_metro_icons() ? (fav ? &icon_metro_star_filled : &icon_metro_star)
 												   : (fav ? &icon_star_filled : &icon_star));
-	lv_color_t star_off = np_art_has_ink ? np_art_ink : lv_color_make(150, 150, 150);
+	lv_color_t star_off = np_art_mode ? lv_color_white() : lv_color_make(150, 150, 150);
 	lv_obj_set_style_image_recolor(np_star_icon, fav ? lv_color_make(246, 211, 45) : star_off, 0);
 	lv_obj_set_style_image_recolor_opa(np_star_icon, LV_OPA_COVER, 0);
 

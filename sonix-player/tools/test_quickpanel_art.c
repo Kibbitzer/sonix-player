@@ -6,7 +6,7 @@
 // light and medium solid sleeves, a 2x2 asymmetric marker sleeve, blur
 // 0/50/100 where relevant:
 //   - left field is toned away from its own luminance (dark darkened, light
-//     lightened), no zero/empty coverage, WGAC text ink is white/black with
+//     lightened), no zero/empty coverage, WCAG text ink is white/black with
 //     >=4.5:1 against the returned left-field luminance;
 //   - right field is the untouched original cover (centre-cropped to card
 //     aspect, orientation preserved, no blur/tone);
@@ -142,7 +142,6 @@ static float contrast_on_lum(uint32_t rgb, float lum) {
 }
 
 static float mean_left_lum(const cover_image_t *img, int flat) {
-	int w = (int)img->dsc.header.w;
 	int h = (int)img->dsc.header.h;
 	double sum = 0.0;
 	unsigned n = 0;
@@ -229,6 +228,71 @@ static void test_solid(const char *name, int W, int H, unsigned r, unsigned g, u
 	cover_free(&out);
 }
 
+// Red-channel transition width of a horizontal marker edge in a vertical
+// column, between fractions 25% and 75% of the two solid sides.
+static int marker_edge_width(const cover_image_t *img, int x) {
+	int h = (int)img->dsc.header.h;
+	int top_r, g, b, bot_r;
+	get_rgb(img, x, h / 8, &top_r, &g, &b);
+	get_rgb(img, x, h * 7 / 8, &bot_r, &g, &b);
+	int span = top_r - bot_r;
+	if (span < 0) {
+		span = -span;
+	}
+	if (span < 20) {
+		return -1;
+	}
+	int lo = (top_r < bot_r ? top_r : bot_r) + span / 4;
+	int hi = (top_r > bot_r ? top_r : bot_r) - span / 4;
+	int width = 0;
+	for (int y = h / 4; y < h * 3 / 4; y++) {
+		int r, gg, bb;
+		get_rgb(img, x, y, &r, &gg, &bb);
+		if (r > lo && r < hi) {
+			width++;
+		}
+	}
+	return width;
+}
+
+static void test_markers_blur(int W, int H) {
+	cover_image_t src;
+	make_markers(&src);
+	const int blurs[3] = {0, 50, 100};
+	int left_w[3], right_w[3];
+	uint16_t right_ref[3][2];
+	for (int i = 0; i < 3; i++) {
+		set_blur(blurs[i]);
+		cover_image_t out;
+		bool ok = cover_build_art_card(&src, W, H, &out);
+		CHECK(ok && out.pixels, "markers blur %d %dx%d: build failed", blurs[i], W, H);
+		if (!ok) {
+			continue;
+		}
+		left_w[i] = marker_edge_width(&out, 30);
+		right_w[i] = marker_edge_width(&out, W - 20);
+		right_ref[i][0] = pixel565(&out, W - 20, H / 8);
+		right_ref[i][1] = pixel565(&out, W - 20, H * 7 / 8);
+		cover_free(&out);
+	}
+	CHECK(left_w[0] >= 0 && left_w[1] >= 0 && left_w[2] >= 0, "markers blur %dx%d: edge not measurable", W, H);
+	CHECK(left_w[0] < left_w[1] && left_w[1] < left_w[2],
+		  "markers blur %dx%d: left field blur not distinguishable 0=%d 50=%d 100=%d", W, H, left_w[0], left_w[1],
+		  left_w[2]);
+	CHECK(left_w[2] >= left_w[1] + 4 && left_w[1] >= left_w[0] + 2,
+		  "markers blur %dx%d: blur steps too close 0=%d 50=%d 100=%d", W, H, left_w[0], left_w[1], left_w[2]);
+	// The right original field must stay sharp and identical at every blur.
+	for (int i = 0; i < 3; i++) {
+		CHECK(right_w[i] >= 0 && right_w[i] < left_w[1],
+			  "markers blur %dx%d: right field blurred too much (%d vs left50 %d)", W, H, right_w[i], left_w[1]);
+		CHECK(right_ref[i][0] == right_ref[0][0] && right_ref[i][1] == right_ref[0][1],
+			  "markers blur %dx%d: right field changed with blur %d", W, H, blurs[i]);
+	}
+	printf("marker edge width %dx%d: left blur0=%d blur50=%d blur100=%d right=%d\n", W, H, left_w[0], left_w[1],
+		   left_w[2], right_w[0]);
+	cover_free(&src);
+}
+
 static void test_markers(int W, int H) {
 	cover_image_t src;
 	make_markers(&src);
@@ -247,12 +311,6 @@ static void test_markers(int W, int H) {
 	}
 	// Right field must show the original centre-cropped to W:H, orientation
 	// unchanged: top-right green, bottom-right yellow from the source quadrants.
-	// Cover-fit crop of a 240x240 square to W>>H removes equal top/bottom rows.
-	int crop_h = 240 * H / W;
-	int y0 = (240 - crop_h) / 2;
-	int sx = 200; // right half in source
-	int sy_top = y0 + crop_h / 5;
-	int sy_bot = y0 + crop_h * 4 / 5;
 	int exp_tr[3], exp_br[3];
 	{
 		uint16_t ctop = rgb_to_rgb565_rounded(30, 200, 30);
@@ -295,6 +353,7 @@ int main(void) {
 			test_solid("light", W, H, 240, 240, 240, blur, true);
 		}
 		test_markers(W, H);
+		test_markers_blur(W, H);
 	}
 	if (failures) {
 		fprintf(stderr, "quickpanel art: %d of %d checks failed\n", failures, checks);
