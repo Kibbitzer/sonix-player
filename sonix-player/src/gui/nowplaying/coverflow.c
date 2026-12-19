@@ -2658,6 +2658,8 @@ static void bar_drag_cb(lv_event_t *e) {
 // sheet comes up with a page opened behind it.
 static bool edge_committed;
 
+// True while the album carousel sheet is up.
+bool coverflow_is_open(void) { return sheet_open; }
 bool coverflow_drag_active(void) { return edge_committed; }
 
 // Runs from lv_async_call, a tick after RELEASED and the CLICKED that follows

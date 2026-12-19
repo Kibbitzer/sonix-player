@@ -12,6 +12,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/clocklabel.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/nowplaying/coverflow.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/quickpanel.h"
 #include "src/gui/shell/theme.h"
@@ -80,6 +81,10 @@
 // the status bar to count as a flick and open the control centre anyway.
 // Comfortably more than the wobble of a tap.
 #define FLICK_OPEN_PX 24
+
+// How far a press on the bar may travel before it stops being a tap. A tap
+// that did not drag sends the page underneath back to its top.
+#define TOPBAR_TAP_SLOP_PX 10
 
 // Over the player's artwork the bar blurs whatever is drawn under it, as it is
 // drawn, and darkens it towards black about as far as the block behind the
@@ -810,13 +815,120 @@ static void topbar_refresh_theme(void) {
 	}
 }
 
+// The status bar lives on the top layer, like the control centre, the
+// mini-player and the player sheet, so searching the active screen's tree
+// excludes all of them. The checks below also reject hidden subtrees and
+// horizontal-only containers such as the Cover Flow strip.
+static bool topbar_obj_visible(lv_obj_t *obj, lv_obj_t *root) {
+	for (lv_obj_t *o = obj; o; o = lv_obj_get_parent(o)) {
+		if (lv_obj_is_hidden(o)) {
+			return false;
+		}
+		if (o == root) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static int32_t topbar_visible_area(lv_obj_t *obj, lv_obj_t *screen) {
+	lv_area_t a, s;
+	lv_obj_get_coords(obj, &a);
+	lv_obj_get_coords(screen, &s);
+	int32_t x1 = a.x1 > s.x1 ? a.x1 : s.x1;
+	int32_t y1 = a.y1 > s.y1 ? a.y1 : s.y1;
+	int32_t x2 = a.x2 < s.x2 ? a.x2 : s.x2;
+	int32_t y2 = a.y2 < s.y2 ? a.y2 : s.y2;
+	if (x2 < x1 || y2 < y1) {
+		return 0;
+	}
+	return (x2 - x1 + 1) * (y2 - y1 + 1);
+}
+
+static bool topbar_is_scroll_target(lv_obj_t *obj, lv_obj_t *screen) {
+	if (!obj || obj == screen || obj == top_bar || obj == player_screen) {
+		return false;
+	}
+	if (!lv_obj_is_scrollable(obj) || (lv_obj_get_scroll_dir(obj) & LV_DIR_VER) == 0) {
+		return false;
+	}
+	if (lv_obj_is_floating(obj)) {
+		return false;
+	}
+	if (!topbar_obj_visible(obj, screen)) {
+		return false;
+	}
+	if (lv_obj_get_scroll_top(obj) + lv_obj_get_scroll_bottom(obj) <= 0) {
+		return false;
+	}
+	return topbar_visible_area(obj, screen) > 0;
+}
+
+static lv_obj_t *topbar_focused_scroll_target(lv_obj_t *screen) {
+	lv_group_t *group = lv_group_get_default();
+	lv_obj_t *focused = group ? lv_group_get_focused(group) : NULL;
+	if (!focused || !topbar_obj_visible(focused, screen)) {
+		return NULL;
+	}
+	for (lv_obj_t *o = lv_obj_get_parent(focused); o && o != screen; o = lv_obj_get_parent(o)) {
+		if (topbar_is_scroll_target(o, screen)) {
+			return o;
+		}
+	}
+	return NULL;
+}
+
+static void topbar_find_largest_scroll_target(lv_obj_t *parent, lv_obj_t *screen, lv_obj_t **best,
+											  int32_t *best_area) {
+	uint32_t n = lv_obj_get_child_count(parent);
+	for (uint32_t i = 0; i < n; i++) {
+		lv_obj_t *child = lv_obj_get_child(parent, (int32_t)i);
+		if (!child || lv_obj_is_hidden(child) || lv_obj_is_floating(child)) {
+			continue;
+		}
+		if (topbar_is_scroll_target(child, screen)) {
+			int32_t area = topbar_visible_area(child, screen);
+			if (area > *best_area) {
+				*best_area = area;
+				*best = child;
+			}
+		}
+		topbar_find_largest_scroll_target(child, screen, best, best_area);
+	}
+}
+
+static void topbar_scroll_page_to_top(void) {
+	if (quickpanel_is_open() || player_sheet_is_open() || coverflow_is_open()) {
+		return;
+	}
+	lv_obj_t *screen = lv_screen_active();
+	if (!screen) {
+		return;
+	}
+	lv_obj_update_layout(screen);
+
+	lv_obj_t *target = topbar_focused_scroll_target(screen);
+	if (!target) {
+		int32_t best_area = 0;
+		topbar_find_largest_scroll_target(screen, screen, &target, &best_area);
+	}
+	if (!target || lv_obj_get_scroll_y(target) <= 0) {
+		return;
+	}
+	lv_obj_scroll_to_y(target, 0, LV_ANIM_ON);
+}
+
 // A downward drag starting on the status bar pulls the control panel in, and the
 // panel follows the finger the whole way instead of snapping open the moment the
 // gesture is recognised. A short drag released early falls back out.
+//
+// A press that never travelled beyond the tap wobble, and never started a drag,
+// is a tap: the page underneath goes back to the top, the way Home does.
 static void topbar_drag_cb(lv_event_t *e) {
 	static lv_point_t start;
 	static bool tracking;
 	static bool engaged;
+	static bool moved;
 
 	lv_indev_t *indev = lv_indev_active();
 	if (!indev) {
@@ -832,6 +944,7 @@ static void topbar_drag_cb(lv_event_t *e) {
 		// through quickpanel_drag_*().
 		tracking = !quickpanel_is_open() && !quickpanel_blocked();
 		engaged = false;
+		moved = false;
 		return;
 	}
 	if (!tracking) {
@@ -840,9 +953,13 @@ static void topbar_drag_cb(lv_event_t *e) {
 
 	lv_point_t p;
 	lv_indev_get_point(indev, &p);
+	int dx = p.x - start.x;
 	int dy = p.y - start.y;
 
 	if (code == LV_EVENT_PRESSING) {
+		if (abs(dx) > TOPBAR_TAP_SLOP_PX || abs(dy) > TOPBAR_TAP_SLOP_PX) {
+			moved = true;
+		}
 		if (!engaged) {
 			if (dy < 8) {
 				return; // still a press, not a pull
@@ -861,6 +978,9 @@ static void topbar_drag_cb(lv_event_t *e) {
 			quickpanel_drag_end();
 			return;
 		}
+		if (code != LV_EVENT_RELEASED) {
+			return;
+		}
 
 		// A flick quick enough to be over between two reads of the touch panel
 		// produces a press and a release with no PRESSING in between, so the
@@ -870,6 +990,11 @@ static void topbar_drag_cb(lv_event_t *e) {
 		// far below where it landed.
 		if (dy >= FLICK_OPEN_PX) {
 			quickpanel_open();
+			return;
+		}
+
+		if (!moved && abs(dx) <= TOPBAR_TAP_SLOP_PX && abs(dy) <= TOPBAR_TAP_SLOP_PX) {
+			topbar_scroll_page_to_top();
 		}
 	}
 }

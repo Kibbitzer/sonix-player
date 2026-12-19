@@ -66,6 +66,9 @@ void coverflow_set_horizontal(bool on);
 // thing the page is for.
 void coverflow_attach_edge(lv_obj_t *grid, gui_config_t *cfg);
 
+// True while the album carousel sheet is up.
+bool coverflow_is_open(void);
+
 // True while that pull is being followed, and for one tick afterwards. The
 // gesture starts on a tile, and the tile still gets its CLICKED when the finger
 // lifts, so every handler on the Musica grid has to ask -- otherwise the sheet
