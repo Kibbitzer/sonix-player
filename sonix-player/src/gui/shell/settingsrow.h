@@ -22,6 +22,15 @@ int settingsrow_content_top(gui_config_t *cfg);
 // container the rows go into.
 lv_obj_t *settingsrow_page(lv_obj_t *screen, gui_config_t *cfg, const char *title);
 
+// Saves each page's scroll position while the Settings app (settings_screen)
+// stays active or in the back-stack, and restores it when the page is opened
+// again. Outside Settings pages still reopen at the top as before.
+void settingsrow_scroll_memory_sync_scope(void);
+
+// Drops every saved position and scrolls the Settings pages back to the top.
+// Called when leaving Settings, on standby and at the end of a session.
+void settingsrow_scroll_memory_clear(void);
+
 // Narrows a heading to clear `buttons` controls in the page's top right corner.
 // The heading is built reserving room for one; a page with more has to say so,
 // or a long title runs underneath them. Harmless to call with 1, and 0 gives a

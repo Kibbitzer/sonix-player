@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "src/gui/fonts/fonts.h"
+#include "src/gui/settings/settings.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/switcher.h"
@@ -107,21 +108,102 @@ int settingsrow_content_top(gui_config_t *cfg) {
 	return cfg->top_bar_height + cfg->padding + CORNER_BTN_SIZE + cfg->padding;
 }
 
-// Every page built by settingsrow_page() reopens scrolled to the top; a long
-// page would otherwise stay wherever it was last left.
+// While the Settings app is open (settings_screen active or in the back-stack),
+// each submenu remembers its scroll position across menu switches; the cache
+// lives only for that visit and is cleared when Settings is left. Pages outside
+// Settings keep reopening scrolled to the top.
 //
-// The reset runs on unload, not on load. On load it would race: many pages
-// rebuild their content inside LV_EVENT_SCREEN_LOADED, and LVGL calls callbacks
-// in registration order, so this one -- registered inside settingsrow_page() --
-// would run before the content exists. On unload the page is already off
-// screen, so it scrolls back invisibly.
-//
-// The sheet player needs no handling: it opens on the top layer without a
-// screen change, so the page beneath is never unloaded and keeps its position.
-static void page_scroll_top_cb(lv_event_t *e) {
-	lv_obj_t *container = (lv_obj_t *)lv_event_get_user_data(e);
-	if (container) {
-		lv_obj_scroll_to_y(container, 0, LV_ANIM_OFF);
+// The restore has to wait for the page's own LV_EVENT_SCREEN_LOADED callbacks,
+// which rebuild dynamic content and run after the one registered here, so it
+// is deferred to the event loop and lays the container out again first.
+#define SCROLL_MEMORY_MAX 160
+
+typedef struct {
+	lv_obj_t *screen;
+	lv_obj_t *container;
+	int y;
+	bool cached;
+} scroll_memory_entry_t;
+
+static scroll_memory_entry_t scroll_entries[SCROLL_MEMORY_MAX];
+static int scroll_entry_count;
+
+static bool settings_scroll_in_scope(void) {
+	if (!settings_screen) {
+		return false;
+	}
+	return lv_screen_active() == settings_screen || switcher_screen_in_history(settings_screen);
+}
+
+static scroll_memory_entry_t *scroll_entry_for(lv_obj_t *screen) {
+	for (int i = 0; i < scroll_entry_count; i++) {
+		if (scroll_entries[i].screen == screen) {
+			return &scroll_entries[i];
+		}
+	}
+	return NULL;
+}
+
+static void page_scroll_restore_async(void *user) {
+	scroll_memory_entry_t *entry = (scroll_memory_entry_t *)user;
+	if (!entry || !entry->screen || !entry->container) {
+		return;
+	}
+	if (lv_screen_active() != entry->screen) {
+		return;
+	}
+	int y = entry->cached ? entry->y : 0;
+	lv_obj_update_layout(entry->screen);
+	lv_obj_scroll_to_y(entry->container, y, LV_ANIM_OFF);
+}
+
+static void page_scroll_loaded_cb(lv_event_t *e) {
+	scroll_memory_entry_t *entry = (scroll_memory_entry_t *)lv_event_get_user_data(e);
+	if (!entry || !entry->container) {
+		return;
+	}
+	if (entry->cached) {
+		lv_async_call(page_scroll_restore_async, entry);
+	} else {
+		lv_obj_scroll_to_y(entry->container, 0, LV_ANIM_OFF);
+	}
+}
+
+static void page_scroll_unloaded_cb(lv_event_t *e) {
+	scroll_memory_entry_t *entry = (scroll_memory_entry_t *)lv_event_get_user_data(e);
+	if (!entry || !entry->container) {
+		return;
+	}
+	if (settings_scroll_in_scope()) {
+		entry->y = lv_obj_get_scroll_y(entry->container);
+		entry->cached = true;
+	} else {
+		entry->cached = false;
+		entry->y = 0;
+		lv_obj_scroll_to_y(entry->container, 0, LV_ANIM_OFF);
+	}
+}
+
+void settingsrow_scroll_memory_clear(void) {
+	lv_obj_t *active = lv_screen_active();
+	bool active_in_scope = settings_scroll_in_scope();
+	for (int i = 0; i < scroll_entry_count; i++) {
+		scroll_memory_entry_t *entry = &scroll_entries[i];
+		bool is_active = active_in_scope && entry->screen == active;
+		if (!entry->cached && !is_active) {
+			continue;
+		}
+		entry->cached = false;
+		entry->y = 0;
+		if (entry->container) {
+			lv_obj_scroll_to_y(entry->container, 0, LV_ANIM_OFF);
+		}
+	}
+}
+
+void settingsrow_scroll_memory_sync_scope(void) {
+	if (!settings_scroll_in_scope()) {
+		settingsrow_scroll_memory_clear();
 	}
 }
 
@@ -149,7 +231,24 @@ lv_obj_t *settingsrow_page(lv_obj_t *screen, gui_config_t *cfg, const char *titl
 	switcher_attach_back_gesture(container);
 	miniplayer_attach_scroll(container);
 
-	lv_obj_add_event_cb(screen, page_scroll_top_cb, LV_EVENT_SCREEN_UNLOADED, container);
+	scroll_memory_entry_t *entry = scroll_entry_for(screen);
+	if (!entry) {
+		if (scroll_entry_count < SCROLL_MEMORY_MAX) {
+			entry = &scroll_entries[scroll_entry_count++];
+			entry->screen = screen;
+			entry->container = container;
+			entry->y = 0;
+			entry->cached = false;
+		} else {
+			fprintf(stderr, "settingsrow: no room for another scroll memory entry (max %d)\n",
+					SCROLL_MEMORY_MAX);
+		}
+	}
+	if (entry) {
+		entry->container = container;
+		lv_obj_add_event_cb(screen, page_scroll_loaded_cb, LV_EVENT_SCREEN_LOADED, entry);
+		lv_obj_add_event_cb(screen, page_scroll_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, entry);
+	}
 
 	return container;
 }

@@ -10,6 +10,7 @@
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/pulldown.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/settingsrow.h"
 #include "src/gui/library/audiobooks.h"
 #include "src/gui/library/libraryscan.h"
 #include "src/gui/shell/main_menu.h"
@@ -102,6 +103,18 @@ static lv_obj_t *history_pop(void) {
 
 static void load_screen(lv_obj_t *target_screen);
 static void chevron_apply_color(void);
+
+bool switcher_screen_in_history(lv_obj_t *screen) {
+	if (!screen) {
+		return false;
+	}
+	for (int i = 0; i < screen_history_len; i++) {
+		if (screen_history[i] == screen) {
+			return true;
+		}
+	}
+	return false;
+}
 
 // Forgets the whole back-stack: the next chevron press lands on the main
 // menu. For pages that end a one-way flow (a finished scan) where walking
@@ -530,6 +543,7 @@ static void load_screen(lv_obj_t *target_screen) {
 	theme_notify_screen_shown(target_screen);
 
 	lv_screen_load(target_screen);
+	settingsrow_scroll_memory_sync_scope();
 }
 
 // Pages that have something to say before they will let go of the chevron.

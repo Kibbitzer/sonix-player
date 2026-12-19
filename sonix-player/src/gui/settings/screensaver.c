@@ -11,6 +11,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/settings/screensavergrid.h"
 #include "src/gui/shell/clocklabel.h"
+#include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/scrolltext.h"
@@ -472,6 +473,9 @@ bool screensaver_prepare(void) {
 	// screensaver is disabled.
 	if (!power_screen_is_on()) {
 		screensavergrid_on_screen_off();
+		// A blank/standby ends the Settings scroll session: a new visit starts
+		// each submenu at the top.
+		settingsrow_scroll_memory_clear();
 	}
 	if (!saver || !enabled) {
 		return false;
