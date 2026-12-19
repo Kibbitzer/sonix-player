@@ -9,6 +9,7 @@
 #include "src/gui/settings/bootlogopage.h"
 #include "src/gui/shell/corners.h"
 #include "src/gui/shell/main_menu.h"
+#include "src/gui/shell/quickpanel.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
@@ -24,6 +25,7 @@ static lv_obj_t *btn_metro;
 static lv_obj_t *btn_clock[4]; // left / centre / right / hidden
 static lv_obj_t *btn_accent[THEME_ACCENT_COUNT]; // the coloured circles
 static lv_obj_t *tint_toggle;
+static lv_obj_t *quickpanel_art_toggle;
 static lv_obj_t *battery_percent_toggle;
 static lv_obj_t *statusbar_always_toggle;
 static lv_obj_t *rounded_corners_toggle;
@@ -58,6 +60,11 @@ static void rounded_corners_cb(lv_event_t *e) {
 static void dynamic_tint_cb(lv_event_t *e) {
 	(void)e;
 	theme_set_dynamic_tint(lv_obj_has_state(tint_toggle, LV_STATE_CHECKED));
+}
+
+static void quickpanel_art_cb(lv_event_t *e) {
+	(void)e;
+	quickpanel_art_card_set(lv_obj_has_state(quickpanel_art_toggle, LV_STATE_CHECKED));
 }
 
 static void refresh_text_size_pills(void) {
@@ -357,6 +364,20 @@ void appearance_init(gui_config_t *cfg) {
 	lv_obj_add_style(tint_note, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(tint_note, &font_ui_22, 0);
 	lv_label_set_text(tint_note, tr("appearance_dynamic_tint_note"));
+
+	// The control centre's now-playing card, optionally filled with the sleeve:
+	// blurred luminance-toned gradient on the left, original art on the right,
+	// larger text with local black/white contrast.
+	settingsrow_toggle(container, "appearance_quickpanel_art", &quickpanel_art_toggle, quickpanel_art_cb);
+	if (quickpanel_art_card_enabled()) {
+		lv_obj_add_state(quickpanel_art_toggle, LV_STATE_CHECKED);
+	}
+	lv_obj_t *quickpanel_art_note = lv_label_create(container);
+	lv_label_set_long_mode(quickpanel_art_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(quickpanel_art_note, lv_pct(100));
+	lv_obj_add_style(quickpanel_art_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(quickpanel_art_note, &font_ui_22, 0);
+	lv_label_set_text(quickpanel_art_note, tr("appearance_quickpanel_art_note"));
 
 	// The picture shown while the player boots, which follows the theme and
 	// the accent unless one of the user's own is chosen.

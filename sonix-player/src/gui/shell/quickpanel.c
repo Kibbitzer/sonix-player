@@ -256,15 +256,47 @@ static lv_obj_t *np_next_icon;
 static lv_obj_t *np_star_btn;
 static lv_obj_t *np_repeat_btn;
 static lv_obj_t *np_star_icon;
+static lv_obj_t *np_art_bg;
+static lv_obj_t *np_top;
+static lv_obj_t *np_info;
+static int np_info_default_w;
 static lv_obj_t *np_cover_box;
 static lv_obj_t *np_cover;
 static cover_image_t np_cover_image;
 static bool np_cover_has;
 static bool np_cover_waiting;
+static bool np_cover_art; // the outstanding/current image is the album-art card
+static int np_cover_art_w, np_cover_art_h;
 static char np_cover_path[512];
+static bool np_art_mode;
+static bool np_art_has_ink;
+static uint32_t np_art_ink_rgb;
+static lv_color_t np_art_ink;
+static bool np_art_card_loaded;
+static bool np_art_card_on;
 static lv_timer_t *poll_timer;
 
 bool quickpanel_is_open(void) { return panel_open; }
+
+static void refresh_now_playing_card(void);
+
+bool quickpanel_art_card_enabled(void) {
+	if (!np_art_card_loaded) {
+		np_art_card_on = config_get_int("quickpanel", "album_art_card", 0) != 0;
+		np_art_card_loaded = true;
+	}
+	return np_art_card_on;
+}
+
+void quickpanel_art_card_set(bool on) {
+	np_art_card_on = on;
+	np_art_card_loaded = true;
+	config_set_int("quickpanel", "album_art_card", on ? 1 : 0);
+	config_save();
+	if (np_card) {
+		refresh_now_playing_card();
+	}
+}
 
 static bool quickpanel_metro_icons(void) {
 	return main_menu_icon_theme() == ICON_THEME_METRO;
@@ -276,7 +308,7 @@ static bool quickpanel_metro_icons(void) {
 
 static void refresh_repeat_icon(void) {
 	lv_color_t active = theme()->accent;
-	lv_color_t inactive = lv_color_make(128, 128, 128);
+	lv_color_t inactive = np_art_has_ink ? np_art_ink : lv_color_make(128, 128, 128);
 	const lv_image_dsc_t *glyph;
 	lv_color_t color;
 
@@ -308,33 +340,131 @@ static void refresh_repeat_icon(void) {
 	lv_obj_set_style_image_recolor_opa(np_repeat_icon, LV_OPA_COVER, 0);
 }
 
+// Layout for the album-art card option: text grows and sits at the top-left
+// over the blurred gradient field, the separate square cover goes away, and
+// the transport keeps its bottom strip. Turning it back off restores every
+// original size and placement.
+static void np_art_apply_layout(bool on) {
+	if (!np_card || !np_top || !np_info || !np_art_bg || !np_title || !np_artist) {
+		return;
+	}
+	lv_obj_set_style_clip_corner(np_card, on, 0);
+	if (on) {
+		lv_obj_set_flex_align(np_card, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_height(np_top, LV_SIZE_CONTENT);
+		lv_obj_set_flex_align(np_top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+		lv_obj_set_hidden(np_cover_box, true);
+		lv_obj_set_width(np_info, lv_pct(48));
+		lv_obj_set_height(np_info, LV_SIZE_CONTENT);
+		lv_obj_set_flex_align(np_info, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+		lv_obj_set_style_pad_row(np_info, 4, 0);
+		lv_obj_set_style_text_font(np_title, &font_ui_26, 0);
+		lv_obj_set_height(np_title, lv_font_get_line_height(&font_ui_26));
+		lv_obj_set_style_text_font(np_artist, &font_ui_24, 0);
+		lv_obj_set_height(np_artist, lv_font_get_line_height(&font_ui_24));
+	} else {
+		lv_obj_set_flex_align(np_card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_height(np_top, NP_COVER_SIZE);
+		lv_obj_set_flex_align(np_top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_hidden(np_cover_box, false);
+		lv_obj_set_width(np_info, np_info_default_w);
+		lv_obj_set_height(np_info, lv_pct(100));
+		lv_obj_set_flex_align(np_info, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_pad_row(np_info, NP_INFO_GAP, 0);
+		lv_obj_set_style_text_font(np_title, &font_ui_22, 0);
+		lv_obj_set_height(np_title, lv_font_get_line_height(&font_ui_22));
+		lv_obj_set_style_text_font(np_artist, &font_ui_22, 0);
+		lv_obj_set_height(np_artist, lv_font_get_line_height(&font_ui_22));
+		lv_obj_remove_local_style_prop(np_title, LV_STYLE_TEXT_COLOR, 0);
+		lv_obj_remove_local_style_prop(np_artist, LV_STYLE_TEXT_COLOR, 0);
+	}
+	lv_obj_set_style_pad_row(np_card, NP_TRANSPORT_PAD_TOP, 0);
+}
+
+static void np_art_bg_fit(void) {
+	int w = lv_obj_get_width(np_card);
+	int h = lv_obj_get_height(np_card);
+	if (w < 2 || h < 2) {
+		return;
+	}
+	lv_obj_set_pos(np_art_bg, -lv_obj_get_style_pad_left(np_card, 0), -lv_obj_get_style_pad_top(np_card, 0));
+	lv_obj_set_size(np_art_bg, w, h);
+}
+
+static void np_art_apply_text_ink(void) {
+	if (!np_title || !np_artist) {
+		return;
+	}
+	if (np_art_has_ink) {
+		lv_obj_set_style_text_color(np_title, np_art_ink, 0);
+		lv_obj_set_style_text_color(np_artist, np_art_ink, 0);
+	} else {
+		lv_obj_remove_local_style_prop(np_title, LV_STYLE_TEXT_COLOR, 0);
+		lv_obj_remove_local_style_prop(np_artist, LV_STYLE_TEXT_COLOR, 0);
+	}
+}
+
 // The now-playing cover, decoded by the coverloader worker (never on this
 // thread) and collected here on the poll/refresh cadence. Only a change of
-// track asks again; the previous buffer is freed when the new one lands or
-// the track goes away. No artwork (or a radio) leaves the box showing the
-// theme's cover_bg.
+// track, card style or card size asks again; the previous buffer is freed when
+// the new one lands or the track goes away. With the album-art card option on,
+// the worker returns the left blurred gradient + right original composite, and
+// the card's text ink follows its local left-field luminance (black or white).
 static void refresh_np_cover(const device_state_t *state) {
 	if (!np_cover_box || !np_cover) {
 		return;
 	}
 	lv_obj_set_style_bg_color(np_cover_box, theme()->cover_bg, 0);
 
+	bool art = quickpanel_art_card_enabled();
+	int art_w = 0, art_h = 0;
+	if (art) {
+		art_w = lv_obj_get_width(np_card);
+		art_h = lv_obj_get_height(np_card);
+	}
+	bool layout_change = art != np_art_mode;
+	if (layout_change) {
+		np_art_mode = art;
+		np_art_apply_layout(art);
+	}
+	if (art) {
+		np_art_bg_fit();
+		if (!np_cover_has || !np_cover_art) {
+			np_art_has_ink = false;
+			if (np_art_bg) {
+				lv_obj_set_hidden(np_art_bg, true);
+			}
+		}
+		lv_obj_set_hidden(np_cover, true);
+	}
+
 	const char *path = !state->live && state->current_file[0] ? state->current_file : "";
-	if (strcmp(path, np_cover_path) != 0) {
+	bool changed = strcmp(path, np_cover_path) != 0 || np_cover_art != art ||
+				   (art && (np_cover_art_w != art_w || np_cover_art_h != art_h));
+	if (changed) {
 		snprintf(np_cover_path, sizeof(np_cover_path), "%s", path);
 		lv_image_set_src(np_cover, NULL);
+		lv_image_set_src(np_art_bg, NULL);
 		if (np_cover_has) {
 			cover_free(&np_cover_image);
 			np_cover_has = false;
 		}
 		lv_obj_set_hidden(np_cover, true);
+		lv_obj_set_hidden(np_art_bg, true);
 		np_cover_waiting = false;
+		np_cover_art = art;
+		np_cover_art_w = art_w;
+		np_cover_art_h = art_h;
+		np_art_has_ink = false;
+		np_art_ink_rgb = 0;
 		coverloader_release(COVERLOADER_QUICKPANEL);
-		if (path[0]) {
+		if (path[0] && (!art || (art_w >= 2 && art_h >= 2))) {
 			coverloader_start();
 			int pw = 0, ph = 0;
 			player_cover_box(&pw, &ph);
-			if (pw > 0 && ph > 0) {
+			if (art) {
+				coverloader_request_quickpanel_art(COVERLOADER_QUICKPANEL, path, pw, ph, art_w, art_h);
+			} else if (pw > 0 && ph > 0) {
 				coverloader_request_shared(COVERLOADER_QUICKPANEL, path, NP_COVER_SIZE, pw, ph);
 			} else {
 				coverloader_request(COVERLOADER_QUICKPANEL, path, NP_COVER_SIZE);
@@ -349,17 +479,33 @@ static void refresh_np_cover(const device_state_t *state) {
 	bool finished = false;
 	if (coverloader_take(COVERLOADER_QUICKPANEL, &image, &finished)) {
 		lv_image_set_src(np_cover, NULL);
+		lv_image_set_src(np_art_bg, NULL);
 		if (np_cover_has) {
 			cover_free(&np_cover_image);
 		}
 		np_cover_image = image;
 		np_cover_image.dsc.data = np_cover_image.pixels; // the struct moved, the buffer did not
 		np_cover_has = true;
-		lv_image_set_src(np_cover, &np_cover_image.dsc);
-		lv_obj_set_hidden(np_cover, false);
+		if (np_cover_art) {
+			lv_image_set_src(np_art_bg, &np_cover_image.dsc);
+			lv_obj_set_hidden(np_art_bg, false);
+			lv_obj_set_hidden(np_cover, true);
+			if (np_cover_image.has_text_luminance) {
+				np_art_has_ink = true;
+				np_art_ink_rgb = cover_ink_for_luminance(np_cover_image.text_luminance);
+				np_art_ink = lv_color_hex(np_art_ink_rgb);
+			} else {
+				np_art_has_ink = false;
+			}
+		} else {
+			lv_obj_set_hidden(np_art_bg, true);
+			lv_obj_set_hidden(np_cover, false);
+			lv_image_set_src(np_cover, &np_cover_image.dsc);
+			np_art_has_ink = false;
+		}
 		np_cover_waiting = false;
 	} else if (finished) {
-		np_cover_waiting = false; // no artwork: the cover_bg box stays
+		np_cover_waiting = false; // no artwork: theme card/cover_bg fallback stays
 	}
 }
 
@@ -474,6 +620,13 @@ static void refresh_now_playing_card(void) {
 																			  : &icon_metro_next_10);
 		}
 	}
+	lv_color_t flat_ink = np_art_has_ink ? np_art_ink : theme()->text_primary;
+	if (np_prev_icon) {
+		lv_obj_set_style_image_recolor(np_prev_icon, flat_ink, 0);
+	}
+	if (np_next_icon) {
+		lv_obj_set_style_image_recolor(np_next_icon, flat_ink, 0);
+	}
 
 	// Repeat/shuffle goes away on both books and podcasts: a queue of episodes is
 	// not an album. The star goes away only on books; on a podcast it stays and
@@ -497,7 +650,11 @@ static void refresh_now_playing_card(void) {
 	lv_obj_set_style_image_recolor(np_play_icon, theme()->accent, 0);
 	lv_obj_set_style_image_recolor_opa(np_play_icon, LV_OPA_COVER, 0);
 	if (np_play_btn) {
-		lv_obj_set_style_bg_color(np_play_btn, theme()->dark ? lv_color_white() : theme()->surface_pressed, 0);
+		lv_color_t disc = theme()->dark ? lv_color_white() : theme()->surface_pressed;
+		if (np_art_has_ink) {
+			disc = np_art_ink_rgb ? lv_color_white() : lv_color_black();
+		}
+		lv_obj_set_style_bg_color(np_play_btn, disc, 0);
 	}
 
 	// On a radio the star is about the station and lives in the radio database:
@@ -533,9 +690,11 @@ static void refresh_now_playing_card(void) {
 	}
 	lv_image_set_src(np_star_icon, quickpanel_metro_icons() ? (fav ? &icon_metro_star_filled : &icon_metro_star)
 												   : (fav ? &icon_star_filled : &icon_star));
-	lv_obj_set_style_image_recolor(np_star_icon, fav ? lv_color_make(246, 211, 45) : lv_color_make(150, 150, 150), 0);
+	lv_color_t star_off = np_art_has_ink ? np_art_ink : lv_color_make(150, 150, 150);
+	lv_obj_set_style_image_recolor(np_star_icon, fav ? lv_color_make(246, 211, 45) : star_off, 0);
 	lv_obj_set_style_image_recolor_opa(np_star_icon, LV_OPA_COVER, 0);
 
+	np_art_apply_text_ink();
 	refresh_repeat_icon();
 }
 
@@ -2361,8 +2520,18 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_pad_row(np_card, NP_TRANSPORT_PAD_TOP, 0);
 	lv_obj_add_event_cb(np_card, np_card_clicked_cb, LV_EVENT_CLICKED, NULL);
 
+	// Album-art card background: full card, behind everything, shown only when
+	// the Appearance option is on and the worker's composite has arrived.
+	np_art_bg = lv_image_create(np_card);
+	lv_obj_set_ignore_layout(np_art_bg, true);
+	lv_obj_set_size(np_art_bg, card_w, card_h);
+	lv_image_set_inner_align(np_art_bg, LV_IMAGE_ALIGN_STRETCH);
+	lv_obj_set_clickable(np_art_bg, false);
+	lv_obj_set_event_bubble(np_art_bg, true);
+	lv_obj_set_hidden(np_art_bg, true);
+
 	// The top block: cover on the left, title and artist on the right.
-	lv_obj_t *np_top = lv_obj_create(np_card);
+	np_top = lv_obj_create(np_card);
 	lv_obj_set_size(np_top, lv_pct(100), NP_COVER_SIZE);
 	lv_obj_set_style_bg_opa(np_top, LV_OPA_TRANSP, 0);
 	lv_obj_set_style_border_width(np_top, 0, 0);
@@ -2394,8 +2563,9 @@ void quickpanel_init(gui_config_t *cfg) {
 
 	// The info column beside the cover: the card's inner width minus the cover
 	// and the gap (238 px on the R1's 450 px card), inside the cover block.
-	lv_obj_t *np_info = lv_obj_create(np_top);
-	lv_obj_set_size(np_info, card_w - 2 * CARD_PADDING - NP_COVER_SIZE - NP_COVER_GAP, lv_pct(100));
+	np_info_default_w = card_w - 2 * CARD_PADDING - NP_COVER_SIZE - NP_COVER_GAP;
+	np_info = lv_obj_create(np_top);
+	lv_obj_set_size(np_info, np_info_default_w, lv_pct(100));
 	lv_obj_set_style_bg_opa(np_info, LV_OPA_TRANSP, 0);
 	lv_obj_set_style_border_width(np_info, 0, 0);
 	lv_obj_set_style_pad_all(np_info, 0, 0);

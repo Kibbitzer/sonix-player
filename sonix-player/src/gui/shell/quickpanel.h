@@ -18,6 +18,13 @@ bool quickpanel_blocked(void);
 void quickpanel_close(void);
 bool quickpanel_is_open(void);
 
+// Quickpanel now-playing card style: when on, the whole card is filled with the
+// sleeve artwork -- a blurred, luminance-toned gradient on the left fading to
+// the original cover on the right -- with larger adaptive text. Off by default
+// preserves the existing card. Saved in [quickpanel] album_art_card.
+bool quickpanel_art_card_enabled(void);
+void quickpanel_art_card_set(bool on);
+
 // Interactive open/close: the sheet follows the finger instead of jumping the
 // moment a drag starts. The status bar drives the downward gesture, the panel
 // itself the upward one; both call the same three.
