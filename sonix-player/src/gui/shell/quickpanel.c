@@ -273,6 +273,10 @@ static bool np_cover_waiting;
 static bool np_cover_art;       // the outstanding request is the album-art card
 static bool np_cover_shown_art; // np_cover_image is an album-art card composite
 static int np_cover_art_w, np_cover_art_h;
+static unsigned np_cover_gen; // bumped whenever np_cover_image contents change
+static unsigned np_art_bg_applied_gen;
+static unsigned np_cover_applied_gen;
+static int np_art_bg_applied_w, np_art_bg_applied_h;
 static char np_cover_path[512];
 static bool np_art_mode;
 static bool np_art_has_ink;
@@ -438,6 +442,11 @@ static void np_cover_clear_image(void) {
 		np_cover_has = false;
 	}
 	np_cover_shown_art = false;
+	np_cover_gen++;
+	np_art_bg_applied_gen = 0;
+	np_cover_applied_gen = 0;
+	np_art_bg_applied_w = 0;
+	np_art_bg_applied_h = 0;
 	lv_obj_set_hidden(np_cover, true);
 	lv_obj_set_hidden(np_art_bg, true);
 	np_art_has_ink = false;
@@ -501,6 +510,7 @@ static void refresh_np_cover(const device_state_t *state) {
 			np_cover_image.dsc.data = np_cover_image.pixels; // struct moved, buffer did not
 			np_cover_has = true;
 			np_cover_shown_art = np_cover_art;
+			np_cover_gen++;
 			np_art_has_ink = np_cover_shown_art && np_cover_image.has_text_luminance;
 			np_art_ink_rgb = 0;
 			if (np_art_has_ink) {
@@ -526,20 +536,60 @@ static void refresh_np_cover(const device_state_t *state) {
 		np_art_apply_layout(show_art);
 	}
 	if (show_art) {
-		np_art_bg_fit();
-		lv_image_set_src(np_art_bg, &np_cover_image.dsc);
-		lv_obj_set_hidden(np_art_bg, false);
-		lv_obj_set_hidden(np_cover, true);
+		int bg_w = lv_obj_get_width(np_card);
+		int bg_h = lv_obj_get_height(np_card);
+		if (np_art_bg_applied_w != bg_w || np_art_bg_applied_h != bg_h) {
+			np_art_bg_fit();
+			np_art_bg_applied_w = bg_w;
+			np_art_bg_applied_h = bg_h;
+		}
+		if (np_art_bg_applied_gen != np_cover_gen) {
+			lv_image_set_src(np_art_bg, &np_cover_image.dsc);
+			np_art_bg_applied_gen = np_cover_gen;
+		}
+		if (lv_obj_is_hidden(np_art_bg)) {
+			lv_obj_set_hidden(np_art_bg, false);
+		}
+		if (!lv_obj_is_hidden(np_cover)) {
+			lv_obj_set_hidden(np_cover, true);
+		}
 	} else if (np_cover_has && !np_cover_shown_art) {
-		lv_image_set_src(np_art_bg, NULL);
-		lv_obj_set_hidden(np_art_bg, true);
-		lv_obj_set_hidden(np_cover, false);
-		lv_image_set_src(np_cover, &np_cover_image.dsc);
+		if (np_art_bg_applied_gen != 0) {
+			lv_image_set_src(np_art_bg, NULL);
+			np_art_bg_applied_gen = 0;
+			np_art_bg_applied_w = 0;
+			np_art_bg_applied_h = 0;
+		}
+		if (!lv_obj_is_hidden(np_art_bg)) {
+			lv_obj_set_hidden(np_art_bg, true);
+		}
+		if (lv_obj_is_hidden(np_cover)) {
+			lv_obj_set_hidden(np_cover, false);
+		}
+		if (np_cover_applied_gen != np_cover_gen) {
+			lv_image_set_src(np_cover, &np_cover_image.dsc);
+			np_cover_applied_gen = np_cover_gen;
+		}
 	} else {
-		lv_image_set_src(np_art_bg, NULL);
-		lv_obj_set_hidden(np_art_bg, true);
-		lv_obj_set_hidden(np_cover, true);
-		lv_obj_set_hidden(np_cover_box, false);
+		if (np_art_bg_applied_gen != 0) {
+			lv_image_set_src(np_art_bg, NULL);
+			np_art_bg_applied_gen = 0;
+			np_art_bg_applied_w = 0;
+			np_art_bg_applied_h = 0;
+		}
+		if (np_cover_applied_gen != 0) {
+			lv_image_set_src(np_cover, NULL);
+			np_cover_applied_gen = 0;
+		}
+		if (!lv_obj_is_hidden(np_art_bg)) {
+			lv_obj_set_hidden(np_art_bg, true);
+		}
+		if (!lv_obj_is_hidden(np_cover)) {
+			lv_obj_set_hidden(np_cover, true);
+		}
+		if (lv_obj_is_hidden(np_cover_box)) {
+			lv_obj_set_hidden(np_cover_box, false);
+		}
 		np_art_has_ink = false;
 	}
 }
