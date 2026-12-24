@@ -108,9 +108,17 @@ static pthread_cond_t id_wakeup = PTHREAD_COND_INITIALIZER;
 // itself, first of all its jobs.
 static bool id_on_worker;
 static bool started;
+// The slot coverflow has put in front of the others, or -1. Read while
+// picking the next job, so a scroll only ever costs one call.
+static int priority_slot = -1;
 
 // Picks up the next slot waiting to be decoded. Called with the lock held.
 static int next_pending(void) {
+	// What is on screen goes first: coverflow marks the record nearest the
+	// middle, and a scroll queues every place it passes.
+	if (priority_slot >= 0 && slots[priority_slot].pending && !slots[priority_slot].running) {
+		return priority_slot;
+	}
 	for (int i = 0; i < COVERLOADER_SLOTS; i++) {
 		if (slots[i].pending && !slots[i].running) {
 			return i;
@@ -477,6 +485,15 @@ void coverloader_request(int slot_index, const char *path, int size) {
 	slot->pending = true;
 
 	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_prioritize(int slot_index) {
+	if (slot_index < 0 || slot_index >= COVERLOADER_SLOTS) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	priority_slot = slot_index;
 	pthread_mutex_unlock(&lock);
 }
 

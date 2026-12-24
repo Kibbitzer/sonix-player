@@ -20,6 +20,7 @@
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/radio.h"
 #include "src/system/streaming/tidalcache.h"
+#include "src/system/streaming/ytmcache.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -143,7 +144,7 @@ static bool remember_enabled(void) { return config_get_int("player", "remember_t
 // position, and a streaming cache file will not exist at the next boot.
 static bool remember_worth_saving(const device_state_t *state) {
 	return !state->live && state->current_file[0] && !qobuzcache_owns(state->current_file) &&
-		   !tidalcache_owns(state->current_file);
+		   !tidalcache_owns(state->current_file) && !ytmcache_owns(state->current_file);
 }
 
 void device_state_remember_restored(const char *path, double position) {
@@ -258,6 +259,18 @@ void device_state_get(device_state_t *out) {
 		out->status = audio_get_status();
 		audio_get_current_file(out->current_file, sizeof(out->current_file));
 		audio_get_progress(&out->progress_current_secs, &out->progress_total_secs);
+
+		// While a YouTube Music track is still downloading, its growing file
+		// has no trustworthy length of its own. The cache kept the one the
+		// service stated when the track was requested; use it whenever the
+		// decoder's own figure is missing or smaller (a partial file opened
+		// mid-download reports only what had arrived).
+		if (ytmcache_owns(out->current_file)) {
+			int known = ytmcache_duration_secs(out->current_file);
+			if (known > out->progress_total_secs) {
+				out->progress_total_secs = (double)known;
+			}
+		}
 
 		// While a skip button is held the position shown is the one the thumb
 		// has run to, not the one the decoder is at: the seek itself happens

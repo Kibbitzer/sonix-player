@@ -15,6 +15,7 @@ typedef struct {
 	char path[512];
 	long done;	// bytes written so far
 	long total; // final size, 0 when the server did not say
+	int duration_secs;
 	bool active;
 	bool failed;
 } slot_t;
@@ -22,6 +23,15 @@ typedef struct {
 static slot_t slots[GROWFILE_MAX];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t grew = PTHREAD_COND_INITIALIZER;
+
+// Readers that have a file open, whether or not it is still downloading. The
+// cache uses this to avoid truncating a file a decoder is still reading after
+// its download died.
+#define GROWFILE_READERS_MAX 16
+static struct {
+	char path[512];
+	int count;
+} readers[GROWFILE_READERS_MAX];
 
 // A reader of a growing file can block on a chunk that never arrives, for up to
 // twenty seconds. In that time stop, pause or another track may have been
@@ -47,7 +57,7 @@ static slot_t *find_locked(const char *path) {
 	return NULL;
 }
 
-void growfile_announce(const char *path, long total) {
+void growfile_announce_ex(const char *path, long total, int duration_secs) {
 	if (!path) {
 		return;
 	}
@@ -67,6 +77,7 @@ void growfile_announce(const char *path, long total) {
 		snprintf(slot->path, sizeof(slot->path), "%s", path);
 		slot->done = 0;
 		slot->total = total;
+		slot->duration_secs = duration_secs > 0 ? duration_secs : 0;
 		slot->active = true;
 		slot->failed = false;
 		// Log the exact path being tracked: it is the reference when a caller
@@ -82,6 +93,8 @@ void growfile_announce(const char *path, long total) {
 
 	pthread_mutex_unlock(&lock);
 }
+
+void growfile_announce(const char *path, long total) { growfile_announce_ex(path, total, 0); }
 
 void growfile_progress(const char *path, long done) {
 	pthread_mutex_lock(&lock);
@@ -128,6 +141,33 @@ bool growfile_is_growing(const char *path) {
 	return growing;
 }
 
+bool growfile_is_reading(const char *path) {
+	if (!path) {
+		return false;
+	}
+	pthread_mutex_lock(&lock);
+	bool found = false;
+	for (int i = 0; i < GROWFILE_READERS_MAX && !found; i++) {
+		found = readers[i].count > 0 && strcmp(readers[i].path, path) == 0;
+	}
+	pthread_mutex_unlock(&lock);
+	return found;
+}
+
+bool growfile_prefix_is_reading(const char *prefix) {
+	if (!prefix || !*prefix) {
+		return false;
+	}
+	size_t len = strlen(prefix);
+	pthread_mutex_lock(&lock);
+	bool found = false;
+	for (int i = 0; i < GROWFILE_READERS_MAX && !found; i++) {
+		found = readers[i].count > 0 && strncmp(readers[i].path, prefix, len) == 0;
+	}
+	pthread_mutex_unlock(&lock);
+	return found;
+}
+
 // ---------------------------------------------------------------------------
 // the reader
 // ---------------------------------------------------------------------------
@@ -142,6 +182,7 @@ struct growfile {
 	// Playback needs it, because from outside a read that waits and returns
 	// full looks like an ordinary slow read.
 	bool starved;
+	int duration_secs;
 };
 
 growfile_t *growfile_open(const char *path) {
@@ -161,6 +202,24 @@ growfile_t *growfile_open(const char *path) {
 	}
 	g->f = f;
 	snprintf(g->path, sizeof(g->path), "%s", path);
+
+	pthread_mutex_lock(&lock);
+	slot_t *slot = find_locked(path);
+	if (slot) {
+		g->duration_secs = slot->duration_secs;
+	}
+	for (int i = 0; i < GROWFILE_READERS_MAX; i++) {
+		if (readers[i].count > 0 && strcmp(readers[i].path, g->path) == 0) {
+			readers[i].count++;
+			break;
+		}
+		if (readers[i].count == 0) {
+			snprintf(readers[i].path, sizeof(readers[i].path), "%s", g->path);
+			readers[i].count = 1;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&lock);
 	return g;
 }
 
@@ -168,6 +227,16 @@ void growfile_close(growfile_t *g) {
 	if (!g) {
 		return;
 	}
+	pthread_mutex_lock(&lock);
+	for (int i = 0; i < GROWFILE_READERS_MAX; i++) {
+		if (readers[i].count > 0 && strcmp(readers[i].path, g->path) == 0) {
+			if (--readers[i].count == 0) {
+				readers[i].path[0] = '\0';
+			}
+			break;
+		}
+	}
+	pthread_mutex_unlock(&lock);
 	fclose(g->f);
 	free(g);
 }
@@ -261,12 +330,17 @@ size_t growfile_read(growfile_t *g, void *out, size_t bytes) {
 
 		long need = g->pos + (long)(bytes - got);
 		long available = wait_for_bytes(g, need);
-		if (available < 0 || available <= g->pos) {
-			break; // nobody is writing it any more, or it did not grow
+		if (available >= 0 && available <= g->pos) {
+			break; // still being written, but nothing has arrived since the last read
 		}
 
 		// A short fread leaves the stream at end-of-file; without clearing it
-		// every later read returns zero no matter how much data arrived.
+		// every later read returns zero no matter how much data arrived. This
+		// has to run when the writer has finished too, not only while the file
+		// is still growing: the writer can finish while the reader is not
+		// looking (a pause), and the bytes that landed since the short read are
+		// still owed. With the old growing-only test those bytes read as 0 --
+		// an end of track that never was, to opusfile and to the player.
 		clearerr(g->f);
 		if (fseek(g->f, g->pos, SEEK_SET) != 0) {
 			break;
@@ -327,6 +401,8 @@ bool growfile_take_starved(growfile_t *g) {
 	g->starved = false;
 	return true;
 }
+
+int growfile_duration_secs(growfile_t *g) { return g ? g->duration_secs : 0; }
 
 bool growfile_span(growfile_t *g, long *done, long *total) {
 	if (!g) {

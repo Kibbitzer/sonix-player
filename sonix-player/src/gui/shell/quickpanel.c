@@ -44,11 +44,15 @@
 #include "src/system/audio/eq.h"
 #include "src/system/playback/playlist.h"
 #include "src/system/playback/sleeptimer.h"
+#include "src/system/device/brightnessschedule.h"
 #include "src/system/device/power.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/qobuzsync.h"
 #include "src/system/streaming/tidalcache.h"
 #include "src/system/streaming/tidalsync.h"
+#include "src/system/streaming/ytm.h"
+#include "src/system/streaming/ytmcache.h"
+#include "src/system/streaming/ytmsync.h"
 #include "src/system/streaming/radio.h"
 #include "src/system/remote/dlna.h"
 #include "src/system/remote/sonixlink.h"
@@ -108,6 +112,7 @@
 static lv_obj_t *veil;	// dims the page still showing while the sheet is part-way in
 static lv_obj_t *panel; // the full-screen sheet, parked above the top edge
 static lv_obj_t *brightness_slider;
+static bool brightness_syncing;
 static lv_obj_t *mseb_btn, *eq_btn;
 static lv_obj_t *wifi_btn, *bt_btn;
 static lv_obj_t *fade_btn, *gain_btn;
@@ -364,7 +369,7 @@ static void np_art_apply_layout(bool on) {
 		lv_obj_set_height(np_top, LV_SIZE_CONTENT);
 		lv_obj_set_flex_align(np_top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 		lv_obj_set_hidden(np_cover_box, true);
-		lv_obj_set_width(np_info, lv_pct(48));
+		lv_obj_set_width(np_info, lv_pct(100));
 		lv_obj_set_height(np_info, LV_SIZE_CONTENT);
 		lv_obj_set_flex_align(np_info, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 		lv_obj_set_style_pad_row(np_info, 4, 0);
@@ -542,13 +547,14 @@ static void refresh_np_cover(const device_state_t *state) {
 			np_art_bg_fit();
 			np_art_bg_applied_w = bg_w;
 			np_art_bg_applied_h = bg_h;
+			np_art_bg_applied_gen = 0; // re-stretch to the new box
+		}
+		if (lv_obj_is_hidden(np_art_bg)) {
+			lv_obj_set_hidden(np_art_bg, false);
 		}
 		if (np_art_bg_applied_gen != np_cover_gen) {
 			lv_image_set_src(np_art_bg, &np_cover_image.dsc);
 			np_art_bg_applied_gen = np_cover_gen;
-		}
-		if (lv_obj_is_hidden(np_art_bg)) {
-			lv_obj_set_hidden(np_art_bg, false);
 		}
 		if (!lv_obj_is_hidden(np_cover)) {
 			lv_obj_set_hidden(np_cover, true);
@@ -748,6 +754,7 @@ static void refresh_now_playing_card(void) {
 	bool fav;
 	long qobuz_id = 0;
 	long tidal_id = 0;
+	long ytm_id = 0;
 	if (radio_current_station(&station)) {
 		fav = radio_fav_contains(station.uuid);
 	} else if (podcast) {
@@ -770,6 +777,12 @@ static void refresh_now_playing_card(void) {
 		// Reading the local database here would draw a star that disagrees with
 		// the one a tap fills.
 		fav = qobuzsync_is_favorite(qobuz_id);
+	} else if (state.current_file[0] && (ytm_id = ytmcache_track_id(state.current_file)) > 0) {
+		// A YouTube Music track: same account mirror as the player's star.
+		fav = ytmsync_is_favorite(ytm_id);
+		if (ytm_logged_in()) {
+			ytmsync_favorites_refresh(NULL);
+		}
 	} else {
 		fav = state.current_file[0] && library_fav_contains(state.current_file);
 	}
@@ -961,7 +974,9 @@ static void panel_prepare(void) {
 	if (value < BRIGHTNESS_FLOOR) {
 		value = max;
 	}
+	brightness_syncing = true;
 	lv_slider_set_value(brightness_slider, (int32_t)value, LV_ANIM_OFF);
+	brightness_syncing = false;
 	lv_obj_set_style_bg_color(brightness_slider, theme()->accent, LV_PART_INDICATOR);
 	// The sheet is built once at startup, so the knob outline has to be reapplied
 	// for whichever theme is live now; otherwise it keeps the ring (or lack of
@@ -1170,11 +1185,19 @@ static void panel_drag_cb(lv_event_t *e) {
 
 static void brightness_changed_cb(lv_event_t *e) {
 	(void)e;
-	power_set_brightness(lv_slider_get_value(brightness_slider));
+	if (brightness_syncing) {
+		return;
+	}
+	long value = lv_slider_get_value(brightness_slider);
+	brightness_schedule_manual_override(value);
+	power_set_brightness(value);
 }
 
 static void brightness_released_cb(lv_event_t *e) {
 	(void)e;
+	if (brightness_syncing || brightness_schedule_enabled()) {
+		return;
+	}
 	config_set_int("screen", "brightness", (int)lv_slider_get_value(brightness_slider));
 	config_save();
 }
@@ -1235,6 +1258,13 @@ static void qp_tidal_fav_done(bool ok, const char *error, void *user) {
 	gui_post(qp_fav_error_async, NULL);
 }
 
+static void qp_ytm_fav_done(bool ok, const char *error, void *user) {
+	(void)user;
+	snprintf(qp_fav_error, sizeof(qp_fav_error), "%s",
+			 ok ? "" : (error && error[0] ? error : tr("ytm_favourites_failed")));
+	gui_post(qp_fav_error_async, NULL);
+}
+
 static void star_cb(lv_event_t *e) {
 	(void)e;
 
@@ -1287,6 +1317,20 @@ static void star_cb(lv_event_t *e) {
 	if (tidal_id > 0) {
 		bool want = !tidalsync_is_favorite(tidal_id);
 		tidalsync_favorite_toggle(tidal_id, want, qp_tidal_fav_done, NULL);
+		refresh_now_playing_card();
+		player_refresh_now_playing();
+		return;
+	}
+
+	long ytm_id = ytmcache_track_id(state.current_file);
+	if (ytm_id > 0) {
+		if (!ytm_logged_in()) {
+			snprintf(qp_fav_error, sizeof(qp_fav_error), "%s", tr("ytm_not_signed_in"));
+			gui_post(qp_fav_error_async, NULL);
+			return;
+		}
+		bool want = !ytmsync_is_favorite(ytm_id);
+		ytmsync_favorite_toggle(ytm_id, want, qp_ytm_fav_done, NULL);
 		refresh_now_playing_card();
 		player_refresh_now_playing();
 		return;

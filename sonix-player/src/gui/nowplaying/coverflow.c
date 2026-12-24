@@ -228,6 +228,9 @@ static lv_obj_t *bar_hit;
 static lv_obj_t *title_label;
 static lv_obj_t *empty_label;
 static lv_timer_t *poll_timer;
+// The coverloader slot last put in front of the queue, so a scroll only calls
+// coverloader_prioritize when the nearest record changes.
+static int priority_id = -1;
 
 // The back of the record: the track list a tap on the middle cover turns it
 // around to show.
@@ -1822,8 +1825,20 @@ static void relayout(void) {
 	}
 	layout_base = base;
 
+	// The record under the eye first: the worker takes it before the places
+	// being scrolled past. One call per change of the nearest record.
+	int closest = CF_BEFORE + (scroll - (base << 16) >= CF_ONE / 2);
+	int id = slot_id(closest);
+	if (id != priority_id) {
+		coverloader_prioritize(id);
+		priority_id = id;
+	}
+
+	slot_bind(closest);
 	for (int i = 0; i < CF_SLOTS; i++) {
-		slot_bind(i);
+		if (i != closest) {
+			slot_bind(i);
+		}
 	}
 	// A sleeve asked for during a drag must be polled while the drag is still
 	// going, not only once it comes to rest. The timer pauses itself the

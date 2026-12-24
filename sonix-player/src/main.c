@@ -20,6 +20,7 @@
 #include "src/system/audio/waveform.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/gui.h"
+#include "src/gui/shell/theme.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/settings/powersettings.h"
 #include "src/gui/settings/settings.h"
@@ -53,6 +54,8 @@
 #include "src/system/streaming/podcastsubs.h"
 #include "src/system/streaming/podcaststate.h"
 #include "src/system/streaming/tidalcache.h"
+#include "src/system/streaming/ytm.h"
+#include "src/system/streaming/ytmcache.h"
 #include "src/system/streaming/streamkeys.h"
 #include "src/system/lastfm/lastfm.h"
 #include "src/system/listenbrainz/listenbrainz.h"
@@ -61,6 +64,7 @@
 #include "src/system/core/logging.h"
 #include "src/system/playback/playlist.h"
 #include "src/system/library/playlists.h"
+#include "src/system/device/brightnessschedule.h"
 #include "src/system/device/power.h"
 #include "src/system/streaming/radio.h"
 #include "src/system/device/screenshot.h"
@@ -148,6 +152,22 @@ static bool restore_saved_track(void) {
 static void restore_track_timer_cb(lv_timer_t *timer) {
 	lv_timer_delete(timer);
 	restore_saved_track();
+}
+
+// Cheap periodic check for the Appearance light/dark schedule. Wall-clock via
+// localtime_r inside theme_auto_tick(), so it is sleep-safe and repaints only
+// when the effective theme actually changes at 06:30 or 18:30.
+static void theme_schedule_timer_cb(lv_timer_t *timer) {
+	(void)timer;
+	theme_auto_tick();
+}
+
+// Cheap periodic check for the automatic backlight curve. localtime_r inside
+// brightness_schedule_tick() keeps it sleep-safe; it writes the backlight only
+// when the scheduled raw level changed.
+static void brightness_schedule_timer_cb(lv_timer_t *timer) {
+	(void)timer;
+	brightness_schedule_tick();
 }
 
 #ifndef HOST_BUILD
@@ -1263,6 +1283,10 @@ void display_set_rotation_mode(lv_display_rotation_t mode) {
 		lv_display_set_rotation(host_display, mode == LV_DISPLAY_ROTATION_180 ? LV_DISPLAY_ROTATION_0 : mode);
 	}
 }
+bool display_set_visualiser_presentation(bool on) {
+	(void)on;
+	return host_display != NULL;
+}
 
 // The touch panel on the simulator is the mouse inside the SDL window: there
 // is no evdev node to hand over, and nothing to switch off.
@@ -1356,6 +1380,9 @@ static lv_display_t *panel_disp;   // whichever display init_target_display made
 static lv_indev_t *fb_touch;	   // so the calibration can be flipped with the screen
 static lv_display_rotation_t fb_rot_mode = LV_DISPLAY_ROTATION_0;
 static uint8_t *rot_page;		   // the RAM page LVGL draws into while rotated
+static bool fb_visualiser;
+static uint32_t fb_visualiser_flip_at;
+#define FB_VISUALISER_RETIRE_MS 18
 
 // What this frame touched, and what each framebuffer page has not been given
 // yet (a bounding box each -- cheap, and a frame's damage is one region in
@@ -1465,14 +1492,36 @@ static void blit_rotated_90(uint16_t *dst, const uint16_t *src, const lv_area_t 
 	}
 }
 
+// Copies one dirty rectangle into `dst` without turning it: the visualiser's
+// staging page uses the same page bookkeeping as the rotated modes.
+static void blit_plain(uint16_t *dst, const uint16_t *src, const lv_area_t *area, int32_t width, int32_t height) {
+	int32_t x1 = area->x1 < 0 ? 0 : area->x1;
+	int32_t y1 = area->y1 < 0 ? 0 : area->y1;
+	int32_t x2 = area->x2 >= width ? width - 1 : area->x2;
+	int32_t y2 = area->y2 >= height ? height - 1 : area->y2;
+	if (x1 > x2 || y1 > y2) {
+		return;
+	}
+	size_t span = (size_t)(x2 - x1 + 1) * sizeof(uint16_t);
+	for (int32_t y = y1; y <= y2; y++) {
+		memcpy(dst + (size_t)y * width + x1, src + (size_t)y * width + x1, span);
+	}
+}
+
 static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
 	bool second_page;
+	bool staged = fb_rot_mode != LV_DISPLAY_ROTATION_0 || fb_visualiser;
 
-	if (fb_rot_mode != LV_DISPLAY_ROTATION_0) {
+	if (staged) {
 		// Collect this frame's damage; the copy happens once, on the last
 		// area, into the page that is NOT on screen.
 		area_merge(&rot_frame_dirty, area);
 		if (!lv_display_flush_is_last(disp)) {
+			lv_display_flush_ready(disp);
+			return;
+		}
+		if (fb_visualiser && lv_tick_elaps(fb_visualiser_flip_at) < FB_VISUALISER_RETIRE_MS) {
+			// Present the newest complete image on the next visualiser tick.
 			lv_display_flush_ready(disp);
 			return;
 		}
@@ -1492,10 +1541,15 @@ static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *
 			} else if (fb_rot_mode == LV_DISPLAY_ROTATION_90) {
 				blit_rotated_90(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.yres,
 								(int32_t)fb_var.xres, (int32_t)fb_var.yres);
-			} else {
+			} else if (fb_rot_mode == LV_DISPLAY_ROTATION_180) {
 				blit_rotated_180(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.xres,
 								 (int32_t)fb_var.yres);
+			} else {
+				blit_plain(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.xres, (int32_t)fb_var.yres);
 			}
+		}
+		if (fb_visualiser) {
+			fb_visualiser_flip_at = lv_tick_get();
 		}
 
 		area_clear(&rot_page_pending[target]);
@@ -1679,7 +1733,7 @@ void display_wake_end(lv_display_t *disp) {
 // over: an async call runs at the top of the next lv_timer_handler pass.
 static void free_rot_pages_cb(void *unused) {
 	(void)unused;
-	if (fb_rot_mode != LV_DISPLAY_ROTATION_0) {
+	if (fb_rot_mode != LV_DISPLAY_ROTATION_0 || fb_visualiser) {
 		return; // turned back on in the meantime
 	}
 	free(rot_page);
@@ -1758,7 +1812,7 @@ void display_set_rotation_mode(lv_display_rotation_t mode) {
 											: LV_DISPLAY_ROTATION_0);
 	fb_rot_mode = mode;
 
-	if (mode != LV_DISPLAY_ROTATION_0) {
+	if (mode != LV_DISPLAY_ROTATION_0 || fb_visualiser) {
 		// Both framebuffer pages still hold the picture the other way
 		// up, so they each owe a full frame (in this mode's coords).
 		area_clear(&rot_frame_dirty);
@@ -1798,6 +1852,44 @@ void display_set_rotation_mode(lv_display_rotation_t mode) {
 								: mode == LV_DISPLAY_ROTATION_90	? "90 (landscape)"
 								: mode == LV_DISPLAY_ROTATION_180 ? "on (180 degrees)"
 																  : "off");
+}
+
+bool display_set_visualiser_presentation(bool on) {
+	if (!fb_display) {
+		return false;
+	}
+	if (fb_visualiser == on) {
+		return true;
+	}
+	if (on) {
+		if (!rot_page) {
+			rot_page = malloc(fb_page_size);
+			if (!rot_page) {
+				fprintf(stderr, "fb: no memory for the visualiser page (%zu bytes)\n", fb_page_size);
+				return false;
+			}
+		}
+		if (fb_rot_mode == LV_DISPLAY_ROTATION_0) {
+			memset(rot_page, 0, fb_page_size);
+		}
+		fb_visualiser = true;
+		area_clear(&rot_frame_dirty);
+		area_set_full(&rot_page_pending[0]);
+		area_set_full(&rot_page_pending[1]);
+		lv_display_set_buffers(fb_display, rot_page, NULL, (uint32_t)fb_page_size, LV_DISPLAY_RENDER_MODE_DIRECT);
+		fb_visualiser_flip_at = lv_tick_get() - FB_VISUALISER_RETIRE_MS;
+	} else {
+		fb_visualiser = false;
+		if (fb_rot_mode == LV_DISPLAY_ROTATION_0) {
+			lv_display_set_buffers(fb_display, fb_mem, fb_mem + fb_page_size, (uint32_t)fb_page_size,
+								   LV_DISPLAY_RENDER_MODE_DIRECT);
+			lv_async_call(free_rot_pages_cb, NULL);
+		}
+	}
+	lv_obj_invalidate(lv_screen_active());
+	lv_obj_invalidate(lv_layer_top());
+	lv_obj_invalidate(lv_layer_sys());
+	return true;
 }
 
 void display_set_rotated(bool rotated) {
@@ -2091,6 +2183,7 @@ int main(int argc, char **argv) {
 	streamkeys_init();
 	qobuz_init();
 	tidal_init();
+	ytm_init();
 	lastfm_init();
 	listenbrainz_init();
 
@@ -2243,8 +2336,10 @@ int main(int argc, char **argv) {
 	waveform_set_cache_dir(gui_cfg.sd_root_path);
 	waveform_start();
 
-	// User playlists: plain .m3u files in <card>/Playlist.
+	// User playlists: tables in the index, or the .m3u files in <card>/Playlists
+	// when the Music settings say to use those.
 	playlists_init(gui_cfg.sd_root_path);
+	playlists_set_card_folder_mode(config_get_bool("music", "card_playlists", false));
 
 	// And the tree "play by folder" is allowed to walk: the same card, so the
 	// walk cannot wander off it.
@@ -2308,6 +2403,7 @@ int main(int argc, char **argv) {
 	const char *card_root = storage_sd_root();
 	qobuzcache_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
 	tidalcache_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
+	ytmcache_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
 	podcastcache_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
 	podcastsubs_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
 	podcaststate_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
@@ -2327,6 +2423,7 @@ int main(int argc, char **argv) {
 	// rather than to the local database.
 	library_forget_under(qobuzcache_dir());
 	library_forget_under(tidalcache_dir());
+	library_forget_under(ytmcache_dir());
 	if (!tls_available()) {
 		fprintf(stderr, "tls: unavailable; https radio stations cannot be opened\n");
 	}
@@ -2421,6 +2518,9 @@ int main(int argc, char **argv) {
 	}
 
 
+	lv_timer_create(theme_schedule_timer_cb, 30000, NULL);
+	lv_timer_create(brightness_schedule_timer_cb, 30000, NULL);
+
 #ifdef HOST_BUILD
 	lv_timer_create(host_shot_poll_cb, 200, NULL); // see host_shot_poll_cb
 #endif
@@ -2478,6 +2578,7 @@ int main(int argc, char **argv) {
 	power_set_double_tap_wake(config_get_int("screen", "double_tap_wake", 0) != 0);
 
 	power_init(&power_cfg, disp);
+	brightness_schedule_init();
 
 	// Charge limit, automatic shutdown and standby, as they were left. The
 	// screen timeout is the Screen page's setting and comes from there.

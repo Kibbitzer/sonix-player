@@ -18,6 +18,7 @@
 
 #include "src/system/audio/alsa-controls.h"
 #include "src/system/audio/audio.h"
+#include "src/system/audio/visualiser_audio.h"
 #include "src/system/audio/headset.h"
 #include "src/system/library/audiobookdb.h"
 #include "src/system/device/clock.h"
@@ -28,6 +29,7 @@
 #include "src/system/streaming/podcastcache.h"
 #include "src/system/streaming/podcastdl.h"
 #include "src/system/streaming/tidalcache.h"
+#include "src/system/streaming/ytmcache.h"
 #include "src/system/device/adb.h"
 #include "src/system/library/library.h"
 #include "src/system/remote/airplay.h"
@@ -621,7 +623,7 @@ static bool streaming_playback_active(void) {
 	if (!path[0]) {
 		return false;
 	}
-	return qobuzcache_owns(path) || tidalcache_owns(path) || podcastcache_owns(path);
+	return qobuzcache_owns(path) || tidalcache_owns(path) || ytmcache_owns(path) || podcastcache_owns(path);
 }
 
 // Whether the network is the point rather than an idle drain: an AirPlay
@@ -641,6 +643,7 @@ static bool wifi_in_use(void) {
 		   dlna_get_enabled() || sonixlink_get_enabled() ||
 		   wifitransfer_get_enabled() || qobuzcache_downloading_id() > 0 ||
 		   qobuzcache_network_wanted() || tidalcache_downloading_id() > 0 || tidalcache_network_wanted() ||
+		   ytmcache_downloading_id() > 0 || ytmcache_network_wanted() ||
 		   podcastcache_downloading_id() > 0 || podcastcache_network_wanted() || podcastdl_busy() ||
 		   lastfm_network_wanted() || listenbrainz_network_wanted() || ota_busy();
 }
@@ -698,7 +701,8 @@ static bool player_is_busy(bool playing, uint32_t input_idle) {
 		   library_scan_running() ||			   // a scan, which is also writing to the card
 		   audiobookdb_scan_running() || wifitransfer_running() || dlna_running() || airplay_running() ||
 		   sonixlink_is_connected() || // a phone driving the player, not a switch left on
-		   qobuzcache_downloading_id() > 0 || tidalcache_downloading_id() > 0 || podcastcache_downloading_id() > 0 ||
+		   qobuzcache_downloading_id() > 0 || tidalcache_downloading_id() > 0 || ytmcache_downloading_id() > 0 ||
+		   podcastcache_downloading_id() > 0 ||
 		   ota_busy(); // a firmware update being fetched
 }
 
@@ -1036,6 +1040,7 @@ void power_shutdown(void) {
 	// the user never put there and will not listen to again.
 	qobuzcache_clear_on_exit();
 	tidalcache_clear_on_exit();
+	ytmcache_clear_on_exit();
 	podcastcache_clear_on_exit();
 	dlna_clear_on_exit();
 
@@ -1482,6 +1487,7 @@ void power_set_wake_hook(bool (*cb)(void)) { g_wake_hook = cb; }
 
 void power_screen_off(void) {
 	waveform_set_screen_on(false); // told, but not a reason to stop -- see waveform.h
+	visualiser_audio_set_screen_on(false);
 	if (!g_screen_on) {
 		return;
 	}
@@ -1578,6 +1584,7 @@ void power_keep_animations_paused(void) {
 
 void power_screen_on(void) {
 	waveform_set_screen_on(true);
+	visualiser_audio_set_screen_on(true);
 	if (g_screen_on) {
 		return;
 	}

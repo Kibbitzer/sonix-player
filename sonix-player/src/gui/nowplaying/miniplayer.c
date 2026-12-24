@@ -25,11 +25,13 @@
 #include "src/gui/shell/powermenu.h"
 #include "src/gui/shell/quickpanel.h"
 #include "src/gui/shell/theme.h"
+#include "src/gui/streaming/ytmpage.h"
 #include "src/system/gearboy/gearboy.h"
 #include "src/system/gba/gba.h"
 #include "src/system/device/power.h"
 #include "src/system/playback/device_state.h"
 #include "src/system/streaming/radio.h"
+#include "src/system/streaming/ytmcache.h"
 
 #define MINI_HEIGHT 72
 #define MINI_ANIM_MS 180
@@ -112,8 +114,17 @@ static bool blocked(void) {
 	// The bar belongs on the track lists only -- album, playlist and artist
 	// tracks all live on medialist_tracks_screen. Home, the music menu, name
 	// lists, the artist's album list, the playlist browser and every other
-	// page keep it hidden.
-	return active != medialist_tracks_screen;
+	// page keep it hidden. YouTube Music keeps its own lists on ytm_list_screen
+	// and its home on ytm_screen, so those are the track lists for a YTM track.
+	if (active == medialist_tracks_screen) {
+		return false;
+	}
+	if (active == ytm_list_screen || active == ytm_screen) {
+		device_state_t state;
+		device_state_get(&state);
+		return !(state.current_file[0] && ytmcache_owns(state.current_file));
+	}
+	return true;
 }
 
 // Average colour of the RGB565 backdrop, sampled sparsely. Used only to pick a
@@ -248,13 +259,17 @@ void miniplayer_refresh(void) {
 		if (!title) {
 			title = "";
 		}
-		size_t tlen = strlen(title);
-		if (tlen >= sizeof(shown_title)) {
-			tlen = sizeof(shown_title) - 1;
+		// The bar is one line: a newline in the tag would still break it, so
+		// flatten control breaks before handing the text to the label.
+		char next_title[sizeof(shown_title)];
+		size_t n = 0;
+		for (const char *p = title; *p && n < sizeof(next_title) - 1; p++) {
+			char c = *p;
+			next_title[n++] = (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
 		}
-		if (tlen != strlen(shown_title) || memcmp(title, shown_title, tlen) != 0) {
-			memcpy(shown_title, title, tlen);
-			shown_title[tlen] = '\0';
+		next_title[n] = '\0';
+		if (strcmp(next_title, shown_title) != 0) {
+			memcpy(shown_title, next_title, n + 1);
 			lv_label_set_text(title_label, shown_title);
 		}
 
@@ -430,6 +445,9 @@ void miniplayer_init(gui_config_t *cfg) {
 	lv_obj_set_width(title_label, screen_w - margin * 2 - btn_size - margin * 2 - 8);
 	lv_label_set_long_mode(title_label, LV_LABEL_LONG_DOT);
 	lv_obj_set_style_text_font(title_label, &font_ui_22, 0);
+	// One line, always. LV_LABEL_LONG_DOT wraps before it truncates, and with
+	// the height left to content a long title grows to two lines.
+	lv_obj_set_height(title_label, lv_font_get_line_height(&font_ui_22));
 	lv_obj_set_style_text_color(title_label, theme()->text_primary, 0);
 	lv_obj_align(title_label, LV_ALIGN_LEFT_MID, margin, 0);
 

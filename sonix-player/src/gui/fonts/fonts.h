@@ -11,8 +11,12 @@
 // FreeType from the faces shipped in /usr/resource/sonix/fonts:
 //
 //   default.otf   MiSans Regular -- Latin, Greek, Cyrillic, kana, full CJK
+//   default-medium.otf / default-semibold.otf   MiSans Medium and SemiBold
 //   bold.otf      optional bold weight for the headings; regular stands in
 //                 when it is not there
+//   inter*.ttf, roboto*.ttf, roboto-condensed*.ttf, ibm-plex-sans*.ttf,
+//   ibm-plex-sans-condensed*.ttf   bundled Regular/Bold/Medium/SemiBold families
+//   segoe*.*       optional user-provided Segoe UI family
 //   korean.otf    Hangul, and the few Japanese marks MiSans lacks (the
 //                 middle dot, the wave dash): a subset of Pretendard
 //                 matched to MiSans
@@ -63,6 +67,12 @@ extern lv_font_t font_ui_72; // the screensaver's clock, nothing else is this bi
 // can be drawn without it, so the caller should treat that as fatal.
 bool fonts_init(void);
 
+// Opens the interface's current family and weight, with its script fallback
+// chain, at an arbitrary pixel size -- for a face the fixed sizes do not keep.
+// The caller owns the result and releases it with fonts_preview_close().
+lv_font_t *fonts_preview_open(int size);
+void fonts_preview_close(lv_font_t *font);
+
 // Settings -> Appearance -> Text size, stored as [ui] text_size and read by
 // fonts_init(). Values are kept stable so existing configs stay valid.
 #define FONTS_TEXT_NORMAL 0
@@ -80,18 +90,36 @@ int fonts_text_size(void);
 bool fonts_set_text_size(int size);
 
 // Settings -> Appearance -> Font, stored as [ui] font_family and read by
-// fonts_init(). The families use regular/bold files in the font directory:
-// inter.ttf/inter-bold.ttf, roboto.ttf/roboto-bold.ttf and the optional
-// user-provided segoe.ttf/otf (+ segoe-bold.*). A missing family file falls
-// back to the default MiSans faces.
+// fonts_init(). The families use regular/bold/medium/semibold files in the
+// font directory: inter*.ttf, roboto*.ttf, roboto-condensed*.ttf,
+// ibm-plex-sans*.ttf, ibm-plex-sans-condensed*.ttf and the optional
+// user-provided segoe*.* files. A missing family file falls back to the
+// default MiSans faces; scripts it lacks fall back to the default faces too.
 #define FONTS_FAMILY_DEFAULT 0
 #define FONTS_FAMILY_INTER 1
 #define FONTS_FAMILY_ROBOTO 2
 #define FONTS_FAMILY_SEGOE 3
-#define FONTS_FAMILY_COUNT 4
+#define FONTS_FAMILY_ROBOTO_CONDENSED 4
+#define FONTS_FAMILY_IBM_PLEX_SANS 5
+#define FONTS_FAMILY_IBM_PLEX_SANS_CONDENSED 6
+#define FONTS_FAMILY_COUNT 7
 
 int fonts_family(void);
 bool fonts_set_family(int family);
+
+// Settings -> Appearance -> Font weight, stored as [ui] font_weight and read
+// by fonts_init(). Values 0/1 stay stable for existing configs.
+// Fallback when a face is absent: Bold -> Regular;
+// Medium -> Regular; SemiBold -> Medium -> Bold -> Regular.
+// A missing family regular falls back to the default MiSans faces.
+#define FONTS_WEIGHT_REGULAR 0
+#define FONTS_WEIGHT_BOLD 1
+#define FONTS_WEIGHT_MEDIUM 2
+#define FONTS_WEIGHT_SEMIBOLD 3
+#define FONTS_WEIGHT_COUNT 4
+
+int fonts_weight(void);
+bool fonts_set_weight(int weight);
 
 // Called after every such switch, for a page that worked something out from a
 // font when it was built and has to work it out again.
@@ -106,7 +134,8 @@ void fonts_register_change(void (*cb)(void));
 void fonts_set_language(const char *name);
 
 // For the developer options page: which font files are in use, e.g.
-// "default.otf, bold.otf, Korean + Thai + Arabic". Never NULL.
+// "default.otf, default-medium.otf, bold.otf, Korean + Thai + Arabic".
+// Never NULL.
 const char *fonts_summary(void);
 
 #endif // FONTS_H

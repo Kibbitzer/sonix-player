@@ -26,6 +26,7 @@
 #include "src/system/core/config.h"
 #include "src/system/audio/headset.h"
 #include "src/system/core/lang.h"
+#include "src/system/device/brightnessschedule.h"
 #include "src/system/device/power.h"
 #include "src/system/device/screenshot.h"
 #include "src/system/device/system.h"
@@ -60,6 +61,8 @@ static lv_obj_t *othersettings_screen;
 static lv_obj_t *keyboard_screen;
 static lv_obj_t *brightness_slider;
 static lv_obj_t *brightness_value;
+static lv_obj_t *brightness_auto_switch;
+static bool brightness_syncing;
 static lv_obj_t *screen_off_value;
 static lv_obj_t *screen_off_slider;
 static lv_obj_t *doubletap_switch;
@@ -273,10 +276,16 @@ static void brightness_show_value(long value, long max) {
 	lv_label_set_text_fmt(brightness_value, "%d%%", (int)((value * 100 + max / 2) / max));
 }
 
-// Live while dragging: the panel follows the finger.
+// Live while dragging: the panel follows the finger. A manual move takes over
+// from the schedule: the saved manual level becomes this one and auto turns off,
+// so the next tick cannot overwrite the finger.
 static void brightness_changed_cb(lv_event_t *e) {
 	(void)e;
+	if (brightness_syncing) {
+		return;
+	}
 	long value = lv_slider_get_value(brightness_slider);
+	brightness_schedule_manual_override(value);
 	power_set_brightness(value);
 	brightness_show_value(value, lv_slider_get_max_value(brightness_slider));
 }
@@ -284,8 +293,27 @@ static void brightness_changed_cb(lv_event_t *e) {
 // Persisted once, when the finger lifts -- not on every pixel of the drag.
 static void brightness_released_cb(lv_event_t *e) {
 	(void)e;
+	if (brightness_syncing || brightness_schedule_enabled()) {
+		return;
+	}
 	config_set_int("screen", "brightness", (int)lv_slider_get_value(brightness_slider));
 	config_save();
+}
+
+static void brightness_auto_refresh(void) {
+	if (!brightness_auto_switch) {
+		return;
+	}
+	if (brightness_schedule_enabled()) {
+		lv_obj_add_state(brightness_auto_switch, LV_STATE_CHECKED);
+	} else {
+		lv_obj_remove_state(brightness_auto_switch, LV_STATE_CHECKED);
+	}
+}
+
+static void brightness_auto_toggle_cb(lv_event_t *e) {
+	(void)e;
+	brightness_schedule_set_enabled(lv_obj_has_state(brightness_auto_switch, LV_STATE_CHECKED));
 }
 
 // The panel's real range is only known after power_init() has run, which is
@@ -303,8 +331,11 @@ static void screensettings_loaded_cb(lv_event_t *e) {
 	if (value < BRIGHTNESS_FLOOR) {
 		value = max;
 	}
+	brightness_syncing = true;
 	lv_slider_set_value(brightness_slider, (int32_t)value, LV_ANIM_OFF);
+	brightness_syncing = false;
 	brightness_show_value(value, max);
+	brightness_auto_refresh();
 
 	// The emulator settings page writes the same preference: resync
 	// from it (any landscape mode reads as on).
@@ -384,6 +415,17 @@ static void build_screen_page(gui_config_t *cfg) {
 
 	lv_obj_add_event_cb(brightness_slider, brightness_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
 	lv_obj_add_event_cb(brightness_slider, brightness_released_cb, LV_EVENT_RELEASED, NULL);
+
+	// Automatic brightness by local time; a manual slider move turns it off.
+	settingsrow_toggle(container, "screen_brightness_auto", &brightness_auto_switch, brightness_auto_toggle_cb);
+	lv_obj_t *brightness_auto_note = lv_label_create(container);
+	lv_label_set_long_mode(brightness_auto_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(brightness_auto_note, lv_pct(100));
+	lv_obj_add_style(brightness_auto_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(brightness_auto_note, &font_ui_22, 0);
+	lv_label_set_text(brightness_auto_note, tr("screen_brightness_auto_note"));
+	brightness_schedule_set_enabled_listener(brightness_auto_refresh);
+	brightness_auto_refresh();
 
 	// How long the panel waits before it goes dark. Straight under the
 	// brightness: both are about the panel, and the one that switches it off is

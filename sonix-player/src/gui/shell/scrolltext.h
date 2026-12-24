@@ -32,6 +32,10 @@
 // player, the control centre and the screensaver.
 void scrolltext_apply(lv_obj_t *label);
 
+// The light horizontal scroll used by the text menu: the same speed and delay
+// as scrolltext, with no edge fade.
+void scrolltext_auto(lv_obj_t *label);
+
 // Sets a scrolling label's text only when it has actually changed. Line breaks
 // and other control characters are shown as spaces: the label is one line.
 //

@@ -113,6 +113,7 @@ static lv_obj_t *bt_icon;   // bluetooth, leftmost of the right-hand group
 static lv_obj_t *wifi_icon; // wifi, between bluetooth and the charge percentage
 static lv_obj_t *container_left;  // volume group (and the clock, when "left")
 static lv_obj_t *container_right; // battery group (and the clock, when "right")
+static int statusbar_padding;     // the theme's normal inset, set at init
 static lv_timer_t *battery_timer;
 static lv_timer_t *jack_timer;
 
@@ -150,13 +151,18 @@ static bool over_art_blur; // over_art_backdrop() argument, kept for a theme swi
 static void tint_apply(void);
 static void over_art_backdrop(bool blur);
 
-// Metro's status bar is pure black in every state: no tint, no blur over
-// artwork, no transparency. The white type and glyphs Metro already uses stay.
+static int topbar_padding_now(void) {
+	return theme_get_mode() == THEME_MODE_SIMPLE_DARK ? THEME_SIMPLE_DARK_GAP + 4 : statusbar_padding;
+}
+
+// Metro's status bar is the theme's screen background -- pure black there --
+// in every state: no tint, no blur over artwork, no transparency. The white
+// type and glyphs Metro already uses stay.
 static void topbar_apply_metro_black(void) {
 	if (!top_bar || !theme_is_metro()) {
 		return;
 	}
-	lv_obj_set_style_bg_color(top_bar, lv_color_black(), 0);
+	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BG_COLOR, 0);
 	lv_obj_set_style_bg_opa(top_bar, LV_OPA_COVER, 0);
 	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BLUR_RADIUS, 0);
 	lv_obj_remove_local_style_prop(top_bar, LV_STYLE_BLUR_BACKDROP, 0);
@@ -806,6 +812,13 @@ void topbar_set_clock_position(int pos) {
 static void topbar_refresh_theme(void) {
 	last_battery_percent = -2;
 	last_battery_charging = -1;
+	int padding = topbar_padding_now();
+	if (container_left) {
+		lv_obj_align(container_left, LV_ALIGN_LEFT_MID, padding, 0);
+	}
+	if (container_right) {
+		lv_obj_align(container_right, LV_ALIGN_RIGHT_MID, -padding, 0);
+	}
 	topbar_reapply_bar_bg();
 	if (jack_timer) {
 		lv_timer_ready(jack_timer);
@@ -1025,12 +1038,15 @@ void topbar_init(gui_config_t *cfg) {
 	if (top_bar != NULL) {
 		return;
 	}
+	statusbar_padding = cfg->padding;
 
 	// The bar lives on the top layer so it stays above every screen.
 	top_bar = lv_obj_create(lv_layer_top());
 	lv_obj_set_size(top_bar, cfg->screen_width, cfg->top_bar_height);
 	lv_obj_align(top_bar, LV_ALIGN_TOP_MID, 0, 0);
-	lv_obj_add_style(top_bar, &theme_style_panel, 0);
+	// The bar shares the page background, so it follows the dynamic theme
+	// colour exactly (Metro's screen background is the pure black it wants).
+	lv_obj_add_style(top_bar, &theme_style_screen, 0);
 	lv_obj_set_style_border_width(top_bar, 0, 0);
 	theme_set_radius(top_bar, 0, 0);
 	lv_obj_set_scrollable(top_bar, false);
@@ -1050,7 +1066,7 @@ void topbar_init(gui_config_t *cfg) {
 	// out as a flex row so the two sides of the bar balance around the clock.
 	container_left = lv_obj_create(top_bar);
 	lv_obj_set_size(container_left, cfg->screen_width / 2, cfg->top_bar_height);
-	lv_obj_align(container_left, LV_ALIGN_LEFT_MID, cfg->padding, 0);
+	lv_obj_align(container_left, LV_ALIGN_LEFT_MID, topbar_padding_now(), 0);
 	lv_obj_set_style_bg_opa(container_left, 0, 0);
 	lv_obj_set_style_border_width(container_left, 0, 0);
 	theme_set_radius(container_left, 0, 0);
@@ -1107,7 +1123,7 @@ void topbar_init(gui_config_t *cfg) {
 	// right edge.
 	container_right = lv_obj_create(top_bar);
 	lv_obj_set_size(container_right, cfg->screen_width, cfg->top_bar_height);
-	lv_obj_align(container_right, LV_ALIGN_RIGHT_MID, -cfg->padding, 0);
+	lv_obj_align(container_right, LV_ALIGN_RIGHT_MID, -topbar_padding_now(), 0);
 	lv_obj_set_style_bg_opa(container_right, 0, 0);
 	lv_obj_set_style_border_width(container_right, 0, 0);
 	theme_set_radius(container_right, 0, 0);
@@ -1316,7 +1332,7 @@ static void over_art_backdrop(bool blur) {
 		topbar_apply_metro_black();
 		return;
 	}
-	if (blur) {
+	if (blur && theme_get_mode() != THEME_MODE_SIMPLE_DARK) {
 		lv_obj_set_style_bg_color(top_bar, lv_color_black(), 0);
 		lv_obj_set_style_bg_opa(top_bar, OVER_ART_DIM_OPA, 0);
 		lv_obj_set_style_blur_radius(top_bar, OVER_ART_BLUR_RADIUS, 0);

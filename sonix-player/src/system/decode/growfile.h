@@ -36,6 +36,10 @@
 
 // `total` is the final size when the server stated it, 0 when it did not.
 void growfile_announce(const char *path, long total);
+
+// The same, with the length of the track in seconds when the service stated it
+// (a remuxed download has no container duration until its end arrives).
+void growfile_announce_ex(const char *path, long total, int duration_secs);
 void growfile_progress(const char *path, long done);
 
 // End of the download: `ok` false means it died halfway, and waiting readers
@@ -49,6 +53,12 @@ bool growfile_is_growing(const char *path);
 // sweeps the directory: deleting the file being downloaded (or its cover, or
 // its tags) while it is playing is the fastest way to break everything.
 bool growfile_prefix_is_growing(const char *prefix);
+
+// True while some reader has that path open. The file may have finished
+// downloading and still be playing; reopening it for writing would truncate it
+// under the decoder, so the cache checks this before starting a track again.
+bool growfile_is_reading(const char *path);
+bool growfile_prefix_is_reading(const char *prefix);
 
 // --- reader side ----------------------------------------------------------
 
@@ -85,6 +95,10 @@ long growfile_tell(growfile_t *g);
 // edge of the download: from outside, a read that waits and then fills is
 // indistinguishable from a normal one.
 bool growfile_take_starved(growfile_t *g);
+
+// Length in seconds announced for this file, 0 when it was not stated. Kept on
+// the reader from open so it survives the download finishing under it.
+int growfile_duration_secs(growfile_t *g);
 
 // How much has arrived and how much there will be in total, for the reader.
 // False when that file is no longer growing (it is all there) or when the

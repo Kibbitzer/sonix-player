@@ -8,6 +8,8 @@
 
 #include "src/system/core/json.h"
 #include "src/system/net/http.h"
+#include "src/system/streaming/ytm.h"
+#include "src/system/streaming/ytmcache.h"
 
 #ifndef LRCLIB_API
 #define LRCLIB_API "https://lrclib.net/api"
@@ -133,6 +135,7 @@ static lrclib_result_t search(const char *query, int attempts, int timeout_secs,
 				json_obj_str(&doc, record, "artistName", r->artist, sizeof(r->artist));
 				json_obj_str(&doc, record, "albumName", r->album, sizeof(r->album));
 				r->duration = (int)(json_double(&doc, json_get(&doc, record, "duration"), 0.0) + 0.5);
+				snprintf(r->source, sizeof(r->source), "LRCLIB");
 				(*count)++;
 			}
 		}
@@ -212,6 +215,37 @@ lrclib_result_t lrclib_search(const char *title, const char *artist, const char 
 	fprintf(stderr, "lrclib: '%s' by '%s': %d records\n", title, artist, found);
 	*records = list;
 	*count = found;
+	return LRCLIB_OK;
+}
+
+lrclib_result_t lrclib_ytm_search(const char *path, lrclib_record_t **records, int *count) {
+	*records = NULL;
+	*count = 0;
+	if (!path || !ytmcache_owns(path)) {
+		return LRCLIB_NOT_FOUND;
+	}
+	long id = ytmcache_track_id(path);
+	char video_id[64];
+	if (id <= 0 || !ytm_key_for(id, video_id, sizeof(video_id))) {
+		return LRCLIB_NOT_FOUND;
+	}
+	char source[32] = {0};
+	char *text = ytm_lyrics(video_id, source, sizeof(source));
+	if (!text || !text[0]) {
+		free(text);
+		const char *why = ytm_last_error();
+		return why && why[0] ? LRCLIB_NETWORK : LRCLIB_NOT_FOUND;
+	}
+	lrclib_record_t *r = calloc(1, sizeof(*r));
+	if (!r) {
+		free(text);
+		return LRCLIB_NETWORK;
+	}
+	r->text = text;
+	r->synced = false;
+	snprintf(r->source, sizeof(r->source), "%s", source[0] ? source : "YouTube Music");
+	*records = r;
+	*count = 1;
 	return LRCLIB_OK;
 }
 

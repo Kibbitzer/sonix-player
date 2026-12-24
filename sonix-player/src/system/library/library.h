@@ -563,6 +563,11 @@ bool library_index_buckets(const library_index_t *ix, int counts[LIBRARY_INDEX_B
 // with a `path` (a track to take the cover from) and an `artist` (the album's).
 int library_index_window(const library_index_t *ix, int offset, int count, library_row_cb cb, void *user);
 
+// Artist and album artist rows come with a `path` as well while this is on:
+// one of the artist's tracks, for the album grid to take a cover from. Off by
+// default, since it is two lookups a row that a list of names does not need.
+void library_index_set_covers(library_index_t *ix, bool on);
+
 // A second handle over the same rows, without asking the database for the
 // sort again: the row ids are simply copied. What the playback queue is given
 // when a list is started, so the queue does not have to be a second copy of the
@@ -634,6 +639,12 @@ int library_search(const char *query, int per_category, library_search_cb_t cb, 
 // ---------------------------------------------------------------------------
 
 #define LIBRARY_PLAYLIST_PREFIX "M3U_"
+
+// The tables mirroring the .m3u files in the card's Playlists folder, when the
+// player is set to use those instead of its own. Every library_playlist_*()
+// call below acts on one set or the other, never both: this switches which.
+#define LIBRARY_CARD_PLAYLIST_PREFIX "SDM3U_"
+void library_playlists_use_card_folder(bool on);
 
 typedef struct {
 	char path[1024];
@@ -718,6 +729,10 @@ bool library_playlist_move(const char *name, int from, int to);
 // How many entries are shown (see above). No card is touched.
 int library_playlist_count(const char *name);
 
+// The first track shown in the playlist, for the cover grid to decode its
+// artwork from. False when the list is empty or has no usable path.
+bool library_playlist_first_path(const char *name, char *out, size_t size);
+
 // True once per card: whether the .m3u files that were the playlists have
 // already been taken into the index. See playlists_init().
 bool library_playlists_migrated(void);
@@ -731,7 +746,8 @@ void library_playlists_set_migrated(void);
 // returns -1 unless they still match, so an edited playlist is counted again
 // rather than answered from a stale row.
 //
-// Unused, since a playlist in the index answers its count from a column.
+// Used for the files in the card's Playlists folder; a playlist in the index
+// answers its count from a column instead.
 int library_playlist_count_get(const char *path, long mtime, long size);
 void library_playlist_count_save(const char *path, long mtime, long size, int tracks);
 

@@ -1241,6 +1241,27 @@ bool playlist_path_at(int index, char *out, size_t out_size) {
 	return true;
 }
 
+bool playlist_replace_path(int index, const char *path) {
+	refresh_stale_source();
+	if (index < 0 || (size_t)index >= entry_count || !order || !path || !path[0]) {
+		return false;
+	}
+	size_t entry = order[index];
+	if (entry < ix_count) {
+		return false; // a library row: its path lives in the database
+	}
+	char *copy = strdup(path);
+	if (!copy) {
+		return false;
+	}
+	size_t appended = entry - ix_count;
+	free(paths[appended]);
+	paths[appended] = copy;
+	path_cache_clear();
+	revision++;
+	return true;
+}
+
 bool playlist_set_current(int index) {
 	if (index < 0 || (size_t)index >= entry_count)
 		return false;

@@ -103,13 +103,20 @@ uint8_t *jpeg_scaled_decode(const uint8_t *data, size_t size, int min_box, int *
 	}
 
 	// The strongest reduction whose output still gives the caller's resampler
-	// at least two source pixels per destination pixel. Below that ratio the
-	// area-averaging filter degenerates towards nearest-neighbour and the result
-	// looks grainy; beyond it is wasted memory and decode time.
+	// at least one and a half source pixels per destination pixel. Below that
+	// ratio the area-averaging filter degenerates towards nearest-neighbour and
+	// the result looks grainy; beyond it is wasted memory and decode time.
+	//
+	// It was two, which left a 210 px cover of an 800 px picture at full size:
+	// half of 800 is 400, just under 2 x 210 = 420, so coverflow and the
+	// two-column grid decoded 800x800 (1.9 MB in RGB888) for a 210 px tile. At
+	// 1.5 the same picture comes from a 400x400 decode (480 KB), still 1.9
+	// source pixels per destination, and every other size keeps its scale (72
+	// px still decodes at 200, 300 px still at full size).
 	if (min_box < 1) {
 		min_box = 1;
 	}
-	int quality_floor = min_box * 2;
+	int quality_floor = min_box + min_box / 2;
 	int short_side = jd.width < jd.height ? jd.width : jd.height;
 	uint8_t scale = 0;
 	while (scale < 3) {

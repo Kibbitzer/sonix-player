@@ -37,6 +37,7 @@ static lv_obj_t *cover_box;	 // the artwork's frame, everything above the strip
 static lv_obj_t *title_label;
 static lv_obj_t *artist_label;
 static lv_obj_t *clock_label;
+static lv_obj_t *chevron_icon;
 static lv_timer_t *clock_timer;
 
 static bool enabled;
@@ -305,6 +306,33 @@ static void draw_from_folder(void) {
 	}
 }
 
+// Chooses the strip's ink from the background actually visible behind it:
+// black or white by the greater WCAG contrast with its effective luminance
+// (post blur, dim and the contrast overlay), with the dimmer secondary for
+// the artist. No picture behind it keeps the light-on-dark fallback.
+static void refresh_strip_ink(void) {
+	float lum = -1.0f;
+	if (source == SCREENSAVER_SOURCE_IMAGES) {
+		if (image_strip.pixels) {
+			lum = cover_image_luminance(&image_strip);
+		}
+	} else if (lv_obj_get_style_bg_image_src(info_strip, 0)) {
+		player_backdrop_luminance(&lum);
+	}
+	uint32_t ink = 0xFFFFFFu;
+	uint32_t secondary = 0xC8C8C8u;
+	if (lum >= 0.0f) {
+		ink = cover_ink_for_luminance(lum);
+		secondary = cover_secondary_ink_for_luminance(lum, ink);
+	}
+	lv_obj_set_style_text_color(title_label, lv_color_hex(ink), 0);
+	lv_obj_set_style_text_color(artist_label, lv_color_hex(secondary), 0);
+	lv_obj_set_style_text_color(clock_label, lv_color_hex(ink), 0);
+	if (chevron_icon) {
+		lv_obj_set_style_image_recolor(chevron_icon, lv_color_hex(ink), 0);
+	}
+}
+
 // The artwork is the player's own, already decoded for this track: borrowed
 // for as long as the screensaver is up and dropped the moment it goes down,
 // so a track change while it is hidden can never leave a stale pointer here.
@@ -349,6 +377,7 @@ static void refresh_content(void) {
 	if (source == SCREENSAVER_SOURCE_IMAGES) {
 		draw_from_folder();
 		refresh_clock();
+		refresh_strip_ink();
 		return;
 	}
 
@@ -391,6 +420,7 @@ static void refresh_content(void) {
 	}
 
 	refresh_clock();
+	refresh_strip_ink();
 }
 
 // ---------------------------------------------------------------------------
@@ -526,6 +556,7 @@ void screensaver_release_artwork(void) {
 	lv_obj_set_style_bg_image_src(info_strip, NULL, 0);
 	lv_obj_set_style_bg_color(info_strip, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(info_strip, LV_OPA_60, 0);
+	refresh_strip_ink();
 }
 
 void screensaver_hide(void) {
@@ -695,12 +726,12 @@ void screensaver_init(gui_config_t *cfg) {
 	lv_obj_set_clickable(chevron_btn, false);
 	lv_obj_set_scrollable(chevron_btn, false);
 
-	lv_obj_t *chevron = lv_image_create(chevron_btn);
-	lv_image_set_src(chevron, &icon_chevron_up);
-	lv_obj_set_style_image_recolor(chevron, lv_color_white(), 0);
-	lv_obj_set_style_image_recolor_opa(chevron, LV_OPA_COVER, 0);
-	lv_obj_set_style_image_opa(chevron, LV_OPA_70, 0);
-	lv_obj_center(chevron);
+	chevron_icon = lv_image_create(chevron_btn);
+	lv_image_set_src(chevron_icon, &icon_chevron_up);
+	lv_obj_set_style_image_recolor(chevron_icon, lv_color_white(), 0);
+	lv_obj_set_style_image_recolor_opa(chevron_icon, LV_OPA_COVER, 0);
+	lv_obj_set_style_image_opa(chevron_icon, LV_OPA_70, 0);
+	lv_obj_center(chevron_icon);
 
 	// One second, not ten: the clock only needs a minute's resolution, but the
 	// same tick is what notices a track change, and a screensaver that shows

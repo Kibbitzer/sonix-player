@@ -12,7 +12,7 @@ typedef struct {
 	lv_color_t screen_bg;	   // page background
 	lv_color_t surface;		   // list rows, cards
 	lv_color_t surface_pressed; // the same, while a finger is on it
-	lv_color_t panel;		   // status bar and the player's control block
+	lv_color_t panel;		   // the player's control block
 	lv_color_t cover_bg;	   // behind the artwork, when a track has none
 	lv_color_t text_primary;
 	lv_color_t text_secondary;
@@ -68,16 +68,30 @@ void theme_notify_screen_shown(lv_obj_t *screen);
 const theme_palette_t *theme(void);
 bool theme_is_dark(void);
 
-// The three presets. Metro is the black Metro look (dark = true in its
+// The four presets. Metro is the black Metro look (dark = true in its
 // palette, accent fixed at #0078D7); dark and light keep their accents.
+// SimpleDark is the compile-time dark look with roomy gaps and 24 px tiles.
 #define THEME_MODE_DARK 0
 #define THEME_MODE_LIGHT 1
 #define THEME_MODE_METRO 2
-#define THEME_MODE_COUNT 3
+#define THEME_MODE_SIMPLE_DARK 3
+#define THEME_MODE_COUNT 4
+#define THEME_SIMPLE_DARK_GAP 20
 
 int theme_get_mode(void);
 void theme_set_mode(int mode);
 bool theme_is_metro(void);
+
+// Automatic light/dark schedule (Appearance): when Dark or Light is the chosen
+// base theme, the effective theme is light from 06:30 to 18:30 and dark from
+// 18:30 to 06:30. Metro and SimpleDark ignore it, and the base choice stays
+// stored in [ui] theme. Pure time/mode calculation for tests, then the live
+// helpers.
+bool theme_schedule_dark_at(int hour, int minute);
+int theme_schedule_mode(int base_mode, bool auto_schedule, int hour, int minute);
+bool theme_auto_schedule(void);
+void theme_set_auto_schedule(bool on);
+void theme_auto_tick(void);
 
 // Corner radii. Metro is flat: every control corner is square, including
 // controls that are circles in the other themes (LV_RADIUS_CIRCLE -> 0).

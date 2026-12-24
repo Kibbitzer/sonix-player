@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "visualiser_audio.h"
 #include "src/system/audio/alsa-controls.h"
 #include "src/system/bluetooth/bluetooth.h"
 #include "src/system/decode/decode.h"
@@ -2306,10 +2307,27 @@ static void playback_wrote(snd_pcm_t *pcm, snd_pcm_uframes_t frames) {
 static int playback_wake_fd = -1;
 
 static void playback_wake(void) {
+	visualiser_audio_reset();
 	uint64_t one = 1;
 	if (playback_wake_fd >= 0 && write(playback_wake_fd, &one, sizeof(one)) < 0) {
 		// Full counter: a wake-up is already pending, which is all this asks.
 	}
+}
+
+// Estimate the presentation time only while the visualiser is collecting
+// samples. Every write contributes windows, including short writes.
+static void visualiser_after_write(snd_pcm_t *pcm, const void *buffer, snd_pcm_sframes_t written, int channels,
+								   int rate, int bits, unsigned epoch) {
+	if (!epoch || written <= 0 || !visualiser_audio_can_capture(epoch) || !pcm_playing(pcm)) {
+		return;
+	}
+	uint32_t now = visualiser_audio_now_ms();
+
+	snd_pcm_sframes_t queued = 0;
+	if (snd_pcm_delay(pcm, &queued) < 0) {
+		queued = 0;
+	}
+	visualiser_audio_capture(buffer, (size_t)written, channels, rate, bits, epoch, now, queued);
 }
 
 // snd_pcm_wait() that also returns, with 0, on playback_wake(). 1: room,
@@ -2405,6 +2423,7 @@ static snd_pcm_sframes_t pcm_write_recover(snd_pcm_t **pcm, const void *buf, snd
 		}
 
 		write_recoveries++;
+		visualiser_audio_reset();
 		fprintf(stderr, "audio[%ld]: write error: %s (recovery %d)\n", log_ms(), snd_strerror((int)written),
 				attempt + 1);
 
@@ -2511,8 +2530,22 @@ static bool retry_track_once(const char *filepath, const char *reason) {
 // longer growing (and there is then nothing to wait for).
 static double growing_headroom_secs(decoder_t *dec, int sample_rate, uint64_t at_frame) {
 	uint64_t reachable = decoder_seekable_limit(dec);
-	if (reachable == 0 || sample_rate <= 0) {
+	if (sample_rate <= 0) {
 		return -1.0;
+	}
+	if (reachable == 0) {
+		// Opus and ADTS opened while still downloading carry no total frame
+		// count of their own (the end is not on the card yet). Use the length
+		// the service stated and how far the bytes have got instead.
+		int duration = decoder_grow_duration_secs(dec);
+		long done = 0, total = 0;
+		if (duration <= 0 || !decoder_grow_span(dec, &done, &total) || total <= 0) {
+			return -1.0;
+		}
+		double reached = (double)duration * (double)done / (double)total;
+		double at = (double)at_frame / (double)sample_rate;
+		double head = reached - at;
+		return head < 0 ? 0.0 : head;
 	}
 	if (reachable <= at_frame) {
 		return 0.0;
@@ -2585,10 +2618,13 @@ static void rebuffer_after_short_read(decoder_t *dec, int sample_rate, uint64_t 
 		return;
 	}
 	uint64_t total_frames = decoder_total_pcm_frames(dec);
-	if (total_frames == 0 || sample_rate <= 0) {
-		return;
+	double total_secs = 0;
+	if (total_frames > 0 && sample_rate > 0) {
+		total_secs = (double)total_frames / (double)sample_rate;
+	} else {
+		// Opus and ADTS growing files: the length stated by the service.
+		total_secs = (double)decoder_grow_duration_secs(dec);
 	}
-	double total_secs = (double)total_frames / (double)sample_rate;
 	if (total_secs <= 0) {
 		return;
 	}
@@ -3056,6 +3092,7 @@ static void play_wav_file(const char *filepath) {
 		}
 
 		health_lap(&health, STAGE_EFFECTS);
+		unsigned visual_epoch = visualiser_audio_epoch();
 		snd_pcm_sframes_t written = pcm_write_recover(&pcm_handle, buffer, frames_to_write, info.channels,
 													  info.sample_rate, info.out_bits, &period_size);
 		health_lap(&health, STAGE_WRITE);
@@ -3075,6 +3112,8 @@ static void play_wav_file(const char *filepath) {
 			break;
 		}
 
+		visualiser_after_write(pcm_handle, buffer, written, info.channels, info.sample_rate, info.out_bits,
+							   visual_epoch);
 		bt_seek_probe_report(pcm_handle);
 		bt_start_probe_note(pcm_handle, written, info.sample_rate);
 
@@ -3784,8 +3823,19 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			// list: every truncated track advances the queue, and the next one --
 			// not downloaded yet -- is truncated in turn.
 			uint64_t declared = decoder_total_pcm_frames(dec);
+			uint64_t slack = (uint64_t)sample_rate;
+			if (declared == 0 && sample_rate > 0) {
+				// A growing Opus/ADTS file has no total of its own: compare
+				// against the duration the service stated so a download that
+				// died halfway is not passed off as the natural end.
+				int duration = decoder_grow_duration_secs(dec);
+				if (duration > 0) {
+					declared = (uint64_t)duration * (uint64_t)sample_rate;
+					slack = 2 * (uint64_t)sample_rate;
+				}
+			}
 			uint64_t reached = (uint64_t)(bytes_played / frame_bytes);
-			bool cut_short = declared > 0 && sample_rate > 0 && reached + (uint64_t)sample_rate < declared;
+			bool cut_short = declared > 0 && sample_rate > 0 && reached + slack < declared;
 
 			pthread_mutex_lock(&audio_mutex);
 			bool natural_end = audio_command != AUDIO_CMD_STOP && !play_request && !cut_short;
@@ -3828,6 +3878,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 		}
 
 		health_lap(&health, STAGE_EFFECTS);
+		unsigned visual_epoch = passthrough ? 0 : visualiser_audio_epoch();
 		snd_pcm_sframes_t written =
 			pcm_write_recover(&pcm_handle, buffer, frames_read, channels, out_rate, out_bits, &period_size);
 		health_lap(&health, STAGE_WRITE);
@@ -3851,6 +3902,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			break;
 		}
 
+		visualiser_after_write(pcm_handle, buffer, written, channels, out_rate, out_bits, visual_epoch);
 		bt_seek_probe_report(pcm_handle);
 		bt_start_probe_note(pcm_handle, written, out_rate);
 
@@ -4124,6 +4176,7 @@ int audio_play(const char *filepath) {
 	// The playback thread routes at track start, the stock engine's way.
 
 	pthread_mutex_lock(&audio_mutex);
+	visualiser_audio_reset();
 	restart_fresh_pending = false; // an explicit play beats the armed restart
 	strncpy(current_filepath, filepath, sizeof(current_filepath) - 1);
 	play_request = true;
@@ -4165,6 +4218,7 @@ int audio_play_at(const char *filepath, double start_secs) {
 	fprintf(stderr, "audio[%ld]: play requested '%s' from %.1f s\n", log_ms(), filepath, start_secs);
 
 	pthread_mutex_lock(&audio_mutex);
+	visualiser_audio_reset();
 	restart_fresh_pending = false; // an explicit play beats the armed restart
 	strncpy(current_filepath, filepath, sizeof(current_filepath) - 1);
 	current_filepath[sizeof(current_filepath) - 1] = '\0';
@@ -4190,6 +4244,7 @@ int audio_play_paused(const char *filepath, double start_secs) {
 	fprintf(stderr, "audio[%ld]: restore requested '%s' at %.1f s (paused)\n", log_ms(), filepath, start_secs);
 
 	pthread_mutex_lock(&audio_mutex);
+	visualiser_audio_reset();
 	restart_fresh_pending = false; // an explicit play beats the armed restart
 	strncpy(current_filepath, filepath, sizeof(current_filepath) - 1);
 	current_filepath[sizeof(current_filepath) - 1] = '\0';
@@ -4539,6 +4594,7 @@ void audio_set_output_device(const char *pcm) {
 	pthread_mutex_unlock(&output_lock);
 
 	if (strcmp(before, after) != 0) {
+		visualiser_audio_reset();
 		fprintf(stderr, "audio[%ld]: the output moves from '%s' to '%s'\n", log_ms(), before, after);
 	}
 }

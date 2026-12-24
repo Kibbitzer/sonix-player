@@ -39,6 +39,7 @@
 #include "src/system/core/lang.h"
 #include "src/system/library/library.h"
 #include "src/system/library/metadata.h"
+#include "src/system/library/playlists.h"
 
 lv_obj_t *musicsettings_screen;
 
@@ -1105,6 +1106,13 @@ static lv_obj_t *allow_delete_switch;
 static lv_obj_t *library_screen;
 static lv_obj_t *album_view_switch;
 static lv_obj_t *album_head_switch;
+// Off / Albums / Artists / Both: one choice, so one row of pills.
+#define GRID_VIEW_PILLS 4
+static lv_obj_t *grid_view_pill[GRID_VIEW_PILLS];
+static lv_obj_t *grid_columns_card;
+// Under the switch: 2, 3 or 4 tiles to a line.
+#define GRID_COLUMN_PILLS 3
+static lv_obj_t *grid_column_pill[GRID_COLUMN_PILLS];
 static lv_obj_t *quality_badges_switch;
 static lv_obj_t *go_to_current_switch;
 
@@ -1363,6 +1371,41 @@ static void album_head_cb(lv_event_t *e) {
 	medialist_set_album_head(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+// The pills in order: Off, Albums, Artists, Both -- their user data is the
+// MEDIALIST_GRID_* value.
+static const int GRID_VIEW_VALUES[GRID_VIEW_PILLS] = {0, MEDIALIST_GRID_ALBUMS, MEDIALIST_GRID_ARTISTS,
+													  MEDIALIST_GRID_BOTH};
+
+static void album_grid_refresh(void) {
+	if (!grid_columns_card) {
+		return;
+	}
+	int view = medialist_grid_view();
+	for (int i = 0; i < GRID_VIEW_PILLS; i++) {
+		settingsrow_pill_active(grid_view_pill[i], view == GRID_VIEW_VALUES[i]);
+	}
+	lv_obj_set_hidden(grid_columns_card, view == 0);
+	for (int i = 0; i < GRID_COLUMN_PILLS; i++) {
+		settingsrow_pill_active(grid_column_pill[i], medialist_grid_columns() == i + 2);
+	}
+}
+
+static void grid_view_cb(lv_event_t *e) {
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	medialist_set_grid_view((int)(intptr_t)lv_event_get_user_data(e));
+	album_grid_refresh();
+}
+
+static void grid_columns_cb(lv_event_t *e) {
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	medialist_set_grid_columns((int)(intptr_t)lv_event_get_user_data(e));
+	album_grid_refresh();
+}
+
 static lv_obj_t *nowplaying_at_boot_switch;
 
 static void nowplaying_at_boot_cb(lv_event_t *e) {
@@ -1372,6 +1415,20 @@ static void nowplaying_at_boot_cb(lv_event_t *e) {
 
 static void go_to_current_cb(lv_event_t *e) {
 	medialist_set_go_to_current(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+
+// Whether the playlists are the files in the card's Playlists folder rather
+// than the index's own. The switch only says which; playlists.c does the rest,
+// and the index's playlists are there again when it is turned off.
+static lv_obj_t *card_playlists_switch;
+
+bool musicsettings_card_playlists(void) { return config_get_bool("music", "card_playlists", false); }
+
+static void card_playlists_cb(lv_event_t *e) {
+	bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+	config_set_bool("music", "card_playlists", on);
+	config_save();
+	playlists_set_card_folder_mode(on);
 }
 
 static void quality_badges_cb(lv_event_t *e) {
@@ -1602,6 +1659,27 @@ static void build_library_page(gui_config_t *cfg) {
 		lv_obj_add_state(album_head_switch, LV_STATE_CHECKED);
 	}
 
+	// How the lists of albums are laid out: a row each, or a grid of covers two,
+	// three or four to a line. The pills are numbers, the same in every language.
+	{
+		static const char *const GRID_VIEW_TEXT[GRID_VIEW_PILLS] = {"musicsettings_grid_off", "albums", "artists",
+																	"musicsettings_grid_both"};
+		lv_obj_t *pills;
+		settingsrow_pills(container, "musicsettings_album_grid", &pills);
+		for (int i = 0; i < GRID_VIEW_PILLS; i++) {
+			grid_view_pill[i] = settingsrow_pill(pills, GRID_VIEW_TEXT[i], GRID_VIEW_VALUES[i], grid_view_cb);
+		}
+		grid_columns_card = settingsrow_pills(container, "musicsettings_grid_columns", &pills);
+		for (int i = 0; i < GRID_COLUMN_PILLS; i++) {
+			char columns[4];
+			snprintf(columns, sizeof(columns), "%d", i + 2);
+			grid_column_pill[i] = settingsrow_pill_text(pills, columns, i + 2, grid_columns_cb);
+		}
+	}
+	option_note(container, "musicsettings_album_grid_note");
+	album_grid_refresh();
+	theme_register_refresh(album_grid_refresh);
+
 	// Who a row is by, under its title, on the lists picked here.
 	settingsrow_toggle_pills(container, "musicsettings_show_artist", artist_toggle_cb, &artist_switch, &artist_pills);
 	artist_pill[0] = settingsrow_pill(artist_pills, "music_all_tracks", MEDIALIST_ARTIST_TRACKS, artist_pick_cb);
@@ -1639,6 +1717,13 @@ static void build_library_page(gui_config_t *cfg) {
 		lv_obj_add_state(allow_delete_switch, LV_STATE_CHECKED);
 	}
 
+	// The playlists as the .m3u files in the card's Playlists folder.
+	settingsrow_toggle(container, "musicsettings_card_playlists", &card_playlists_switch, card_playlists_cb);
+	option_note(container, "musicsettings_card_playlists_note");
+	if (musicsettings_card_playlists()) {
+		lv_obj_add_state(card_playlists_switch, LV_STATE_CHECKED);
+	}
+
 	switcher_attach_back_gesture(library_screen);
 }
 
@@ -1648,6 +1733,34 @@ static void build_library_page(gui_config_t *cfg) {
 // The page of the track that is playing: how it is arranged, the colour it
 // wears, whose name it shows, and whether the player starts on it.
 // ---------------------------------------------------------------------------
+
+static lv_obj_t *lyrics_font_pill[3];
+static const int LYRICS_FONT_OPTIONS[3] = {LYRICS_FONT_SMALL, LYRICS_FONT_MEDIUM, LYRICS_FONT_LARGE};
+
+static void lyrics_font_refresh(void) {
+	int active = player_lyrics_font_size();
+	for (int i = 0; i < 3; i++) {
+		settingsrow_pill_active(lyrics_font_pill[i], LYRICS_FONT_OPTIONS[i] == active);
+	}
+}
+
+static void lyrics_font_cb(lv_event_t *e) {
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	player_lyrics_font_size_set((int)(intptr_t)lv_event_get_user_data(e));
+	lyrics_font_refresh();
+}
+
+static lv_obj_t *lyrics_highlight_value;
+static lv_obj_t *lyrics_highlight_slider;
+
+static void lyrics_highlight_cb(lv_event_t *e) {
+	(void)e;
+	int pct = (int)lv_slider_get_value(lyrics_highlight_slider);
+	player_lyrics_highlight_brightness_set(pct);
+	lv_label_set_text_fmt(lyrics_highlight_value, "%d%%", pct);
+}
 
 static void build_nowplaying_page(gui_config_t *cfg) {
 	nowplaying_screen = lv_obj_create(NULL);
@@ -1716,6 +1829,26 @@ static void build_nowplaying_page(gui_config_t *cfg) {
 	lv_label_set_text_fmt(player_backdrop_blur_value, "%d%%", cover_backdrop_blur());
 	lv_obj_add_event_cb(player_backdrop_blur_slider, player_backdrop_blur_released_cb, LV_EVENT_RELEASED, NULL);
 	option_note(container, "musicsettings_player_backdrop_blur_note");
+
+	// Lyrics page text size: every line follows, highlighted included.
+	lv_obj_t *lyrics_font_pills;
+	settingsrow_pills(container, "musicsettings_lyrics_font_size", &lyrics_font_pills);
+	lyrics_font_pill[0] =
+		settingsrow_pill(lyrics_font_pills, "appearance_text_small", LYRICS_FONT_SMALL, lyrics_font_cb);
+	lyrics_font_pill[1] =
+		settingsrow_pill(lyrics_font_pills, "appearance_font_medium", LYRICS_FONT_MEDIUM, lyrics_font_cb);
+	lyrics_font_pill[2] =
+		settingsrow_pill(lyrics_font_pills, "appearance_text_large", LYRICS_FONT_LARGE, lyrics_font_cb);
+	lyrics_font_refresh();
+	theme_register_refresh(lyrics_font_refresh);
+	option_note(container, "musicsettings_lyrics_font_size_note");
+
+	// Active lyric line highlight brightness: 0..100%, 100% the current look.
+	settingsrow_slider(container, "musicsettings_lyrics_highlight_brightness", 101, &lyrics_highlight_value,
+					   &lyrics_highlight_slider, lyrics_highlight_cb);
+	lv_slider_set_value(lyrics_highlight_slider, player_lyrics_highlight_brightness(), LV_ANIM_OFF);
+	lv_label_set_text_fmt(lyrics_highlight_value, "%d%%", player_lyrics_highlight_brightness());
+	option_note(container, "musicsettings_lyrics_highlight_brightness_note");
 
 	// Whose name goes under the title on the now-playing page, in the control
 	// centre and on the screensaver: the album's artist, as the record is

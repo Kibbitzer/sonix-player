@@ -31,6 +31,7 @@ and the Metro transport glyphs in this directory
     metro-fast-forward-10.svg (upstream: fast-forward-10)
     metro-fast-forward-30.svg (upstream: fast-forward-30)
     metro-fast-forward-60.svg (upstream: fast-forward-60)
+    metro-ytm.svg             (upstream: music-circle)
 
 are taken verbatim from Material Design Icons by Pictogrammers,
 https://github.com/Templarian/MaterialDesign (svg/ directory, 24x24 viewBox).
@@ -38,5 +39,10 @@ https://github.com/Templarian/MaterialDesign (svg/ directory, 24x24 viewBox).
 License: Apache License 2.0 for the icons (see the upstream LICENSE,
 "Pictogrammers Free License" / "Icons: Apache 2.0"):
 https://www.apache.org/licenses/LICENSE-2.0
+
+Derived from Material Design Icons (same license):
+
+    ytm.svg                   (MDI note inside a red circle, white note)
+    ytm-badge.svg             (MDI note inside a red circle, white note)
 
 No other icon in this directory is covered by this notice.

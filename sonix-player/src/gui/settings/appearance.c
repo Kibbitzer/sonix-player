@@ -8,7 +8,9 @@
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/settings/bootlogopage.h"
 #include "src/gui/shell/corners.h"
+#include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/main_menu.h"
+#include "src/gui/shell/motion.h"
 #include "src/gui/shell/quickpanel.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
@@ -22,15 +24,20 @@ lv_obj_t *appearance_screen;
 static lv_obj_t *btn_dark;
 static lv_obj_t *btn_light;
 static lv_obj_t *btn_metro;
+static lv_obj_t *btn_simple_dark;
 static lv_obj_t *btn_clock[4]; // left / centre / right / hidden
 static lv_obj_t *btn_accent[THEME_ACCENT_COUNT]; // the coloured circles
+static lv_obj_t *theme_auto_toggle;
 static lv_obj_t *tint_toggle;
 static lv_obj_t *quickpanel_art_toggle;
 static lv_obj_t *battery_percent_toggle;
 static lv_obj_t *statusbar_always_toggle;
 static lv_obj_t *rounded_corners_toggle;
+static lv_obj_t *text_menu_toggle;
+static lv_obj_t *smooth_animations_toggle;
 static lv_obj_t *text_size_pill[FONTS_TEXT_SIZE_COUNT]; // small / normal / large
 static lv_obj_t *font_family_pill[FONTS_FAMILY_COUNT];
+static lv_obj_t *font_weight_pill[FONTS_WEIGHT_COUNT];
 static lv_obj_t *icon_theme_pill[ICON_THEME_COUNT];
 // The status bar draws the battery either way; this setting is only about the
 // number beside it, and is on by default.
@@ -62,9 +69,24 @@ static void dynamic_tint_cb(lv_event_t *e) {
 	theme_set_dynamic_tint(lv_obj_has_state(tint_toggle, LV_STATE_CHECKED));
 }
 
+static void theme_auto_cb(lv_event_t *e) {
+	(void)e;
+	theme_set_auto_schedule(lv_obj_has_state(theme_auto_toggle, LV_STATE_CHECKED));
+}
+
 static void quickpanel_art_cb(lv_event_t *e) {
 	(void)e;
 	quickpanel_art_card_set(lv_obj_has_state(quickpanel_art_toggle, LV_STATE_CHECKED));
+}
+
+static void text_menu_cb(lv_event_t *e) {
+	(void)e;
+	gridpage_set_text_menu(lv_obj_has_state(text_menu_toggle, LV_STATE_CHECKED));
+}
+
+static void smooth_animations_cb(lv_event_t *e) {
+	(void)e;
+	motion_set_enabled(lv_obj_has_state(smooth_animations_toggle, LV_STATE_CHECKED));
 }
 
 static void refresh_text_size_pills(void) {
@@ -108,6 +130,26 @@ static void font_family_cb(lv_event_t *e) {
 	refresh_font_family_pills();
 }
 
+static void refresh_font_weight_pills(void) {
+	int active = fonts_weight();
+	for (int i = 0; i < FONTS_WEIGHT_COUNT; i++) {
+		settingsrow_pill_active(font_weight_pill[i], i == active);
+	}
+}
+
+static void font_weight_cb(lv_event_t *e) {
+	if (switcher_back_drag_active()) {
+		return;
+	}
+	int weight = (int)(intptr_t)lv_event_get_user_data(e);
+	if (!fonts_set_weight(weight)) {
+		return;
+	}
+	config_set_int("ui", "font_weight", weight);
+	config_save();
+	refresh_font_weight_pills();
+}
+
 static void refresh_icon_theme_pills(void) {
 	int active = main_menu_icon_theme();
 	for (int i = 0; i < ICON_THEME_COUNT; i++) {
@@ -125,7 +167,7 @@ static void icon_theme_cb(lv_event_t *e) {
 // others quiet neutrals, like libadwaita's suggested-action beside a regular
 // button.
 static void refresh_buttons(void) {
-	lv_obj_t *btns[THEME_MODE_COUNT] = {btn_dark, btn_light, btn_metro};
+	lv_obj_t *btns[THEME_MODE_COUNT] = {btn_dark, btn_light, btn_metro, btn_simple_dark};
 	int active = theme_get_mode();
 
 	for (int i = 0; i < THEME_MODE_COUNT; i++) {
@@ -219,6 +261,9 @@ static lv_obj_t *make_clock_choice(lv_obj_t *parent, const char *text, int pos) 
 static void pick_cb(lv_event_t *e) {
 	int mode = (int)(intptr_t)lv_event_get_user_data(e);
 	theme_set_mode(mode);
+	if (mode == THEME_MODE_METRO) {
+		player_layout_set(PLAYER_LAYOUT_METRO); // Metro theme carries the Metro player
+	}
 	refresh_buttons();
 }
 
@@ -275,9 +320,24 @@ void appearance_init(gui_config_t *cfg) {
 
 	btn_dark = make_choice(row, "appearance_dark", THEME_MODE_DARK);
 	btn_light = make_choice(row, "appearance_light", THEME_MODE_LIGHT);
-	// "Metro" is a proper name, passed literally: tr() returns it unchanged
-	// when no language file has the key, so the shipped assets need none.
+	// "Metro" and "SimpleDark" are proper names, passed literally: tr() returns
+	// them unchanged when no language file has the key, so the shipped assets
+	// need none.
 	btn_metro = make_choice(row, "Metro", THEME_MODE_METRO);
+	btn_simple_dark = make_choice(row, "SimpleDark", THEME_MODE_SIMPLE_DARK);
+
+	// Automatic light/dark by local time, keeping Dark or Light as the base
+	// choice; Metro ignores it.
+	settingsrow_toggle(container, "appearance_theme_schedule", &theme_auto_toggle, theme_auto_cb);
+	if (theme_auto_schedule()) {
+		lv_obj_add_state(theme_auto_toggle, LV_STATE_CHECKED);
+	}
+	lv_obj_t *theme_auto_note = lv_label_create(container);
+	lv_label_set_long_mode(theme_auto_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(theme_auto_note, lv_pct(100));
+	lv_obj_add_style(theme_auto_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(theme_auto_note, &font_ui_22, 0);
+	lv_label_set_text(theme_auto_note, tr("appearance_theme_schedule_note"));
 
 	// A second card: where the clock sits in the status bar.
 	lv_obj_t *clock_card = lv_obj_create(container);
@@ -394,9 +454,10 @@ void appearance_init(gui_config_t *cfg) {
 	text_size_pill[FONTS_TEXT_LARGE] =
 		settingsrow_pill(text_size_pills, "appearance_text_large", FONTS_TEXT_LARGE, text_size_cb);
 
-	// The interface typeface. Default is the shipped MiSans faces; Inter and
-	// Roboto are bundled open-licence families; Segoe uses optional
-	// user-provided files and falls back to default when absent.
+	// The interface typeface. Default is the shipped MiSans faces; Inter,
+	// Roboto, Roboto Condensed, IBM Plex Sans and IBM Plex Sans Condensed are
+	// bundled open-licence families; Segoe uses optional user-provided files
+	// and falls back to default when absent.
 	lv_obj_t *font_pills;
 	settingsrow_pills(container, "appearance_font_family", &font_pills);
 	font_family_pill[FONTS_FAMILY_DEFAULT] =
@@ -405,8 +466,30 @@ void appearance_init(gui_config_t *cfg) {
 		settingsrow_pill(font_pills, "appearance_font_inter", FONTS_FAMILY_INTER, font_family_cb);
 	font_family_pill[FONTS_FAMILY_ROBOTO] =
 		settingsrow_pill(font_pills, "appearance_font_roboto", FONTS_FAMILY_ROBOTO, font_family_cb);
+	font_family_pill[FONTS_FAMILY_ROBOTO_CONDENSED] =
+		settingsrow_pill(font_pills, "appearance_font_roboto_condensed", FONTS_FAMILY_ROBOTO_CONDENSED,
+						 font_family_cb);
+	font_family_pill[FONTS_FAMILY_IBM_PLEX_SANS] =
+		settingsrow_pill(font_pills, "appearance_font_ibm_plex_sans", FONTS_FAMILY_IBM_PLEX_SANS, font_family_cb);
+	font_family_pill[FONTS_FAMILY_IBM_PLEX_SANS_CONDENSED] =
+		settingsrow_pill(font_pills, "appearance_font_ibm_plex_sans_condensed", FONTS_FAMILY_IBM_PLEX_SANS_CONDENSED,
+						 font_family_cb);
 	font_family_pill[FONTS_FAMILY_SEGOE] =
 		settingsrow_pill(font_pills, "appearance_font_segoe", FONTS_FAMILY_SEGOE, font_family_cb);
+
+	// Regular, Medium, SemiBold or Bold weight for the whole interface, where
+	// the family has the weight file; the fallback map in fonts.h applies
+	// when it does not.
+	lv_obj_t *font_weight_pills;
+	settingsrow_pills(container, "appearance_font_weight", &font_weight_pills);
+	font_weight_pill[FONTS_WEIGHT_REGULAR] =
+		settingsrow_pill(font_weight_pills, "appearance_font_regular", FONTS_WEIGHT_REGULAR, font_weight_cb);
+	font_weight_pill[FONTS_WEIGHT_MEDIUM] =
+		settingsrow_pill(font_weight_pills, "appearance_font_medium", FONTS_WEIGHT_MEDIUM, font_weight_cb);
+	font_weight_pill[FONTS_WEIGHT_SEMIBOLD] =
+		settingsrow_pill(font_weight_pills, "appearance_font_semibold", FONTS_WEIGHT_SEMIBOLD, font_weight_cb);
+	font_weight_pill[FONTS_WEIGHT_BOLD] =
+		settingsrow_pill(font_weight_pills, "appearance_font_bold", FONTS_WEIGHT_BOLD, font_weight_cb);
 
 	// Main menu artwork: multicolour original PNGs or the Metro glyphs.
 	lv_obj_t *icon_pills;
@@ -415,6 +498,30 @@ void appearance_init(gui_config_t *cfg) {
 		settingsrow_pill(icon_pills, "appearance_icon_original", ICON_THEME_ORIGINAL, icon_theme_cb);
 	icon_theme_pill[ICON_THEME_METRO] =
 		settingsrow_pill(icon_pills, "appearance_icon_metro", ICON_THEME_METRO, icon_theme_cb);
+
+	// Tiled pages as lines of text rather than tiles.
+	settingsrow_toggle(container, "appearance_menu_text_mode", &text_menu_toggle, text_menu_cb);
+	if (gridpage_text_menu()) {
+		lv_obj_add_state(text_menu_toggle, LV_STATE_CHECKED);
+	}
+	lv_obj_t *text_menu_note = lv_label_create(container);
+	lv_label_set_long_mode(text_menu_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(text_menu_note, lv_pct(100));
+	lv_obj_add_style(text_menu_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(text_menu_note, &font_ui_22, 0);
+	lv_label_set_text(text_menu_note, tr("appearance_menu_text_mode_note"));
+
+	// Page transitions when moving between pages.
+	settingsrow_toggle(container, "appearance_smooth_animations", &smooth_animations_toggle, smooth_animations_cb);
+	if (motion_enabled()) {
+		lv_obj_add_state(smooth_animations_toggle, LV_STATE_CHECKED);
+	}
+	lv_obj_t *smooth_animations_note = lv_label_create(container);
+	lv_label_set_long_mode(smooth_animations_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(smooth_animations_note, lv_pct(100));
+	lv_obj_add_style(smooth_animations_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(smooth_animations_note, &font_ui_22, 0);
+	lv_label_set_text(smooth_animations_note, tr("appearance_smooth_animations_note"));
 
 	// A fifth card, and a plain switch: whether the status
 	// bar prints the charge as a number as well as drawing it.
@@ -447,10 +554,12 @@ void appearance_init(gui_config_t *cfg) {
 	refresh_accent_buttons();
 	refresh_text_size_pills();
 	refresh_font_family_pills();
+	refresh_font_weight_pills();
 	refresh_icon_theme_pills();
 	theme_register_refresh(refresh_buttons);
 	theme_register_refresh(refresh_text_size_pills);
 	theme_register_refresh(refresh_font_family_pills);
+	theme_register_refresh(refresh_font_weight_pills);
 	theme_register_refresh(refresh_icon_theme_pills);
 	theme_register_refresh(refresh_clock_buttons);
 	theme_register_refresh(refresh_accent_buttons);

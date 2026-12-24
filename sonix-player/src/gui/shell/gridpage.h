@@ -54,6 +54,19 @@ void gridpage_set_tile(lv_obj_t *grid, int index, const lv_image_dsc_t *icon, co
 // setting changes, without rebuilding any grid.
 void gridpage_refresh_icon_style(void);
 
+// Whether tiled pages are drawn as lines of text instead of tiles, stored as
+// [ui] text_menu. Ignores the icon theme while on.
+bool gridpage_text_menu(void);
+
+// Switches the text menu on or off and rebuilds every registered grid with the
+// entries, size and flags it was last built with.
+void gridpage_set_text_menu(bool on);
+
+// Called when `screen` has just been loaded: a text page shapes its heading
+// and starts its own entrance. False when the screen is not a text page (the
+// switcher then glides it in as usual).
+bool gridpage_text_enter(lv_obj_t *screen, int dir);
+
 lv_obj_t *gridpage_build(lv_obj_t *screen, gui_config_t *cfg, const grid_entry_t *entries, int count, int columns, int rows,
 					bool clear_corner_buttons);
 

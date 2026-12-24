@@ -867,8 +867,9 @@ static conn_t stream_conn(http_stream_t *st) {
 	return c;
 }
 
-static bool stream_open_once(http_stream_t *st, const char *url, int timeout_secs, int *status_out,
-							 char *location, size_t location_size) {
+static bool stream_open_once(http_stream_t *st, const char *url, const char *user_agent, const char *extra_headers,
+							 bool allow_partial, int timeout_secs, int *status_out, char *location,
+							 size_t location_size) {
 	url_t u;
 	if (!url_parse(url, &u)) {
 		return false;
@@ -890,15 +891,17 @@ static bool stream_open_once(http_stream_t *st, const char *url, int timeout_sec
 	char host_header[300];
 	host_header_value(&u, host_header, sizeof(host_header));
 
-	char request[2600];
+	char request[4096];
 	int n = snprintf(request, sizeof(request),
 					 "GET %s HTTP/1.0\r\n" // 1.0: no chunking, no keep-alive to argue about
 					 "Host: %s\r\n"
-					 "User-Agent: " HTTP_USER_AGENT "\r\n"
+					 "User-Agent: %s\r\n"
 					 "Icy-MetaData: 1\r\n"
 					 "Accept: */*\r\n"
+					 "%s"
 					 "\r\n",
-					 u.path, host_header);
+					 u.path, host_header, user_agent && user_agent[0] ? user_agent : HTTP_USER_AGENT,
+					 extra_headers ? extra_headers : "");
 	// As above: snprintf returns what it would have written, not what it did.
 	if (n <= 0 || (size_t)n >= sizeof(request) || !conn_write_all(&conn, request, (size_t)n)) {
 		conn_close(&conn);
@@ -908,6 +911,7 @@ static bool stream_open_once(http_stream_t *st, const char *url, int timeout_sec
 	char headers[HTTP_HEADER_BUFFER];
 	int status = read_headers(&conn, headers, sizeof(headers), st->lead, sizeof(st->lead), &st->lead_len);
 	*status_out = status;
+	st->status = status;
 
 	if (status >= 300 && status < 400) {
 		location[0] = '\0';
@@ -915,7 +919,10 @@ static bool stream_open_once(http_stream_t *st, const char *url, int timeout_sec
 		conn_close(&conn);
 		return false;
 	}
-	if (status != 200) {
+	if (status != 200 && !(allow_partial && status == 206)) {
+		if (status > 0 && !last_error[0]) {
+			set_last_error(tr("http_server_answered"), status);
+		}
 		conn_close(&conn);
 		return false;
 	}
@@ -949,7 +956,8 @@ static bool stream_open_once(http_stream_t *st, const char *url, int timeout_sec
 	return true;
 }
 
-bool http_stream_open(http_stream_t *st, const char *url, int timeout_secs) {
+bool http_stream_open_extra(http_stream_t *st, const char *url, const char *user_agent, const char *extra_headers,
+							bool allow_partial, int timeout_secs) {
 	if (!st || !url) {
 		return false;
 	}
@@ -963,9 +971,11 @@ bool http_stream_open(http_stream_t *st, const char *url, int timeout_secs) {
 	for (int hop = 0; hop <= HTTP_MAX_REDIRECTS; hop++) {
 		int status = 0;
 		char location[2048] = "";
-		if (stream_open_once(st, current, timeout_secs, &status, location, sizeof(location))) {
+		if (stream_open_once(st, current, user_agent, extra_headers, allow_partial, timeout_secs, &status, location,
+							 sizeof(location))) {
 			return true;
 		}
+		st->status = status;
 		if (status < 300 || status >= 400 || !location[0]) {
 			return false;
 		}
@@ -983,6 +993,10 @@ bool http_stream_open(http_stream_t *st, const char *url, int timeout_secs) {
 		}
 	}
 	return false;
+}
+
+bool http_stream_open(http_stream_t *st, const char *url, int timeout_secs) {
+	return http_stream_open_extra(st, url, NULL, NULL, false, timeout_secs);
 }
 
 // Reads exactly `len` raw bytes (lead buffer first, then the socket).

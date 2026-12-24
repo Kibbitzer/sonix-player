@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 lv_style_t theme_style_screen;
 lv_style_t theme_style_panel;
@@ -51,6 +52,10 @@ static theme_palette_t palette_light = {
 	.dark = false,
 };
 
+// SimpleDark reuses the dark palette above at compile time; its character is
+// in the spacious grid gap (THEME_SIMPLE_DARK_GAP) and tile radius (gridpage)
+// rather than a separate set of colours.
+
 // Metro: Windows/Metro dark. Black canvas, dark-gray app chrome and bars
 // (#1D1D1D), slightly lighter cards/control boxes (#2B2B2B) and a lighter
 // pressed step (#3A3A3A). Accent blue #0078D7. `dark` stays true so every
@@ -69,10 +74,15 @@ static theme_palette_t palette_metro = {
 	.dark = true,
 };
 
-// Which preset is chosen (THEME_MODE_*), kept apart from `active` because
+// Which preset the user chose (THEME_MODE_*), kept apart from `active` because
 // with the dynamic tint on `active` points at a derived copy rather than at
-// any preset.
+// any preset. This is the base preference persisted in [ui] theme; the
+// automatic schedule may make the effective mode differ without losing it.
 static int theme_mode = THEME_MODE_DARK;
+// The preset currently applied: theme_mode, or the scheduled dark/light
+// variant while auto_schedule is on and the base is not Metro.
+static int active_mode = THEME_MODE_DARK;
+static bool auto_schedule;
 
 // The dynamic tint: the neutral colours -- backgrounds, cards, the status bar
 // -- borrow the accent's hue, the way Material You colours a system from one
@@ -84,6 +94,8 @@ static bool dynamic_tint;
 static theme_palette_t tinted;
 
 static theme_palette_t *active = &palette_dark;
+
+static int theme_effective_mode_now(void);
 
 // Highlight from cover: while either that setting or the player's Cover colour
 // switch is on and the player has handed over a sleeve's derived accent,
@@ -191,14 +203,14 @@ static bool cover_override_active(lv_color_t *out) {
 
 // Points `active` at the chosen preset, or at a tinted copy of it.
 static void rebuild_active(void) {
-	theme_palette_t *base = theme_mode == THEME_MODE_LIGHT ? &palette_light
-								: theme_mode == THEME_MODE_METRO ? &palette_metro
-																: &palette_dark;
+	theme_palette_t *base = active_mode == THEME_MODE_LIGHT ? &palette_light
+								: active_mode == THEME_MODE_METRO ? &palette_metro
+																: &palette_dark; // Dark and SimpleDark
 
 	lv_color_t override;
 	bool ov = cover_override_active(&override);
 
-	if (!dynamic_tint || theme_mode == THEME_MODE_METRO) {
+	if (!dynamic_tint || active_mode == THEME_MODE_METRO) {
 		if (!ov) {
 			active = base;
 			return;
@@ -304,7 +316,9 @@ void theme_init(void) {
 
 	dynamic_tint = config_get_bool("ui", "dynamic_tint", false);
 	highlight_from_cover = config_get_bool("ui", "highlight_from_cover", false);
+	auto_schedule = config_get_bool("ui", "theme_auto_schedule", false);
 
+	active_mode = theme_effective_mode_now();
 	rebuild_active();
 	apply_palette();
 
@@ -352,7 +366,7 @@ bool theme_is_dark(void) { return active->dark; }
 
 int theme_get_mode(void) { return theme_mode; }
 
-bool theme_is_metro(void) { return theme_mode == THEME_MODE_METRO; }
+bool theme_is_metro(void) { return active_mode == THEME_MODE_METRO; }
 
 int theme_radius(int radius) { return theme_is_metro() ? 0 : radius; }
 
@@ -427,6 +441,68 @@ static void refresh_radii(void) {
 	}
 }
 
+bool theme_schedule_dark_at(int hour, int minute) {
+	int minutes = hour * 60 + minute;
+	return minutes < (6 * 60 + 30) || minutes >= (18 * 60 + 30);
+}
+
+int theme_schedule_mode(int base_mode, bool auto_schedule_on, int hour, int minute) {
+	if (base_mode < 0 || base_mode >= THEME_MODE_COUNT) {
+		base_mode = THEME_MODE_DARK;
+	}
+	if (!auto_schedule_on || base_mode == THEME_MODE_METRO || base_mode == THEME_MODE_SIMPLE_DARK) {
+		return base_mode;
+	}
+	return theme_schedule_dark_at(hour, minute) ? THEME_MODE_DARK : THEME_MODE_LIGHT;
+}
+
+// The effective mode at the local wall-clock time. localtime_r keeps it safe
+// across suspend and matches the clock the user sees.
+static int theme_effective_mode_now(void) {
+	if (!auto_schedule || theme_mode == THEME_MODE_METRO || theme_mode == THEME_MODE_SIMPLE_DARK) {
+		return theme_mode;
+	}
+	time_t now = time(NULL);
+	struct tm local;
+	if (!localtime_r(&now, &local)) {
+		return theme_mode;
+	}
+	return theme_schedule_mode(theme_mode, auto_schedule, local.tm_hour, local.tm_min);
+}
+
+// Recomputes the scheduled effective mode and repaints only when it moved.
+static bool theme_sync_schedule(void) {
+	int wanted = theme_effective_mode_now();
+	if (wanted == active_mode) {
+		return false;
+	}
+	active_mode = wanted;
+	rebuild_active();
+	apply_palette();
+
+	config_set_bool("ui", "dark_theme", active->dark);
+	config_save();
+
+	bootlogo_follow(active->dark, accent_index);
+	refresh_all();
+	return true;
+}
+
+bool theme_auto_schedule(void) { return auto_schedule; }
+
+void theme_set_auto_schedule(bool on) {
+	if (auto_schedule == on) {
+		return;
+	}
+	auto_schedule = on;
+	config_set_bool("ui", "theme_auto_schedule", on);
+	if (!theme_sync_schedule()) {
+		config_save();
+	}
+}
+
+void theme_auto_tick(void) { (void)theme_sync_schedule(); }
+
 void theme_set_mode(int mode) {
 	if (mode < 0 || mode >= THEME_MODE_COUNT) {
 		mode = THEME_MODE_DARK;
@@ -435,6 +511,7 @@ void theme_set_mode(int mode) {
 		return;
 	}
 	theme_mode = mode;
+	active_mode = theme_effective_mode_now();
 	rebuild_active();
 	apply_palette();
 

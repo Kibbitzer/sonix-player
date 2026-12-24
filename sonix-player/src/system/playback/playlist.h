@@ -217,6 +217,10 @@ void playlist_clear(void);
 int playlist_count(void);
 int playlist_current_index(void); // position in playback order; -1 when empty
 bool playlist_path_at(int index, char *out, size_t out_size);
+
+// Points an existing appended queue entry at another path. Used by the
+// streaming pages when the file landed under a different container name.
+bool playlist_replace_path(int index, const char *path);
 bool playlist_set_current(int index);
 
 // Copies the current track's full path into `out`. Returns false (leaving

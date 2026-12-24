@@ -8,15 +8,22 @@
 #include "src/gui/flappybird/flappybird.h"
 #include "src/gui/library/filespage.h"
 #include "src/gui/gearboy/gearboypage.h"
+#include "src/gui/nowplaying/ipodmode.h"
 #include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/settingsrow.h"
 
 lv_obj_t *morepage_screen;
 
+static gui_config_t *grid_cfg;
+
+static void open_ipod(void) { ipod_mode_open(grid_cfg); }
+
 void morepage_init(gui_config_t *cfg) {
+	grid_cfg = cfg;
 	const grid_entry_t entries[] = {
 		{"dac", &icon_menu_dac, &dacpage_screen, NULL, false, false, &icon_menu_metro_dac},
+		{"ipod", &icon_ipod, NULL, open_ipod, false, false, NULL},
 #if GB_CORE
 		// The Game Boy emulator. Present only when the binary was built with
 		// GB=1 (see the Makefile).
@@ -42,9 +49,8 @@ void morepage_init(gui_config_t *cfg) {
 	// here is exactly the size of a tile there. The grid is laid out as full
 	// even with fewer entries, so the only tile sits where it would with six --
 	// top left -- instead of floating in the middle of a page of its own.
-	// GBA lives inside the Gearboy tile now (its GB|GBC|GBA pills), so
-	// this page is back to exactly the 2x3 grid; the scrolling the
-	// Music page uses stays as a safety net.
+	// GBA lives inside the Gearboy tile now (its GB|GBC|GBA pills), and the
+	// iPod view is the seventh tile, so the page scrolls for the last row.
 	lv_obj_t *grid = gridpage_build(morepage_screen, cfg, entries,
 									(int)(sizeof(entries) / sizeof(entries[0])), 2, 3, true);
 	gridpage_set_scrolling(grid);

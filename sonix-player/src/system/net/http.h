@@ -141,6 +141,9 @@ typedef struct {
 	// for a radio station, and almost never for a downloaded file.
 	long content_length;
 
+	// Status code of the response headers, 0 when they never arrived.
+	int status;
+
 	// Body bytes already read while parsing the headers. The first read has
 	// to hand these back before touching the socket again.
 	//
@@ -169,6 +172,14 @@ typedef struct {
 // https://, the host does not resolve, the connection or the TLS handshake
 // fails, or the status is not 200.
 bool http_stream_open(http_stream_t *st, const char *url, int timeout_secs);
+
+// The same with the pieces a ranged file download needs: its own User-Agent
+// (the streaming client the URL was issued to), extra request headers already
+// terminated with CRLF, and a 206 Partial Content accepted as success. The
+// stream exposes the status in `st->status` and the body through the usual
+// http_stream_read(); it can be woken with http_stream_wake().
+bool http_stream_open_extra(http_stream_t *st, const char *url, const char *user_agent, const char *extra_headers,
+							bool allow_partial, int timeout_secs);
 
 // Reads up to `len` bytes of *audio* into buf: any ICY metadata blocks in the
 // way are consumed and parsed out, never handed to the caller. Returns the

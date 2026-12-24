@@ -42,15 +42,57 @@
 	 FONT_DIR_FALLBACK "/" base ".otf", NULL}
 
 static const char *const FONT_DEFAULT_FILES[] = FACE_FILES("default");
+static const char *const FONT_DEFAULT_MEDIUM_FILES[] = FACE_FILES("default-medium");
+static const char *const FONT_DEFAULT_SEMIBOLD_FILES[] = FACE_FILES("default-semibold");
 static const char *const FONT_BOLD_FILES[] = FACE_FILES("bold");
 static const char *const FONT_INTER_FILES[] = FACE_FILES("inter");
+static const char *const FONT_INTER_MEDIUM_FILES[] = FACE_FILES("inter-medium");
+static const char *const FONT_INTER_SEMIBOLD_FILES[] = FACE_FILES("inter-semibold");
 static const char *const FONT_INTER_BOLD_FILES[] = FACE_FILES("inter-bold");
 static const char *const FONT_ROBOTO_FILES[] = FACE_FILES("roboto");
+static const char *const FONT_ROBOTO_MEDIUM_FILES[] = FACE_FILES("roboto-medium");
+static const char *const FONT_ROBOTO_SEMIBOLD_FILES[] = FACE_FILES("roboto-semibold");
 static const char *const FONT_ROBOTO_BOLD_FILES[] = FACE_FILES("roboto-bold");
-// Segoe UI is proprietary and not bundled; a user may add segoe.* and
-// segoe-bold.* to the font directory. Missing files fall back to default.
+static const char *const FONT_ROBOTO_CONDENSED_FILES[] = FACE_FILES("roboto-condensed");
+static const char *const FONT_ROBOTO_CONDENSED_MEDIUM_FILES[] = FACE_FILES("roboto-condensed-medium");
+static const char *const FONT_ROBOTO_CONDENSED_SEMIBOLD_FILES[] = FACE_FILES("roboto-condensed-semibold");
+static const char *const FONT_ROBOTO_CONDENSED_BOLD_FILES[] = FACE_FILES("roboto-condensed-bold");
+static const char *const FONT_IBM_PLEX_SANS_FILES[] = FACE_FILES("ibm-plex-sans");
+static const char *const FONT_IBM_PLEX_SANS_MEDIUM_FILES[] = FACE_FILES("ibm-plex-sans-medium");
+static const char *const FONT_IBM_PLEX_SANS_SEMIBOLD_FILES[] = FACE_FILES("ibm-plex-sans-semibold");
+static const char *const FONT_IBM_PLEX_SANS_BOLD_FILES[] = FACE_FILES("ibm-plex-sans-bold");
+static const char *const FONT_IBM_PLEX_SANS_CONDENSED_FILES[] = FACE_FILES("ibm-plex-sans-condensed");
+static const char *const FONT_IBM_PLEX_SANS_CONDENSED_MEDIUM_FILES[] = FACE_FILES("ibm-plex-sans-condensed-medium");
+static const char *const FONT_IBM_PLEX_SANS_CONDENSED_SEMIBOLD_FILES[] = FACE_FILES("ibm-plex-sans-condensed-semibold");
+static const char *const FONT_IBM_PLEX_SANS_CONDENSED_BOLD_FILES[] = FACE_FILES("ibm-plex-sans-condensed-bold");
+// Segoe UI is proprietary and not bundled; a user may add segoe.*,
+// segoe-medium.*, segoe-semibold.* and segoe-bold.* to the font directory.
+// Missing files fall back to default.
 static const char *const FONT_SEGOE_FILES[] = FACE_FILES("segoe");
+static const char *const FONT_SEGOE_MEDIUM_FILES[] = FACE_FILES("segoe-medium");
+static const char *const FONT_SEGOE_SEMIBOLD_FILES[] = FACE_FILES("segoe-semibold");
 static const char *const FONT_SEGOE_BOLD_FILES[] = FACE_FILES("segoe-bold");
+
+// One row per family, indexed by FONTS_WEIGHT_*. The default MiSans family
+// ships real Medium and SemiBold faces too; optional user faces fall back as
+// documented in fonts.h.
+static const char *const *const FAMILY_FILES[FONTS_FAMILY_COUNT][FONTS_WEIGHT_COUNT] = {
+	[FONTS_FAMILY_DEFAULT] = {FONT_DEFAULT_FILES, FONT_BOLD_FILES, FONT_DEFAULT_MEDIUM_FILES,
+							  FONT_DEFAULT_SEMIBOLD_FILES},
+	[FONTS_FAMILY_INTER] = {FONT_INTER_FILES, FONT_INTER_BOLD_FILES, FONT_INTER_MEDIUM_FILES, FONT_INTER_SEMIBOLD_FILES},
+	[FONTS_FAMILY_ROBOTO] = {FONT_ROBOTO_FILES, FONT_ROBOTO_BOLD_FILES, FONT_ROBOTO_MEDIUM_FILES,
+							 FONT_ROBOTO_SEMIBOLD_FILES},
+	[FONTS_FAMILY_SEGOE] = {FONT_SEGOE_FILES, FONT_SEGOE_BOLD_FILES, FONT_SEGOE_MEDIUM_FILES,
+							FONT_SEGOE_SEMIBOLD_FILES},
+	[FONTS_FAMILY_ROBOTO_CONDENSED] = {FONT_ROBOTO_CONDENSED_FILES, FONT_ROBOTO_CONDENSED_BOLD_FILES,
+									FONT_ROBOTO_CONDENSED_MEDIUM_FILES, FONT_ROBOTO_CONDENSED_SEMIBOLD_FILES},
+	[FONTS_FAMILY_IBM_PLEX_SANS] = {FONT_IBM_PLEX_SANS_FILES, FONT_IBM_PLEX_SANS_BOLD_FILES,
+									FONT_IBM_PLEX_SANS_MEDIUM_FILES, FONT_IBM_PLEX_SANS_SEMIBOLD_FILES},
+	[FONTS_FAMILY_IBM_PLEX_SANS_CONDENSED] = {FONT_IBM_PLEX_SANS_CONDENSED_FILES,
+											FONT_IBM_PLEX_SANS_CONDENSED_BOLD_FILES,
+											FONT_IBM_PLEX_SANS_CONDENSED_MEDIUM_FILES,
+											FONT_IBM_PLEX_SANS_CONDENSED_SEMIBOLD_FILES},
+};
 
 // The scripts MiSans has no letters for, one face each, chained behind the
 // main face so they only answer for what it lacks. The bold file is optional:
@@ -158,6 +200,7 @@ static const text_step_t SMALL_STEPS[] = {
 
 static int text_size = FONTS_TEXT_NORMAL;
 static int font_family = FONTS_FAMILY_DEFAULT;
+static int font_weight = FONTS_WEIGHT_REGULAR;
 
 static int drawn_size(int size, int mode) {
 	const text_step_t *steps = NULL;
@@ -181,6 +224,7 @@ static int drawn_size(int size, int mode) {
 
 int fonts_text_size(void) { return text_size; }
 int fonts_family(void) { return font_family; }
+int fonts_weight(void) { return font_weight; }
 
 // The three sets of fonts, normal, large and small, each built the first time
 // it is needed and then kept: switching back and forth copies one set into the
@@ -189,37 +233,26 @@ int fonts_family(void) { return font_family; }
 static lv_font_t sets[FONTS_TEXT_SIZE_COUNT][UI_FONT_COUNT];
 static bool set_built[FONTS_TEXT_SIZE_COUNT];
 
-static const char *regular_file;
-static const char *bold_file;
+static const char *face_file[FONTS_WEIGHT_COUNT];
 
 static void select_family_files(int family) {
-	const char *const *regular_candidates = FONT_DEFAULT_FILES;
-	const char *const *bold_candidates = FONT_BOLD_FILES;
-	switch (family) {
-	case FONTS_FAMILY_INTER:
-		regular_candidates = FONT_INTER_FILES;
-		bold_candidates = FONT_INTER_BOLD_FILES;
-		break;
-	case FONTS_FAMILY_ROBOTO:
-		regular_candidates = FONT_ROBOTO_FILES;
-		bold_candidates = FONT_ROBOTO_BOLD_FILES;
-		break;
-	case FONTS_FAMILY_SEGOE:
-		regular_candidates = FONT_SEGOE_FILES;
-		bold_candidates = FONT_SEGOE_BOLD_FILES;
-		break;
-	default:
-		break;
-	}
-	regular_file = first_present(regular_candidates);
-	if (regular_file) {
-		bold_file = first_present(bold_candidates);
-	} else {
+	const char *const *const *files = FAMILY_FILES[family];
+	const char *regular = first_present(files[FONTS_WEIGHT_REGULAR]);
+	if (!regular) {
 		// Family file missing: fall back to the default faces.
-		regular_file = first_present(FONT_DEFAULT_FILES);
-		bold_file = first_present(FONT_BOLD_FILES);
+		files = FAMILY_FILES[FONTS_FAMILY_DEFAULT];
+		regular = first_present(files[FONTS_WEIGHT_REGULAR]);
 	}
-	// A missing bold face is NULL, so open_chain() uses the regular face.
+	face_file[FONTS_WEIGHT_REGULAR] = regular;
+
+	const char *bold = first_present(files[FONTS_WEIGHT_BOLD]);
+	const char *medium = first_present(files[FONTS_WEIGHT_MEDIUM]);
+	const char *semibold = first_present(files[FONTS_WEIGHT_SEMIBOLD]);
+	// Missing weight faces: Bold -> Regular;
+	// Medium -> Regular; SemiBold -> Medium -> Bold -> Regular.
+	face_file[FONTS_WEIGHT_BOLD] = bold ? bold : regular;
+	face_file[FONTS_WEIGHT_MEDIUM] = medium ? medium : regular;
+	face_file[FONTS_WEIGHT_SEMIBOLD] = semibold ? semibold : medium ? medium : bold ? bold : regular;
 }
 
 static lv_font_t *open_face(const char *path, int size) {
@@ -284,29 +317,63 @@ static void raise_face(lv_font_t *face, int size, int per_mille) {
 	face->get_glyph_dsc = raised_glyph_dsc;
 }
 
+// The bundled families' TrueType metrics can put the baseline a pixel low
+// or change the line height. Use the same line height and descent the MiSans
+// faces get from FreeType (1326/1000 em, 282/1000 em), keeping the baseline
+// in line with the others.
+static void align_metrics(lv_font_t *face, int size) {
+	int line_q6 = (size * 1326 * 64 + 500) / 1000;
+	face->line_height = (line_q6 + 32) >> 6;
+	face->base_line = (size * 282 + 999) / 1000;
+}
+
 // One size as the interface draws it: the main face with the other scripts
 // chained behind. NULL when the main face cannot be opened.
 static lv_font_t *open_chain(const ui_font_t *ui, int size) {
-	// The face this size draws from. The bold heading font uses the bold
-	// file when the firmware has one; the regular stands in otherwise,
-	// which reads fine at heading sizes even if it is not actually heavier.
-	lv_font_t *head = NULL;
-	if (ui->bold && bold_file) {
-		head = open_face(bold_file, size);
+	// Bold headings always use the bold face. Body text uses the selected
+	// weight. select_family_files() already resolved missing faces through
+	// the fallback map, so head_file is NULL only when regular itself is.
+	bool script_bold = ui->bold || font_weight == FONTS_WEIGHT_BOLD;
+	const char *head_file = face_file[ui->bold ? FONTS_WEIGHT_BOLD : font_weight];
+	lv_font_t *head = head_file ? open_face(head_file, size) : NULL;
+	if (!head) {
+		head = open_face(face_file[FONTS_WEIGHT_REGULAR], size);
 	}
 	if (!head) {
-		head = open_face(regular_file, size);
-	}
-	if (!head) {
-		fprintf(stderr, "fonts: cannot open %s at %dpx\n", regular_file, size);
+		fprintf(stderr, "fonts: cannot open %s at %dpx\n", face_file[FONTS_WEIGHT_REGULAR], size);
 		return NULL;
+	}
+	// MiSans Medium/SemiBold are subsets without CJK: the full regular or bold
+	// face goes last to answer everything they lack. The other families do not
+	// carry CJK either, so a full default face goes behind them too.
+	const char *base_file = NULL;
+	if (font_family == FONTS_FAMILY_DEFAULT && !ui->bold) {
+		if (font_weight == FONTS_WEIGHT_MEDIUM) {
+			base_file = face_file[FONTS_WEIGHT_REGULAR];
+		} else if (font_weight == FONTS_WEIGHT_SEMIBOLD) {
+			base_file = face_file[FONTS_WEIGHT_BOLD];
+		}
+	} else if (font_family != FONTS_FAMILY_DEFAULT) {
+		const char *const *default_files =
+			FAMILY_FILES[FONTS_FAMILY_DEFAULT][script_bold ? FONTS_WEIGHT_BOLD : FONTS_WEIGHT_REGULAR];
+		base_file = first_present(default_files);
+	}
+	if (base_file && head_file && strcmp(base_file, head_file) == 0) {
+		base_file = NULL;
+	}
+
+	// Roboto's TrueType rounding puts its baseline a pixel low; the bundled
+	// families keep the same line height and descent as MiSans.
+	if (font_family == FONTS_FAMILY_ROBOTO || font_family == FONTS_FAMILY_ROBOTO_CONDENSED ||
+		font_family == FONTS_FAMILY_IBM_PLEX_SANS || font_family == FONTS_FAMILY_IBM_PLEX_SANS_CONDENSED) {
+		align_metrics(head, size);
 	}
 
 	freetype_glyph_dsc = head->get_glyph_dsc;
 	lv_font_t *tail = head;
 
 	lv_font_t *rodin = NULL;
-	if (ui->bold && japanese.bold) {
+	if (script_bold && japanese.bold) {
 		rodin = open_face(japanese.bold, size);
 	}
 	if (!rodin && japanese.regular) {
@@ -323,7 +390,7 @@ static lv_font_t *open_chain(const ui_font_t *ui, int size) {
 	for (size_t i = 0; i < SCRIPT_COUNT; i++) {
 		script_face_t *script = &scripts[i];
 		lv_font_t *face = NULL;
-		if (ui->bold && script->bold) {
+		if (script_bold && script->bold) {
 			face = open_face(script->bold, size);
 		}
 		if (!face && script->regular) {
@@ -341,18 +408,40 @@ static lv_font_t *open_chain(const ui_font_t *ui, int size) {
 
 	// The main face again, answering everything: the kanji Rodin lacks.
 	if (rodin) {
-		lv_font_t *again = NULL;
-		if (ui->bold && bold_file) {
-			again = open_face(bold_file, size);
-		}
+		const char *again_file = base_file ? base_file : head_file;
+		lv_font_t *again = again_file ? open_face(again_file, size) : NULL;
 		if (!again) {
-			again = open_face(regular_file, size);
+			again = open_face(face_file[FONTS_WEIGHT_REGULAR], size);
 		}
 		if (again) {
 			tail->fallback = again;
+			base_file = NULL;
+		}
+	}
+	// Full-coverage base face at the end when Rodin did not already open it.
+	if (base_file) {
+		lv_font_t *base = open_face(base_file, size);
+		if (base) {
+			tail->fallback = base;
 		}
 	}
 	return head;
+}
+
+// One face at an arbitrary size, in the interface's current family and weight,
+// with the same script fallback chain as the fixed sizes. NULL when the main
+// face cannot be opened.
+lv_font_t *fonts_preview_open(int size) {
+	return open_chain(&(ui_font_t){.bold = false}, size);
+}
+
+// Releases a face from fonts_preview_open() and every fallback it opened.
+void fonts_preview_close(lv_font_t *font) {
+	while (font) {
+		const lv_font_t *next = font->fallback;
+		lv_freetype_font_delete(font);
+		font = (lv_font_t *)next;
+	}
 }
 
 // Fills sets[mode]. The heap fonts FreeType creates are kept on purpose:
@@ -385,8 +474,34 @@ static bool build_set(int mode) {
 }
 
 static void update_summary(void) {
-	int len = snprintf(summary, sizeof(summary), "%s%s%s", basename_of(regular_file), bold_file ? ", " : "",
-					   bold_file ? basename_of(bold_file) : "");
+	// Regular is always shown; the selected weight and bold (heading) face
+	// follow when they are distinct files.
+	const char *names[3] = {face_file[FONTS_WEIGHT_REGULAR], face_file[font_weight],
+							face_file[FONTS_WEIGHT_BOLD]};
+	const char *seen[3];
+	int seen_count = 0;
+	int len = 0;
+	summary[0] = '\0';
+	for (int i = 0; i < 3; i++) {
+		if (!names[i]) {
+			continue;
+		}
+		bool duplicate = false;
+		for (int j = 0; j < seen_count; j++) {
+			if (strcmp(seen[j], names[i]) == 0) {
+				duplicate = true;
+				break;
+			}
+		}
+		if (duplicate) {
+			continue;
+		}
+		seen[seen_count++] = names[i];
+		if ((size_t)len < sizeof(summary)) {
+			len += snprintf(summary + len, sizeof(summary) - (size_t)len, "%s%s", seen_count > 1 ? ", " : "",
+							basename_of(names[i]));
+		}
+	}
 	const char *sep = ", ";
 	if (japanese.used && len > 0 && (size_t)len < sizeof(summary)) {
 		len += snprintf(summary + len, sizeof(summary) - (size_t)len, "%s%s", sep, japanese.name);
@@ -417,9 +532,13 @@ bool fonts_init(void) {
 	if (font_family < 0 || font_family >= FONTS_FAMILY_COUNT) {
 		font_family = FONTS_FAMILY_DEFAULT;
 	}
+	font_weight = (int)config_get_int("ui", "font_weight", FONTS_WEIGHT_REGULAR);
+	if (font_weight < 0 || font_weight >= FONTS_WEIGHT_COUNT) {
+		font_weight = FONTS_WEIGHT_REGULAR;
+	}
 	select_family_files(font_family);
 
-	if (!regular_file) {
+	if (!face_file[FONTS_WEIGHT_REGULAR]) {
 		fprintf(stderr, "fonts: no default.ttf or default.otf in %s or %s\n", FONT_DIR, FONT_DIR_FALLBACK);
 		return false;
 	}
@@ -437,7 +556,9 @@ bool fonts_init(void) {
 	update_summary();
 
 	char from[256];
-	snprintf(from, sizeof(from), "%.*s", (int)(basename_of(regular_file) - regular_file - 1), regular_file);
+	snprintf(from, sizeof(from), "%.*s",
+			 (int)(basename_of(face_file[FONTS_WEIGHT_REGULAR]) - face_file[FONTS_WEIGHT_REGULAR] - 1),
+			 face_file[FONTS_WEIGHT_REGULAR]);
 	const char *size_name = text_size == FONTS_TEXT_LARGE ? "large text"
 							: text_size == FONTS_TEXT_SMALL ? "small text"
 														  : "normal text";
@@ -553,26 +674,22 @@ bool fonts_set_text_size(int size) {
 	return true;
 }
 
-bool fonts_set_family(int family) {
-	if (family < 0 || family >= FONTS_FAMILY_COUNT) {
-		return false;
-	}
-	if (family == font_family) {
-		return true;
-	}
+static bool change_fonts(int family, int weight) {
 	int previous_family = font_family;
-	const char *previous_regular = regular_file;
-	const char *previous_bold = bold_file;
+	int previous_weight = font_weight;
+	const char *previous_files[FONTS_WEIGHT_COUNT];
+	memcpy(previous_files, face_file, sizeof(previous_files));
 
 	font_family = family;
+	font_weight = weight;
 	select_family_files(family);
 	for (int i = 0; i < FONTS_TEXT_SIZE_COUNT; i++) {
 		set_built[i] = false;
 	}
 	if (!build_set(text_size)) {
 		font_family = previous_family;
-		regular_file = previous_regular;
-		bold_file = previous_bold;
+		font_weight = previous_weight;
+		memcpy(face_file, previous_files, sizeof(previous_files));
 		for (int i = 0; i < FONTS_TEXT_SIZE_COUNT; i++) {
 			set_built[i] = false;
 		}
@@ -581,7 +698,34 @@ bool fonts_set_family(int family) {
 	}
 	apply_font_set();
 	update_summary();
+	return true;
+}
+
+bool fonts_set_family(int family) {
+	if (family < 0 || family >= FONTS_FAMILY_COUNT) {
+		return false;
+	}
+	if (family == font_family) {
+		return true;
+	}
+	if (!change_fonts(family, font_weight)) {
+		return false;
+	}
 	fprintf(stderr, "fonts: family %d (%s)\n", family, summary);
+	return true;
+}
+
+bool fonts_set_weight(int weight) {
+	if (weight < 0 || weight >= FONTS_WEIGHT_COUNT) {
+		return false;
+	}
+	if (weight == font_weight) {
+		return true;
+	}
+	if (!change_fonts(font_family, weight)) {
+		return false;
+	}
+	fprintf(stderr, "fonts: weight %d (%s)\n", weight, summary);
 	return true;
 }
 

@@ -58,6 +58,9 @@
 #include "src/system/streaming/qobuzsync.h"
 #include "src/system/streaming/tidalcache.h"
 #include "src/system/streaming/tidalsync.h"
+#include "src/system/streaming/ytm.h"
+#include "src/system/streaming/ytmcache.h"
+#include "src/system/streaming/ytmsync.h"
 #include "src/system/core/utils.h"
 #include "src/system/audio/waveform.h"
 #include "src/system/net/wifi.h"
@@ -227,6 +230,16 @@ static lv_obj_t *live_badge;	   // live indicator, top right over the artwork
 static lv_obj_t *qobuz_badge;	   // the Qobuz mark, in the same corner
 static lv_obj_t *tidal_badge;	   // and the Tidal one, over it: only one ever shows
 static lv_obj_t *podcast_badge;	   // and the podcast one, third in the same place
+static lv_obj_t *ytm_badge;		   // and the YouTube Music one, in the same corner
+
+// The YouTube Music mark shares the line of the back and lyrics buttons on the
+// right edge, centred on their centre line instead of sitting above it.
+static void ytm_badge_place(void) {
+	if (!ytm_badge) {
+		return;
+	}
+	lv_obj_align(ytm_badge, LV_ALIGN_TOP_RIGHT, -BADGE_INSET, back_btn_centre_y() - (int32_t)icon_ytm_badge.header.h / 2);
+}
 static bool live_mode;
 static bool live_transport_hidden; // prev/next taken away on a stream
 static bool live_custom_nav;	   // on a station from a list, where they change station
@@ -351,6 +364,10 @@ static bool layout_metro_now;	// likewise for Metro, the fourth: the Standard
 // depends on it -- backdrop, slider, transport glyphs, the play disc -- so the
 // answer follows the layout setting and not theme_is_metro().
 static bool metro_layout_now(void) { return layout_choice == PLAYER_LAYOUT_METRO; }
+
+// Waveform and Studio both put their sharp sleeve over one full-screen blurred
+// backdrop, asked for at the shape of the screen (see reload_cover_now()).
+static bool full_backdrop_now(void) { return layout_studio_now || layout_alt_now; }
 
 // The shape of the track and the sleeve's colour: up with the alternative
 // layout, and kept when the words are shown over it.
@@ -533,6 +550,9 @@ static void apply_live_mode(bool live) {
 	}
 	if (qobuz_badge && live) {
 		lv_obj_set_hidden(qobuz_badge, true);
+	}
+	if (ytm_badge && live) {
+		lv_obj_set_hidden(ytm_badge, true);
 	}
 
 	// A note means "track", a book means a book, and a station with no artwork
@@ -1481,7 +1501,8 @@ static bool playing_local_file(const device_state_t *state) {
 		return false;
 	}
 	const char *f = state->current_file;
-	return !qobuzcache_owns(f) && !tidalcache_owns(f) && !podcastcache_is_episode(f) && !dlna_owns_path(f) &&
+	return !qobuzcache_owns(f) && !tidalcache_owns(f) && !ytmcache_owns(f) && !podcastcache_is_episode(f) &&
+		   !dlna_owns_path(f) &&
 		   !dlna_owns_playback();
 }
 
@@ -1572,15 +1593,12 @@ static int studio_cover_size;
 // ---------------------------------------------------------------------------
 // Lyrics
 //
-// For a file on the card, a page of words beside the sleeve: a finger
-// drawing the artwork from right to left pulls the words in as the sleeve
-// goes out, and drawing them back from left to right brings the sleeve back.
-// The bar and the buttons stay exactly where they are. Everything else turns
-// into Studio's look as the words come in: the blurred sleeve behind the whole
-// screen, and the title and artist at the top. That blur is made in the
-// background as soon as the artwork arrives, so it is there before the first
-// swipe; Studio already has it, and there the words only take the sleeve's
-// place.
+// For a file on the card, a page of words over the sleeve: a finger drawing
+// the page in from the right pulls the words in, and drawing it back brings the
+// sleeve back. The bar and the buttons stay exactly where they are. The sleeve
+// stays too, blurred exactly as the player's backdrop is, and the title and
+// artist come up at the top. That blur is made in the background as soon as the
+// artwork arrives, so it is there before the first swipe.
 //
 // Timed lyrics follow the music, the line being sung lit in the accent colour
 // and held in the middle of the column, the words moving up under it one line
@@ -1598,6 +1616,7 @@ static int studio_cover_size;
 #define LYRICS_LINE_GAP 16
 #define LYRICS_DIM_OPA LV_OPA_40
 #define LYRICS_USER_HOLD_MS 4000
+#define LYRICS_HIGHLIGHT_MIN_CONTRAST 3.0f // WCAG AA large text, keeps dimmed accents readable
 #define LYRICS_STEP_MS 320 // one line moving up into the middle
 #define LYRICS_SLIDE_MS 220
 // The page comes or goes once the finger has carried it this fraction of the
@@ -1616,8 +1635,80 @@ static lv_obj_t *lyrics_head; // the title and artist at the top while the words
 static lv_obj_t *lyrics_head_col;
 static lv_obj_t *lyrics_head_title;
 static lv_obj_t *lyrics_head_artist;
-static cover_image_t lyrics_screen_pic; // the blurred sleeve at the shape of the screen
+static cover_image_t lyrics_cover_pic; // the sleeve blurred exactly as the player's backdrop is
 static unsigned lyrics_bg_generation;
+
+// The words take the player's own stack: its background stays as it is (the
+// blurred block behind the controls, or Studio's across the screen), and the
+// sleeve over it is swapped for the same picture blurred exactly as that
+// background is. Put on in one step when the words start to come in, not faded
+// with the finger: a screen-sized blend redrawn on every frame of the swipe is
+// what this processor cannot keep up with. Only with a picture to show;
+// without one the page keeps its own background, whole, and the words take the
+// theme's colours.
+static bool lyrics_look_on;
+static bool alt_full_up; // Waveform's controls sit on the full-screen backdrop
+
+// The full-screen blurred backdrop both Waveform and Studio draw behind
+// everything: Studio's own blurred copy, shared with Waveform, whose sharp
+// sleeve stays over it. Hidden outside those two layouts and in Metro.
+static void full_backdrop_refresh(void) {
+	if (!studio_bg) {
+		return;
+	}
+	const cover_image_t *shown = NULL;
+	if (full_backdrop_now() && !metro_layout_now()) {
+		if (backdrop_fx_active && held_backdrop.pixels) {
+			shown = &held_backdrop;
+		} else if (current_backdrop.pixels) {
+			shown = &current_backdrop;
+		} else if (held_backdrop.pixels) {
+			shown = &held_backdrop;
+		}
+	}
+	lv_image_set_src(studio_bg, shown ? &shown->dsc : NULL);
+	lv_obj_set_hidden(studio_bg, shown == NULL);
+	if (shown) {
+		lv_obj_move_background(studio_bg);
+	}
+}
+
+// Waveform shows the full-screen blurred backdrop with the sleeve itself kept
+// sharp on top: the panel and the controls block go clear so it reaches under
+// both. Outside that layout the styles are handed back.
+static void alt_backdrop_sync(void) {
+	if (!cover_panel) {
+		return;
+	}
+	if (!layout_alt_now || layout_studio_now || metro_layout_now()) {
+		return;
+	}
+	alt_full_up = true;
+	lv_obj_set_style_bg_opa(cover_panel, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_bg_image_src(cover_panel, NULL, 0);
+	if (player_menu) {
+		lv_obj_set_style_bg_opa(player_menu, LV_OPA_TRANSP, 0);
+		lv_obj_set_style_bg_image_opa(player_menu, LV_OPA_TRANSP, 0);
+	}
+	full_backdrop_refresh();
+}
+
+// Hands Waveform's clear panels back when the next arrangement is laid out.
+static void alt_take_back(void) {
+	if (!alt_full_up) {
+		return;
+	}
+	alt_full_up = false;
+	lv_obj_remove_local_style_prop(cover_panel, LV_STYLE_BG_OPA, 0);
+	lv_obj_set_style_bg_image_src(cover_panel, NULL, 0);
+	if (player_menu) {
+		lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_OPA, 0);
+		lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_IMAGE_OPA, 0);
+	}
+	if (studio_bg) {
+		lv_obj_set_hidden(studio_bg, true);
+	}
+}
 static int32_t lyrics_progress; // 0 the sleeve, LYRICS_FULL the words
 // A line tapped: where it plays from, and until when the column waits for the
 // player to get there rather than follow the position from before the jump.
@@ -1637,6 +1728,72 @@ static bool lyrics_centred;		   // the lit line is where it belongs
 static lv_image_dsc_t lyrics_mask;
 static uint8_t *lyrics_mask_pixels;
 static int lyrics_view_h;
+static int lyrics_font_px = LYRICS_FONT_MEDIUM;
+static int lyrics_highlight_pct = LYRICS_HIGHLIGHT_DEFAULT;
+static float lyrics_backdrop_lum;
+static bool lyrics_backdrop_lum_valid;
+
+static bool lyrics_font_size_valid(int px) {
+	return px == LYRICS_FONT_SMALL || px == LYRICS_FONT_MEDIUM || px == LYRICS_FONT_LARGE;
+}
+
+static const lv_font_t *lyrics_font(void) {
+	switch (lyrics_font_px) {
+	case LYRICS_FONT_SMALL:
+		return &font_ui_22;
+	case LYRICS_FONT_LARGE:
+		return &font_ui_32;
+	default:
+		return &font_ui_26;
+	}
+}
+
+static float lyrics_luminance_contrast(uint32_t rgb, float bg) {
+	float l = cover_relative_luminance(rgb);
+	float hi = l > bg ? l : bg;
+	float lo = l > bg ? bg : l;
+	return (hi + 0.05f) / (lo + 0.05f);
+}
+
+static uint32_t lyrics_rgb_mix(uint32_t a, uint32_t b, int t) {
+	// t 0..1000, from a towards b
+	int ar = (int)((a >> 16) & 0xFF), ag = (int)((a >> 8) & 0xFF), ab = (int)(a & 0xFF);
+	int br = (int)((b >> 16) & 0xFF), bg = (int)((b >> 8) & 0xFF), bb = (int)(b & 0xFF);
+	int r = ar + (br - ar) * t / 1000;
+	int g = ag + (bg - ag) * t / 1000;
+	int bl = ab + (bb - ab) * t / 1000;
+	return ((uint32_t)(r & 0xFF) << 16) | ((uint32_t)(g & 0xFF) << 8) | (uint32_t)(bl & 0xFF);
+}
+
+// The active line's colour: the normal accent at 100%, dimmed below while a
+// contrast floor keeps it legible over the backdrop in use.
+static lv_color_t lyrics_highlight_color(void) {
+	lv_color_t base_color = chrome_accent();
+	if (lyrics_highlight_pct >= 100) {
+		return base_color;
+	}
+	uint32_t base = lv_color_to_u32(base_color);
+	int pct = lyrics_highlight_pct < 0 ? 0 : lyrics_highlight_pct;
+	uint32_t rgb = ((((base >> 16) & 0xFF) * pct / 100) << 16) | ((((base >> 8) & 0xFF) * pct / 100) << 8) |
+				   ((base & 0xFF) * pct / 100);
+	float bg = lyrics_backdrop_lum_valid ? lyrics_backdrop_lum
+										 : cover_relative_luminance(lv_color_to_u32(theme()->screen_bg));
+	if (lyrics_luminance_contrast(rgb, bg) < LYRICS_HIGHLIGHT_MIN_CONTRAST) {
+		uint32_t target = cover_ink_for_luminance(bg);
+		int lo = 0, hi = 1000;
+		for (int i = 0; i < 12; i++) {
+			int mid = (lo + hi) / 2;
+			if (lyrics_luminance_contrast(lyrics_rgb_mix(rgb, target, mid), bg) >=
+				LYRICS_HIGHLIGHT_MIN_CONTRAST) {
+				hi = mid;
+			} else {
+				lo = mid + 1;
+			}
+		}
+		rgb = lyrics_rgb_mix(rgb, target, hi);
+	}
+	return lv_color_hex(rgb);
+}
 
 // Timed lines have room above the first and below the last, so either can be
 // brought to the middle; untimed ones read from the top.
@@ -1724,11 +1881,28 @@ static void lyrics_fill(void) {
 		lv_label_set_long_mode(line, LV_LABEL_LONG_WRAP);
 		lv_obj_set_width(line, lv_pct(100));
 		lv_obj_set_style_text_align(line, LV_TEXT_ALIGN_CENTER, 0);
-		lv_obj_set_style_text_font(line, &font_ui_26, 0);
+		lv_obj_set_style_text_font(line, lyrics_font(), 0);
 		lv_obj_set_style_text_opa(line, lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, 0);
 		lv_obj_set_event_bubble(line, true);
 		lv_obj_set_clickable(line, false);
 	}
+}
+
+// Live font size change: every line grows or shrinks together, keeping the
+// highlighted/non-highlighted hierarchy.
+static void lyrics_apply_font(void) {
+	if (!lyrics_view) {
+		return;
+	}
+	const lv_font_t *font = lyrics_font();
+	for (uint32_t i = 0; i < lv_obj_get_child_count(lyrics_view); i++) {
+		lv_obj_set_style_text_font(lv_obj_get_child(lyrics_view, i), font, 0);
+	}
+	if (lyrics_note) {
+		lv_obj_set_style_text_font(lyrics_note, font, 0);
+	}
+	lv_obj_update_layout(lyrics_view);
+	lyrics_centred = false;
 }
 
 typedef struct {
@@ -1765,11 +1939,15 @@ static void *lyrics_worker(void *arg) {
 	return NULL;
 }
 
-// Only a file on the card has words to show.
+// Only a file on the card or a cached YouTube Music track has words to show.
+static bool lyrics_source_available(const device_state_t *state) {
+	return playing_local_file(state) || ytmcache_owns(state->current_file);
+}
+
 static bool lyrics_available(void) {
 	device_state_t state;
 	device_state_get(&state);
-	return playing_local_file(&state);
+	return lyrics_source_available(&state);
 }
 
 // The page is up, or on its way in or out under a finger.
@@ -1790,7 +1968,7 @@ static bool lyrics_has_words(void) { return lyrics_loaded && lyrics_cur.count > 
 // starts: the tags of a FLAC are read whole, pictures included, and that is
 // not the interface's to wait for. Asked again only when the file changes.
 static void lyrics_request(const device_state_t *state) {
-	if (!state->current_file[0] || !playing_local_file(state)) {
+	if (!state->current_file[0] || !lyrics_source_available(state)) {
 		return;
 	}
 	if (strcmp(state->current_file, lyrics_path) == 0) {
@@ -1852,7 +2030,7 @@ static void lyrics_paint_line(int index, bool lit) {
 	lv_obj_t *label = lv_obj_get_child(lyrics_view, index);
 	// Unlit, the line wears the column's colour (see lyrics_look()).
 	if (lit) {
-		lv_obj_set_style_text_color(label, chrome_accent(), 0);
+		lv_obj_set_style_text_color(label, lyrics_highlight_color(), 0);
 	} else {
 		lv_obj_remove_local_style_prop(label, LV_STYLE_TEXT_COLOR, 0);
 	}
@@ -1916,18 +2094,16 @@ static void lyrics_scroll_cb(lv_event_t *e) {
 	}
 }
 
-// The blurred sleeve the words sit on: Studio's own, or the one made for the
-// other arrangements. NULL while there is none -- and always NULL in Metro
-// layout, whose black page shows no blurred copy behind anything, the words
-// included: they sit on the black and take the light colour (see lyrics_look()).
+// The blurred sleeve the words sit on: the same sleeve the player shows,
+// blurred exactly as its backdrop is, over it. NULL while there is none -- and
+// always NULL in Metro layout, whose black page shows no blurred copy behind
+// anything, the words included: they sit on the black and take the light
+// colour (see lyrics_look()).
 static const lv_image_dsc_t *lyrics_backdrop(void) {
 	if (metro_layout_now()) {
 		return NULL;
 	}
-	if (layout_studio_now) {
-		return current_backdrop.pixels ? &current_backdrop.dsc : NULL;
-	}
-	return lyrics_screen_pic.pixels ? &lyrics_screen_pic.dsc : NULL;
+	return lyrics_cover_pic.pixels ? &lyrics_cover_pic.dsc : NULL;
 }
 
 // Keeps the title and artist at the top saying what the row below says.
@@ -1939,26 +2115,24 @@ static void lyrics_head_sync(void) {
 	scrolltext_set(lyrics_head_artist, lv_label_get_text(song_artist_label));
 }
 
-// Studio's look for the arrangements that are not Studio: its blurred
-// sleeve behind the whole screen, and the surfaces that would cover it --
-// the sleeve's panel and the controls' own blurred block -- made clear. Put on
-// in one step when the words start to come in, not faded with the finger: a
-// screen-sized blend redrawn on every frame of the swipe is what this
-// processor cannot keep up with. Only with a picture to show; without one the
-// page keeps its own background, whole, and the words take the theme's
-// colours.
-static bool lyrics_look_on;
-
-// The backdrop whose luminance picks the chrome ink: the full-screen lyrics
-// copy when the words have taken the page over, otherwise the controls /
-// Studio backdrop (the held one while an arrival still shows it). NULL in
-// Metro layout, which shows no blurred copy.
+// The words take the player's own stack: its background stays as it is (the
+// blurred block behind the controls, or Studio's across the screen), and the
+// sleeve over it is swapped for the same picture blurred exactly as that
+// background is. Put on in one step when the words start to come in, not faded
+// with the finger: a screen-sized blend redrawn on every frame of the swipe is
+// what this processor cannot keep up with. Only with a picture to show;
+// without one the page keeps its own background, whole, and the words take the
+// theme's colours.
+// The backdrop whose luminance picks the chrome ink: the blurred sleeve over
+// the player's own backdrop when the words have taken the page over,
+// otherwise the controls / Studio backdrop (the held one while an arrival
+// still shows it). NULL in Metro layout, which shows no blurred copy.
 static const cover_image_t *player_ink_backdrop(void) {
 	if (metro_layout_now()) {
 		return NULL;
 	}
-	if (lyrics_look_on && !layout_studio_now && lyrics_screen_pic.pixels) {
-		return &lyrics_screen_pic;
+	if (lyrics_look_on && !layout_studio_now && lyrics_cover_pic.pixels) {
+		return &lyrics_cover_pic;
 	}
 	if (backdrop_fx_active && held_backdrop.pixels) {
 		return &held_backdrop;
@@ -1972,44 +2146,38 @@ static const cover_image_t *player_ink_backdrop(void) {
 	return NULL;
 }
 
-// The inks for the words, when they sit on a blurred backdrop (Studio's own,
-// or the screen-sized copy of the other arrangements -- never Metro's black).
-static bool lyrics_backdrop_ink(lv_color_t *ink, lv_color_t *secondary) {
+// The inks for the words, when they sit on the blurred sleeve (never Metro's
+// black).
+static bool lyrics_backdrop_ink(lv_color_t *ink, lv_color_t *secondary, float *lum_out) {
 	if (metro_layout_now() || !lyrics_backdrop()) {
 		return false;
 	}
-	const cover_image_t *img = layout_studio_now ? &current_backdrop : &lyrics_screen_pic;
-	float lum = cover_image_luminance(img);
+	float lum = cover_image_luminance(&lyrics_cover_pic);
 	if (lum < 0.0f) {
 		return false;
 	}
 	uint32_t rgb;
 	ink_pair_for_luminance(lum, ink, secondary, &rgb);
+	if (lum_out) {
+		*lum_out = lum;
+	}
 	return true;
 }
 
 static void lyrics_look(bool on) {
-	if (layout_studio_now || metro_layout_now()) {
-		on = false; // Studio is the look already; Metro shows no blurred copy
+	lv_obj_t *cover = layout_studio_now ? studio_cover : cover_img;
+	if (metro_layout_now()) {
+		on = false; // Metro shows no blurred copy
 	}
-	const lv_image_dsc_t *backdrop = lyrics_backdrop();
-	if (on && !backdrop) {
+	if (on && !lyrics_cover_pic.pixels) {
 		on = false;
 	}
-	if (on) {
-		lv_image_set_src(studio_bg, backdrop);
-		lv_obj_set_hidden(studio_bg, false);
-		lv_obj_move_background(studio_bg);
-		lv_obj_set_style_bg_opa(cover_panel, LV_OPA_TRANSP, 0);
-		lv_obj_set_style_bg_opa(player_menu, LV_OPA_TRANSP, 0);
-		lv_obj_set_style_bg_image_opa(player_menu, LV_OPA_TRANSP, 0);
-	} else if (lyrics_look_on && !layout_studio_now && !metro_layout_now()) {
-		// Not in Metro layout: there metro_player_apply() owns the panels'
-		// black, and stripping the opacities here would take it off them.
-		lv_obj_set_hidden(studio_bg, true);
-		lv_obj_remove_local_style_prop(cover_panel, LV_STYLE_BG_OPA, 0);
-		lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_OPA, 0);
-		lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_IMAGE_OPA, 0);
+	if (cover) {
+		if (on) {
+			lv_image_set_src(cover, &lyrics_cover_pic.dsc);
+		} else if (lyrics_look_on && current_cover.pixels) {
+			lv_image_set_src(cover, &current_cover.dsc);
+		}
 	}
 	lyrics_look_on = on;
 	// The words follow the backdrop's effective luminance; over Metro
@@ -2017,19 +2185,25 @@ static void lyrics_look(bool on) {
 	// page's own background where there is neither picture they keep the
 	// theme's colours.
 	lv_color_t ink, secondary;
-	if (!lyrics_backdrop_ink(&ink, &secondary)) {
+	float lum = -1.0f;
+	if (!lyrics_backdrop_ink(&ink, &secondary, &lum)) {
 		bool on_dark = lyrics_backdrop() != NULL || metro_layout_now();
 		ink = on_dark ? lv_color_white() : theme()->text_primary;
 		secondary = on_dark ? lv_color_make(200, 200, 200) : theme()->text_secondary;
+		lum = on_dark ? 0.0f : cover_relative_luminance(lv_color_to_u32(theme()->screen_bg));
 	}
+	lyrics_backdrop_lum = lum;
+	lyrics_backdrop_lum_valid = true;
 	lv_obj_set_style_text_color(lyrics_view, ink, 0);
 	lv_obj_set_style_text_color(lyrics_note, ink, 0);
 	lv_obj_set_style_text_color(lyrics_head_title, ink, 0);
 	lv_obj_set_style_text_color(lyrics_head_artist, secondary, 0);
+	lyrics_repaint_lit();
 	// The controls on the same surface follow the same ink (this also runs
 	// when the words page comes or goes, which changes the background under
 	// them from the controls' own block to the full-screen copy and back).
 	set_over_cover(chrome_over_cover);
+	alt_backdrop_sync();
 }
 
 // What travels with the sleeve: it goes out to the left as the words come in.
@@ -2113,7 +2287,7 @@ static void lyrics_find_sync(bool full) {
 	lv_color_t find_ink = theme()->text_primary;
 	if (lyrics_backdrop()) {
 		lv_color_t secondary;
-		if (!lyrics_backdrop_ink(&find_ink, &secondary)) {
+		if (!lyrics_backdrop_ink(&find_ink, &secondary, NULL)) {
 			find_ink = lv_color_white();
 		}
 	}
@@ -2154,13 +2328,15 @@ static void lyrics_progress_apply(int32_t progress) {
 	}
 
 	int32_t away = -(int32_t)cover_box_w * progress / LYRICS_FULL;
+	// While the words are over the sleeve it stays put: it is their background,
+	// blurred, not something they push out.
 	if (layout_studio_now) {
-		lyrics_shift(studio_cover, away);
+		lyrics_shift(studio_cover, lyrics_look_on ? 0 : away);
 		lyrics_shift(studio_empty, away);
 		lyrics_shift(studio_quality, away);
 		return;
 	}
-	lyrics_shift(cover_img, away);
+	lyrics_shift(cover_img, lyrics_look_on ? 0 : away);
 	lyrics_shift(cover_placeholder_icon, away);
 	if (!layout_alt_now) {
 		return; // the names stay in their row below the sleeve
@@ -2297,7 +2473,7 @@ static void lyrics_commit(bool on) {
 	lyrics_wanted = on;
 	device_state_t state;
 	device_state_get(&state);
-	lyrics_allowed = on && playing_local_file(&state);
+	lyrics_allowed = on && lyrics_source_available(&state);
 	lyrics_now = lyrics_allowed && lyrics_has_words();
 	if (lyrics_now) {
 		lyrics_slide_to(LYRICS_FULL);
@@ -2501,7 +2677,11 @@ static void lyrics_fetched(void *user) {
 
 static void *lyrics_fetch_worker(void *arg) {
 	lyrics_fetch_t *job = arg;
-	job->result = lrclib_search(job->title, job->artist, job->album, job->duration, &job->records, &job->count);
+	if (ytmcache_owns(job->path)) {
+		job->result = lrclib_ytm_search(job->path, &job->records, &job->count);
+	} else {
+		job->result = lrclib_search(job->title, job->artist, job->album, job->duration, &job->records, &job->count);
+	}
 	if (!gui_post(lyrics_fetched, job)) {
 		lrclib_free(job->records, job->count);
 		free(job);
@@ -2566,7 +2746,7 @@ static void lyrics_enable_wifi_cb(void *user) {
 	(void)user;
 	device_state_t state;
 	device_state_get(&state);
-	if (!state.current_file[0] || !playing_local_file(&state)) {
+	if (!state.current_file[0] || !lyrics_source_available(&state)) {
 		return;
 	}
 	snprintf(lyrics_wifi_path, sizeof(lyrics_wifi_path), "%s", state.current_file);
@@ -2614,7 +2794,7 @@ static void lyrics_search_run(void) {
 	}
 	device_state_t state;
 	device_state_get(&state);
-	if (!state.current_file[0] || !playing_local_file(&state)) {
+	if (!state.current_file[0] || !lyrics_source_available(&state)) {
 		return;
 	}
 
@@ -2849,7 +3029,7 @@ static void lyrics_build(void) {
 	lv_obj_set_ignore_layout(lyrics_note, true);
 	lv_label_set_long_mode(lyrics_note, LV_LABEL_LONG_WRAP);
 	lv_obj_set_style_text_align(lyrics_note, LV_TEXT_ALIGN_CENTER, 0);
-	lv_obj_set_style_text_font(lyrics_note, &font_ui_24, 0);
+	lv_obj_set_style_text_font(lyrics_note, lyrics_font(), 0);
 	lv_obj_set_style_text_color(lyrics_note, lv_color_white(), 0);
 	lv_obj_set_style_text_opa(lyrics_note, LV_OPA_70, 0);
 	lv_obj_set_hidden(lyrics_note, true);
@@ -2913,13 +3093,13 @@ static void lyrics_build(void) {
 	lv_obj_add_event_cb(cover_panel, lyrics_drag_cb, LV_EVENT_PRESS_LOST, (void *)(uintptr_t) true);
 }
 
-// Studio's background for the other two arrangements -- the sleeve blurred at
-// the shape of the screen, the right way up -- made off the interface thread
-// from a copy of the sleeve on screen: a few hundred milliseconds of this
-// processor, and it has to be ready before the words are first pulled in.
+// The sleeve blurred exactly as the player's backdrop is -- same pipeline, same
+// radius, same dimming -- so that laid over it the two read as one surface.
+// Made off the interface thread from a copy of the sleeve on screen: a few
+// hundred milliseconds of this processor, and it has to be ready before the
+// words are first pulled in.
 typedef struct {
 	unsigned generation;
-	int w, h; // the screen
 	cover_image_t src;
 	cover_image_t out;
 } lyrics_bg_job_t;
@@ -2929,9 +3109,10 @@ static void lyrics_bg_arrived(void *user) {
 	// Dropped in Metro layout, which shows no blurred copy behind the words:
 	// a blur finished after the switch into Metro is freed, not kept.
 	if (job->generation == lyrics_bg_generation && job->out.pixels && !metro_layout_now()) {
-		cover_free(&lyrics_screen_pic);
-		lyrics_screen_pic = job->out;
-		lyrics_screen_pic.dsc.data = lyrics_screen_pic.pixels; // struct moved, buffer didn't
+		cover_free(&lyrics_cover_pic);
+		lyrics_cover_pic = job->out;
+		lyrics_cover_pic.dsc.data = lyrics_cover_pic.pixels; // struct moved, buffer didn't
+		alt_backdrop_sync();
 		if (lyrics_progress > 0) {
 			lyrics_look(true);
 		}
@@ -2943,7 +3124,7 @@ static void lyrics_bg_arrived(void *user) {
 
 static void *lyrics_bg_worker(void *arg) {
 	lyrics_bg_job_t *job = arg;
-	cover_blur_fill(&job->src, job->w, job->h, &job->out);
+	cover_blur_copy(&job->src, &job->out);
 	cover_free(&job->src);
 	if (!gui_post(lyrics_bg_arrived, job)) {
 		cover_free(&job->out);
@@ -2952,24 +3133,21 @@ static void *lyrics_bg_worker(void *arg) {
 	return NULL;
 }
 
-// Drops the blur that belongs to the sleeve going away, and Studio's look
-// with it while the words are up.
+// Drops the blur that belongs to the sleeve going away: the sleeve goes back
+// to its sharp self with it.
 static void lyrics_bg_forget(void) {
 	lyrics_bg_generation++;
-	if (lyrics_look_on && !layout_studio_now) {
+	if (lyrics_look_on) {
 		lyrics_look(false);
 	}
-	if (!layout_studio_now && studio_bg && lv_image_get_src(studio_bg) == &lyrics_screen_pic.dsc) {
-		lv_image_set_src(studio_bg, NULL);
-	}
-	cover_free(&lyrics_screen_pic);
+	cover_free(&lyrics_cover_pic);
+	alt_backdrop_sync();
 }
 
-// Starts the blur of the sleeve just put up. Not in Studio, which has its own
-// blurred copy behind the whole screen already, and not in Metro layout,
-// which puts no blurred copy behind anything, the words included.
+// Starts the blur of the sleeve just put up. Not in Metro layout, which puts
+// no blurred copy behind anything, the words included.
 static void lyrics_bg_prepare(void) {
-	if (layout_studio_now || metro_layout_now() || !current_cover.pixels) {
+	if (metro_layout_now() || !current_cover.pixels) {
 		return;
 	}
 	lyrics_bg_job_t *job = calloc(1, sizeof(*job));
@@ -2986,8 +3164,6 @@ static void lyrics_bg_prepare(void) {
 	memcpy(job->src.pixels, current_cover.pixels, size);
 	job->src.dsc.data = job->src.pixels;
 	job->generation = lyrics_bg_generation;
-	job->w = (int)lv_obj_get_width(player_screen);
-	job->h = (int)lv_obj_get_height(player_screen);
 
 	pthread_t thread;
 	if (pthread_create(&thread, NULL, lyrics_bg_worker, job) == 0) {
@@ -3071,7 +3247,7 @@ static int studio_cover_geometry(int *top_out) {
 // `parent` of NULL leaves them where they are and only re-places them, which
 // is what studio_place() wants on a relayout.
 static void studio_badges_move(lv_obj_t *parent, int y) {
-	lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, podcast_badge};
+	lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, ytm_badge, podcast_badge};
 	for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
 		if (!marks[i]) {
 			continue;
@@ -3126,7 +3302,12 @@ static void studio_refresh_cover(void) {
 		return;
 	}
 	bool have = current_cover.pixels != NULL;
-	lv_image_set_src(studio_cover, have ? &current_cover.dsc : NULL);
+	// While the words are over it the sleeve shows their blurred copy.
+	const lv_image_dsc_t *sleeve = NULL;
+	if (have) {
+		sleeve = lyrics_look_on && lyrics_cover_pic.pixels ? &lyrics_cover_pic.dsc : &current_cover.dsc;
+	}
+	lv_image_set_src(studio_cover, sleeve);
 	if (have) {
 		lv_obj_set_hidden(studio_cover, false);
 	} else {
@@ -3150,20 +3331,9 @@ static void studio_refresh_cover(void) {
 		lv_obj_set_style_image_recolor(studio_empty_icon, theme()->text_secondary, 0);
 	}
 
-	if (studio_bg) {
-		// While the next backdrop decodes, or its layer is still arriving
-		// over it, the held previous one is what this surface shows.
-		const cover_image_t *shown = NULL;
-		if (backdrop_fx_active && held_backdrop.pixels) {
-			shown = &held_backdrop;
-		} else if (current_backdrop.pixels) {
-			shown = &current_backdrop;
-		} else if (held_backdrop.pixels) {
-			shown = &held_backdrop;
-		}
-		lv_image_set_src(studio_bg, shown ? &shown->dsc : NULL);
-		lv_obj_set_hidden(studio_bg, shown == NULL);
-	}
+	// While the next backdrop decodes, or its layer is still arriving over it,
+	// the held previous one is what this surface shows.
+	full_backdrop_refresh();
 }
 
 // In the standard arrangement the title is lowered until the middle of its
@@ -3249,11 +3419,15 @@ static void studio_take_back(void) {
 		}
 		// The marks go back to the corner of the artwork they share with every
 		// other arrangement.
-		lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, podcast_badge};
+		lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, ytm_badge, podcast_badge};
 		for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
 			if (marks[i]) {
 				lv_obj_set_parent(marks[i], cover_panel);
-				lv_obj_align(marks[i], LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
+				if (marks[i] == ytm_badge) {
+					ytm_badge_place();
+				} else {
+					lv_obj_align(marks[i], LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
+				}
 			}
 		}
 		set_over_cover(current_cover.pixels != NULL);
@@ -3362,6 +3536,7 @@ static void apply_layout(void) {
 	// Always first: the two arrangements below know nothing about Studio, so
 	// they have to find the ellipsis and the star where they left them.
 	studio_take_back();
+	alt_take_back();
 
 	if (layout_alt_now) {
 		// A pill each, and not one pill with two lines in it: the title and the
@@ -3470,6 +3645,7 @@ static void apply_layout(void) {
 	}
 	align_title_with_star(); // the title may have just left its row, or come back to it
 
+	alt_backdrop_sync();
 	paint_alt_tint();
 	bar_over_player_update(); // Studio's bar blurs nothing of its own
 }
@@ -3487,7 +3663,7 @@ static void update_layout(const device_state_t *state) {
 	// Studio only wants a picture and a name, and takes whatever is playing:
 	// a file, a cached Qobuz or Tidal track, a podcast, a book, a station.
 	bool local = playing_local_file(state);
-	bool lyrics = lyrics_wanted && local;
+	bool lyrics = lyrics_wanted && (local || ytmcache_owns(state->current_file));
 	// Metro layout gets the Standard arrangement, full stop: black page, sleeve
 	// visible, no blurred backdrop behind anything (see reload_cover()).
 	// Waveform draws the track's shape in the sleeve's colour over that
@@ -3533,7 +3709,7 @@ static void update_layout(const device_state_t *state) {
 	// discards a request still in flight, so asking again here is safe even
 	// then; player_refresh_theme() keeps its own guard for the refresh that a
 	// landed cover's accent sets off.
-	if ((studio != backdrop_is_studio || metro != was_metro) && cover_shown_path[0]) {
+	if ((full_backdrop_now() != backdrop_is_studio || metro != was_metro) && cover_shown_path[0]) {
 		reload_cover(cover_shown_path);
 	}
 }
@@ -3728,7 +3904,6 @@ static void prefetch_next_cover(void) {
 	cover_request_size(&w, &h);
 	coverloader_prefetch_player(next, w, h);
 }
-
 // The sleeve's colour the alternative layout and the waveform are drawn in:
 // the sleeve's accent under the method in force (cover_accent_of(), the same
 // extraction the global highlight and the Cover Flow glow wear) when it has
@@ -3916,12 +4091,12 @@ static void cover_fx_reset_all(void) {
 // The neighbour's sleeve and backdrop layers in the arrangement in force.
 static lv_obj_t *cover_fx_next_art(void) { return layout_studio_now ? studio_cover_next : cover_next_img; }
 
-static lv_obj_t *cover_fx_next_backdrop(void) { return layout_studio_now ? studio_bg_next : backdrop_next; }
+static lv_obj_t *cover_fx_next_backdrop(void) { return full_backdrop_now() ? studio_bg_next : backdrop_next; }
 
-// The outgoing backdrop's own page: Studio's full-screen surface itself, or
-// the held layer over the controls block (whose background image cannot be
-// translated). Both ride by the cover's displacement, like the sleeves.
-static lv_obj_t *cover_fx_old_backdrop(void) { return layout_studio_now ? studio_bg : backdrop_held; }
+// The outgoing backdrop's own page: the full-screen surface itself, or the held
+// layer over the controls block (whose background image cannot be translated).
+// Both ride by the cover's displacement, like the sleeves.
+static lv_obj_t *cover_fx_old_backdrop(void) { return full_backdrop_now() ? studio_bg : backdrop_held; }
 
 static void backdrop_held_hide(void) {
 	if (!backdrop_held) {
@@ -4021,7 +4196,7 @@ static void neighbour_place(int32_t x) {
 	// controls block's elsewhere) for nothing to fill.
 	lv_obj_t *old = cover_fx_old_backdrop();
 	if (old && neighbour_backdrop.pixels && !metro_layout_now()) {
-		if (!layout_studio_now) {
+		if (!full_backdrop_now()) {
 			const cover_image_t *shown = held_backdrop.pixels ? &held_backdrop
 										   : (current_backdrop.pixels ? &current_backdrop : NULL);
 			if (shown) {
@@ -4114,7 +4289,7 @@ static void neighbour_ensure(int dir) {
 	cover_request_size(&cover_w, &cover_h);
 	bool metro = metro_layout_now();
 	coverloader_request_player_neighbour(path, cover_w, cover_h, metro ? 0 : backdrop_w,
-										 metro ? 0 : (layout_studio_now ? backdrop_studio_h : backdrop_h));
+										 metro ? 0 : (full_backdrop_now() ? backdrop_studio_h : backdrop_h));
 	cover_poll_start();
 }
 
@@ -4186,9 +4361,12 @@ static void cover_fx_preview_swap(void) {
 	cover_fx_preview = false;
 	backdrop_fx_active = false; // the canonical surfaces take over below
 	cover_fx_reset_all();
-	if (!layout_studio_now) {
+	if (!full_backdrop_now()) {
 		lv_obj_set_style_bg_image_src(player_menu,
 									  current_backdrop.pixels ? &current_backdrop.dsc : NULL, 0);
+	} else if (studio_bg) {
+		lv_image_set_src(studio_bg, current_backdrop.pixels ? &current_backdrop.dsc : NULL);
+		lv_obj_set_hidden(studio_bg, current_backdrop.pixels == NULL);
 	}
 	cover_free(&held_backdrop);
 	neighbour_discard();
@@ -4333,7 +4511,7 @@ static bool cover_fx_commit(int dir) {
 				lv_obj_t *old = cover_fx_old_backdrop();
 				bool old_shown = bd_shown && old && !metro_layout_now() &&
 								 (current_backdrop.pixels || held_backdrop.pixels) &&
-								 (layout_studio_now || !lv_obj_is_hidden(old));
+								 (full_backdrop_now() || !lv_obj_is_hidden(old));
 				cover_fx_start3(art, -dir * cover_fx_art_spacing(), cover_fx_next_art(), 0,
 								bd_shown ? bd : NULL, 0, old_shown ? old : NULL,
 								-dir * backdrop_w, COVER_FX_COMMIT_MS, true);
@@ -4400,7 +4578,7 @@ static void cover_fx_snapback(void) {
 	lv_obj_t *old = cover_fx_old_backdrop();
 	bool old_shown = bd_shown && old && !metro_layout_now() &&
 					 (current_backdrop.pixels || held_backdrop.pixels) &&
-					 (layout_studio_now || !lv_obj_is_hidden(old));
+					 (full_backdrop_now() || !lv_obj_is_hidden(old));
 	cover_fx_start3(art, 0, next, neighbour_dir * cover_fx_art_spacing(), bd_shown ? bd : NULL,
 					neighbour_dir * backdrop_w, old_shown ? old : NULL, 0, COVER_FX_SNAP_MS,
 					next != NULL);
@@ -4434,7 +4612,7 @@ static void cover_fx_slide_in(bool has_cover, int dir) {
 	if (arrival) {
 		bd = cover_fx_next_backdrop();
 		bd_old = cover_fx_old_backdrop();
-		if (bd_old && !layout_studio_now) {
+		if (bd_old && !full_backdrop_now()) {
 			lv_image_set_src(bd_old, &held_backdrop.dsc);
 			lv_obj_set_style_opa(bd_old, LV_OPA_COVER, 0);
 			lv_obj_set_hidden(bd_old, false);
@@ -4447,7 +4625,7 @@ static void cover_fx_slide_in(bool has_cover, int dir) {
 			lv_obj_set_style_opa(bd, LV_OPA_COVER, 0);
 			cover_fx_apply(bd, slide_from);
 			lv_obj_set_hidden(bd, false);
-			if (layout_studio_now && studio_bg) {
+			if (full_backdrop_now() && studio_bg) {
 				lv_obj_move_to_index(bd, lv_obj_get_index(studio_bg) + 1);
 			}
 		} else { // nowhere to arrive on: land the canonical surfaces now
@@ -4536,7 +4714,7 @@ static void backdrop_commit_canonical(void) {
 	if (!metro_layout_now()) {
 		lv_obj_set_style_bg_image_src(player_menu, current_backdrop.pixels ? &current_backdrop.dsc : NULL, 0);
 	}
-	if (layout_studio_now && studio_bg) {
+	if (full_backdrop_now() && studio_bg) {
 		lv_image_set_src(studio_bg, current_backdrop.pixels ? &current_backdrop.dsc : NULL);
 		lv_obj_set_hidden(studio_bg, current_backdrop.pixels == NULL);
 	}
@@ -4629,7 +4807,7 @@ static void reload_cover_now(const char *filepath) {
 		held_backdrop = current_backdrop;
 		memset(&current_backdrop, 0, sizeof(current_backdrop));
 		held_backdrop.dsc.data = held_backdrop.pixels;
-		if (!layout_studio_now) {
+		if (!full_backdrop_now()) {
 			lv_obj_set_style_bg_image_src(player_menu, &held_backdrop.dsc, 0);
 			if (backdrop_held) {
 				lv_image_set_src(backdrop_held, &held_backdrop.dsc);
@@ -4646,8 +4824,8 @@ static void reload_cover_now(const char *filepath) {
 		lv_obj_set_style_bg_image_src(player_menu, NULL, 0);
 		backdrop_held_hide(); // whatever it pointed at is gone now
 		cover_fx_reset_obj(studio_bg);
-		if (layout_studio_now && studio_bg) {
-			lv_image_set_src(studio_bg, NULL); // Studio's points at the backdrop freed above
+		if (full_backdrop_now() && studio_bg) {
+			lv_image_set_src(studio_bg, NULL); // full-screen surface points at the freed backdrop
 		}
 	}
 	cover_free(&current_cover);
@@ -4663,6 +4841,8 @@ static void reload_cover_now(const char *filepath) {
 		if (preserve_preview && studio_empty) {
 			lv_obj_set_hidden(studio_empty, true);
 		}
+	} else if (layout_alt_now) {
+		full_backdrop_refresh();
 	}
 
 	// Backdrop gone: the chrome goes back to following the theme (or Metro
@@ -4681,7 +4861,7 @@ static void reload_cover_now(const char *filepath) {
 	lv_obj_invalidate(player_menu);
 
 	if (filepath && filepath[0]) {
-		backdrop_is_studio = layout_studio_now;
+		backdrop_is_studio = full_backdrop_now();
 		cover_set_backdrop_upright(backdrop_is_studio);
 
 		// The sleeve is asked for at the size the arrangement in force will
@@ -4714,6 +4894,20 @@ static void reload_cover_now(const char *filepath) {
 									   metro ? 0 : (backdrop_is_studio ? backdrop_studio_h : backdrop_h));
 		}
 		cover_request_outstanding = true;
+
+		// The track changed but its artwork has not decoded yet: slide the
+		// placeholder in on the held blurred backdrop now instead of leaving it
+		// standing still until the cover lands. A committed swipe has already
+		// finished its slide-out, so its pending arrival starts here too; a
+		// neighbour that was already decoded for this track skips it.
+		if (!cover_neighbour_promote && !preserve_preview && cover_fx_allowed() &&
+			(cover_fx_pending || cover_fx_load_stepped)) {
+			if (cover_fx_pending) {
+				cover_fx_land(false);
+			} else {
+				cover_fx_slide_in(false, cover_fx_refresh_dir);
+			}
+		}
 
 		// The collector rides on the progress timer too; make sure it is
 		// ticking even when nothing is playing (paused player, theme change).
@@ -4769,6 +4963,10 @@ static void refresh_cover(const char *filepath) {
 	}
 
 	snprintf(cover_shown_path, sizeof(cover_shown_path), "%s", filepath ? filepath : "");
+	// Every track change brings a new "next track", including the same-picture
+	// case below that never lands a cover. Keep the next cover's id and picture
+	// warm so the following change does not wait for an extraction or decode.
+	prefetch_next_cover();
 
 	if (cover_shown_id != 0 && current_cover.pixels && filepath && filepath[0]) {
 		cover_id_state = COVER_ID_NEW_TRACK;
@@ -4994,7 +5192,7 @@ static void apply_cover_result(void) {
 		} else {
 			cover_free(&held_backdrop);
 			backdrop_held_hide();
-			if (!layout_studio_now) {
+			if (!full_backdrop_now()) {
 				lv_obj_set_style_bg_image_src(player_menu, NULL, 0);
 			}
 		}
@@ -5021,7 +5219,7 @@ static void apply_cover_result(void) {
 		lyrics_bg_forget(); // no picture, nothing to blur
 		cover_highlight_sync();
 		cover_free(&held_backdrop); // nothing arrives over it: it goes with the track
-		if (!layout_studio_now) {
+		if (!full_backdrop_now()) {
 			lv_obj_set_style_bg_image_src(player_menu, NULL, 0);
 		}
 		backdrop_fx_active = false;
@@ -5038,6 +5236,8 @@ static void apply_cover_result(void) {
 	// rather than asked on a timer.
 	if (layout_studio_now) {
 		studio_refresh_cover();
+	} else if (layout_alt_now) {
+		full_backdrop_refresh();
 	}
 	if (cover_fx_pending) {
 		cover_fx_land(has_cover);
@@ -5066,7 +5266,6 @@ static void apply_cover_result(void) {
 	}
 	// No artwork: the placeholder is already showing.
 
-	prefetch_next_cover();
 	miniplayer_refresh();
 }
 
@@ -5108,6 +5307,19 @@ bool player_backdrop_ink(uint32_t *rgb) {
 	return player_ink_active;
 }
 
+bool player_backdrop_luminance(float *lum) {
+	const cover_image_t *bg =
+		current_backdrop.pixels ? &current_backdrop : (held_backdrop.pixels ? &held_backdrop : NULL);
+	float y = cover_image_luminance(bg);
+	if (y < 0.0f) {
+		return false;
+	}
+	if (lum) {
+		*lum = y;
+	}
+	return true;
+}
+
 static void update_repeat_button(void);
 
 // Whether the player was last dressed for Metro (see metro_player_apply()).
@@ -5147,8 +5359,13 @@ static void metro_player_apply(void) {
 			lv_obj_set_style_bg_image_opa(player_menu, LV_OPA_TRANSP, 0);
 		} else {
 			lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_COLOR, 0);
-			lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_OPA, 0);
-			lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_IMAGE_OPA, 0);
+			// Studio and Waveform make both panels transparent so the
+			// full-screen blurred background shows through; keep those
+			// properties.
+			if (!full_backdrop_now()) {
+				lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_OPA, 0);
+				lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_IMAGE_OPA, 0);
+			}
 		}
 	}
 	if (cover_panel) {
@@ -5161,11 +5378,14 @@ static void metro_player_apply(void) {
 			}
 		} else {
 			lv_obj_set_style_bg_color(cover_panel, theme()->cover_bg, 0);
-			lv_obj_remove_local_style_prop(cover_panel, LV_STYLE_BG_OPA, 0);
+			if (!full_backdrop_now()) {
+				lv_obj_remove_local_style_prop(cover_panel, LV_STYLE_BG_OPA, 0);
+			}
 		}
 	}
 
 	metro_slider_apply();
+	alt_backdrop_sync();
 	set_over_cover(chrome_over_cover); // the play disc for the mode in force
 
 	// The transport glyphs follow the mode. apply_audiobook_mode() stands
@@ -5339,6 +5559,7 @@ static void fav_refresh_async(void *user) {
 
 static void qobuz_favorites_changed(void) { gui_post(fav_refresh_async, NULL); }
 static void tidal_favorites_changed(void) { gui_post(fav_refresh_async, NULL); }
+static void ytm_favorites_changed(void) { gui_post(fav_refresh_async, NULL); }
 
 // The Qobuz id of the loaded track, 0 when what is playing does not come from
 // Qobuz. This is the question that splits the star and "add to playlist" in
@@ -5404,6 +5625,13 @@ static long current_tidal_track(void) {
 	return state.current_file[0] ? tidalcache_track_id(state.current_file) : 0;
 }
 
+// The same for YouTube Music, whose cache directory is its own as well.
+static long current_ytm_track(void) {
+	device_state_t state;
+	device_state_get(&state);
+	return state.current_file[0] ? ytmcache_track_id(state.current_file) : 0;
+}
+
 // The Qobuz mark, top right, when what is playing comes from there. Same place
 // and same purpose as the live badge for radio: say where the music comes from
 // without taking space from anything else.
@@ -5417,7 +5645,8 @@ static void update_qobuz_badge(void) {
 	// have overlapped.
 	bool from_qobuz = !live_mode && current_qobuz_track() != 0;
 	bool from_tidal = !live_mode && !from_qobuz && current_tidal_track() != 0;
-	bool from_podcast = !live_mode && !from_qobuz && !from_tidal && current_podcast_episode();
+	bool from_ytm = !live_mode && !from_qobuz && !from_tidal && current_ytm_track() != 0;
+	bool from_podcast = !live_mode && !from_qobuz && !from_tidal && !from_ytm && current_podcast_episode();
 
 	if (qobuz_badge) {
 		if (from_qobuz) {
@@ -5433,6 +5662,14 @@ static void update_qobuz_badge(void) {
 			lv_obj_move_foreground(tidal_badge);
 		} else {
 			lv_obj_set_hidden(tidal_badge, true);
+		}
+	}
+	if (ytm_badge) {
+		if (from_ytm) {
+			lv_obj_set_hidden(ytm_badge, false);
+			lv_obj_move_foreground(ytm_badge);
+		} else {
+			lv_obj_set_hidden(ytm_badge, true);
 		}
 	}
 	if (podcast_badge) {
@@ -5459,6 +5696,7 @@ static void update_fav_button(void) {
 	bool starred = false;
 	long qobuz_id = 0;
 	long tidal_id = 0;
+	long ytm_id = 0;
 	long long feed_id = 0;
 	if (radio_current_station(&station)) {
 		starred = radio_fav_contains(station.uuid);
@@ -5477,6 +5715,11 @@ static void update_fav_button(void) {
 	} else if ((tidal_id = current_tidal_track()) > 0) {
 		starred = tidalsync_is_favorite(tidal_id);
 		tidalsync_favorites_refresh(tidal_favorites_changed);
+	} else if ((ytm_id = current_ytm_track()) > 0) {
+		starred = ytmsync_is_favorite(ytm_id);
+		if (ytm_logged_in()) {
+			ytmsync_favorites_refresh(ytm_favorites_changed);
+		}
 	} else {
 		// device_state, not audio_get_current_file(): the star is drawn from
 		// one source and toggled from another, and when the two disagreed the
@@ -5533,6 +5776,12 @@ static void tidal_fav_done(bool ok, const char *error, void *user) {
 	gui_post(fav_error_async, NULL);
 }
 
+static void ytm_fav_done(bool ok, const char *error, void *user) {
+	(void)user;
+	snprintf(fav_error, sizeof(fav_error), "%s", ok ? "" : (error && error[0] ? error : tr("ytm_favourites_failed")));
+	gui_post(fav_error_async, NULL);
+}
+
 static void fav_btn_event_cb(lv_event_t *e) {
 	(void)e;
 
@@ -5582,6 +5831,19 @@ static void fav_btn_event_cb(lv_event_t *e) {
 	if (tidal_id > 0) {
 		bool want = !tidalsync_is_favorite(tidal_id);
 		tidalsync_favorite_toggle(tidal_id, want, tidal_fav_done, NULL);
+		update_fav_button();
+		return;
+	}
+
+	long ytm_id = ytmcache_track_id(state.current_file);
+	if (ytm_id > 0) {
+		if (!ytm_logged_in()) {
+			snprintf(fav_error, sizeof(fav_error), "%s", tr("ytm_not_signed_in"));
+			gui_post(fav_error_async, NULL);
+			return;
+		}
+		bool want = !ytmsync_is_favorite(ytm_id);
+		ytmsync_favorite_toggle(ytm_id, want, ytm_fav_done, NULL);
 		update_fav_button();
 		return;
 	}
@@ -5687,7 +5949,8 @@ static void update_format_label(const device_state_t *state) {
 		// finished, for the reason just given.
 		struct stat st;
 		if (kbps <= 0 && !qobuzcache_owns(state->current_file) && !tidalcache_owns(state->current_file) &&
-			state->progress_total_secs > 0.5 && stat(state->current_file, &st) == 0 && st.st_size > 0) {
+			!ytmcache_owns(state->current_file) && state->progress_total_secs > 0.5 &&
+			stat(state->current_file, &st) == 0 && st.st_size > 0) {
 			kbps = (int)((double)st.st_size * 8.0 / state->progress_total_secs / 1000.0 + 0.5);
 		}
 
@@ -6394,6 +6657,38 @@ void player_swipe_gestures_set(bool on) {
 	}
 }
 
+int player_lyrics_font_size(void) { return lyrics_font_px; }
+
+void player_lyrics_font_size_set(int px) {
+	if (!lyrics_font_size_valid(px)) {
+		px = LYRICS_FONT_MEDIUM;
+	}
+	if (px == lyrics_font_px) {
+		return;
+	}
+	lyrics_font_px = px;
+	config_set_int("lyrics", "font_size", px);
+	config_save();
+	lyrics_apply_font();
+}
+
+int player_lyrics_highlight_brightness(void) { return lyrics_highlight_pct; }
+
+void player_lyrics_highlight_brightness_set(int pct) {
+	if (pct < 0) {
+		pct = 0;
+	} else if (pct > 100) {
+		pct = 100;
+	}
+	if (pct == lyrics_highlight_pct) {
+		return;
+	}
+	lyrics_highlight_pct = pct;
+	config_set_int("lyrics", "highlight_brightness", pct);
+	config_save();
+	lyrics_repaint_lit();
+}
+
 void player_layout_set(player_layout_t layout) {
 	switch (layout) {
 	case PLAYER_LAYOUT_STANDARD:
@@ -6624,10 +6919,14 @@ void player_set_statusbar_always(bool on) {
 	// The marks in the artwork's corner, and everything lined up with the
 	// chevron, follow it down or back up.
 	if (!studio_up) {
-		lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, podcast_badge};
+		lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, ytm_badge, podcast_badge};
 		for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
 			if (marks[i]) {
-				lv_obj_align(marks[i], LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
+				if (marks[i] == ytm_badge) {
+					ytm_badge_place();
+				} else {
+					lv_obj_align(marks[i], LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
+				}
 			}
 		}
 	}
@@ -7164,6 +7463,11 @@ void player_init(gui_config_t *cfg) {
 	// use for it.
 	readahead_set_picture_known(cover_picture_known);
 
+	int lyrics_px = (int)config_get_int("lyrics", "font_size", LYRICS_FONT_MEDIUM);
+	lyrics_font_px = lyrics_font_size_valid(lyrics_px) ? lyrics_px : LYRICS_FONT_MEDIUM;
+	int lyrics_pct = (int)config_get_int("lyrics", "highlight_brightness", LYRICS_HIGHLIGHT_DEFAULT);
+	lyrics_highlight_pct = lyrics_pct < 0 ? 0 : lyrics_pct > 100 ? 100 : lyrics_pct;
+
 	lv_obj_add_style(player_screen, &theme_style_screen, 0);
 
 	// The player is a panel parked just off the right edge (see player.h).
@@ -7605,7 +7909,13 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_align(tidal_badge, LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
 	lv_obj_set_hidden(tidal_badge, true);
 
-	// And the third, same corner and same size as the other two.
+	// The YouTube Music mark, on the back/lyrics button line at the right edge.
+	ytm_badge = lv_image_create(cover_panel);
+	lv_image_set_src(ytm_badge, &icon_ytm_badge);
+	ytm_badge_place();
+	lv_obj_set_hidden(ytm_badge, true);
+
+	// And the podcast one, same corner and same size as the other two.
 	podcast_badge = lv_image_create(cover_panel);
 	lv_image_set_src(podcast_badge, &icon_podcast_badge);
 	lv_obj_align(podcast_badge, LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
@@ -7839,6 +8149,11 @@ void player_init(gui_config_t *cfg) {
 					: (saved == (int)PLAYER_LAYOUT_STUDIO)		? PLAYER_LAYOUT_STUDIO
 					: (saved == (int)PLAYER_LAYOUT_METRO)		? PLAYER_LAYOUT_METRO
 																: PLAYER_LAYOUT_STANDARD;
+	// Metro theme means the Metro player; not saved, so another theme keeps
+	// the selected layout and a non-Standard choice stands.
+	if (theme_is_metro() && layout_choice == PLAYER_LAYOUT_STANDARD) {
+		layout_choice = PLAYER_LAYOUT_METRO;
+	}
 	cover_accent = config_get_bool("screen", "cover_accent", false);
 	swipe_gestures = config_get_bool("screen", "player_swipe_gestures", false);
 	theme_set_cover_accent_enabled(cover_accent);

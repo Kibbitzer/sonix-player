@@ -31,14 +31,6 @@ static lrclib_record_t *records;
 static int record_count;
 static int previewing = -1; // the record whose words are up, -1 on the list
 
-static void format_length(int seconds, char *out, size_t size) {
-	if (seconds <= 0) {
-		out[0] = '\0';
-		return;
-	}
-	snprintf(out, size, "%d:%02d", seconds / 60, seconds % 60);
-}
-
 // The words as they are read: timed lines without their "[01:02.34]" stamps,
 // and the tag lines of an LRC file ("[ar:...]") left out. Empty lines are kept,
 // since they are where the verses break.
@@ -200,7 +192,7 @@ static void add_row(int index) {
 	lv_obj_add_style(sub, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(sub, &font_ui_20, 0);
 
-	// Length over kind, on the right.
+	// Where the words come from over their kind, on the right.
 	lv_obj_t *facts = lv_obj_create(row);
 	lv_obj_remove_style_all(facts);
 	lv_obj_set_size(facts, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -210,12 +202,10 @@ static void add_row(int index) {
 	lv_obj_set_scrollable(facts, false);
 	lv_obj_set_event_bubble(facts, true);
 
-	char length[16];
-	format_length(r->duration, length, sizeof(length));
-	lv_obj_t *len_label = lv_label_create(facts);
-	lv_label_set_text(len_label, length);
-	lv_obj_add_style(len_label, &theme_style_text_dim, 0);
-	lv_obj_set_style_text_font(len_label, &font_ui_20, 0);
+	lv_obj_t *source_label = lv_label_create(facts);
+	lv_label_set_text(source_label, r->source);
+	lv_obj_add_style(source_label, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(source_label, &font_ui_20, 0);
 
 	lv_obj_t *kind = lv_label_create(facts);
 	lv_label_set_text(kind, tr(r->synced ? "lyrics_synced" : "lyrics_plain"));

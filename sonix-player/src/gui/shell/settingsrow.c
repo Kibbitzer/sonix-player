@@ -164,7 +164,7 @@ static void page_scroll_loaded_cb(lv_event_t *e) {
 	}
 	if (entry->cached) {
 		lv_async_call(page_scroll_restore_async, entry);
-	} else {
+	} else if (settings_scroll_in_scope()) {
 		lv_obj_scroll_to_y(entry->container, 0, LV_ANIM_OFF);
 	}
 }
@@ -385,6 +385,17 @@ lv_obj_t *settingsrow_page_title(lv_obj_t *screen) {
 		lv_obj_t *child = lv_obj_get_child(screen, (int32_t)i);
 		if (lv_obj_check_type(child, &lv_label_class)) {
 			return child;
+		}
+	}
+	return NULL;
+}
+
+// The page heading settingsrow_title() built on this screen, or NULL when the
+// page has none. Used by the text menu's giant background heading.
+lv_obj_t *settingsrow_title_of(lv_obj_t *screen) {
+	for (int i = 0; i < title_count; i++) {
+		if (titles[i] && lv_obj_get_parent(titles[i]) == screen) {
+			return titles[i];
 		}
 	}
 	return NULL;

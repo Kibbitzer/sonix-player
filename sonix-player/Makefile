@@ -55,6 +55,9 @@ endif
 
 # Compile flags.
 #
+#   -std=gnu11                  host gcc 16 defaults to C23 and target gcc 9.5
+#                               to C11: pin both to C11 so the code builds on
+#                               either.
 #   -DLV_CONF_INCLUDE_SIMPLE=1  lets lv_conf.h be included as "lv_conf.h".
 #   -MMD -MP                    write a .d per object, pulled back in at the
 #                               bottom of this file so a header edit rebuilds.
@@ -62,7 +65,7 @@ endif
 #                               readdir()/stat() fail with EOVERFLOW on an inode
 #                               or offset wider than 32 bits, which an exFAT
 #                               card produces routinely.
-CFLAGS = -O3 -g -Wall -MMD -MP -D_FILE_OFFSET_BITS=64 -I. -I$(LVGL_DIR) -DLV_CONF_INCLUDE_SIMPLE=1 -DGB_CORE=1 -DGBA_CORE=$(GBA_CORE)
+CFLAGS = -O3 -g -std=gnu11 -Wall -MMD -MP -D_FILE_OFFSET_BITS=64 -I. -I$(LVGL_DIR) -DLV_CONF_INCLUDE_SIMPLE=1 -DGB_CORE=1 -DGBA_CORE=$(GBA_CORE)
 
 # Short commit baked in for Settings > About. A tarball or a git-less checkout
 # has no commit to name: then no -D is added and sysinfo.c uses "unknown".
@@ -151,8 +154,9 @@ $(TARGET_HOT_PATTERNS): TARGET_OPT = $(TARGET_HOT_OPT)
 #       src/gb/README.md).
 GB_CFLAGS = -DGEARBOY_DISABLE_DISASSEMBLER -fno-exceptions -fno-rtti -Wno-attributes -DINLINE=inline \
 			-Isrc/gb/core -Isrc/gb/miniz -Isrc/gba -Isrc/gba/core -Isrc/gba/local
-HOST_CXXFLAGS = $(HOST_CFLAGS) $(GB_CFLAGS)
-TARGET_CXXFLAGS = $(TARGET_CFLAGS) $(GB_CFLAGS)
+# g++ does not accept -std=gnu11; drop it and keep the default C++ standard.
+HOST_CXXFLAGS = $(filter-out -std=gnu11,$(HOST_CFLAGS)) $(GB_CFLAGS)
+TARGET_CXXFLAGS = $(filter-out -std=gnu11,$(TARGET_CFLAGS)) $(GB_CFLAGS)
 
 # Link flags
 #
@@ -165,7 +169,7 @@ TARGET_CXXFLAGS = $(TARGET_CFLAGS) $(GB_CFLAGS)
 # distributions do not ship, and the link fails with "cannot find -lstdc++".
 GB_LDFLAGS = -static-libstdc++ -static-libgcc
 HOST_LDFLAGS = $(shell sdl2-config --libs) -lpthread -lm -ldl -lasound $(shell pkg-config --libs freetype2) \
-			   $(shell pkg-config --libs opusfile wavpack)
+			   $(shell pkg-config --libs opusfile wavpack) $(shell pkg-config --libs ogg)
 #
 # --gc-sections: the other half of -ffunction-sections (see TARGET_CFLAGS).
 TARGET_LDFLAGS = $(FREETYPE_PREFIX)/lib/libfreetype.a $(AUDIO_LIBS) -lpthread -lm -ldl -lasound \
@@ -214,7 +218,7 @@ OPUSFILE_SRC = $(CURDIR)/opusfile-$(OPUSFILE_VER)
 OPUSFILE_LIB = $(AUDIO_PREFIX)/lib/libopusfile.a
 
 WAVPACK_VER = 5.6.0
-WAVPACK_TARBALL = wavpack-$(WAVPACK_VER).tar.bz2
+WAVPACK_TARBALL = wavpack-$(WAVPACK_VER).tar.xz
 WAVPACK_URL = https://www.wavpack.com/$(WAVPACK_TARBALL)
 WAVPACK_URL_MIRROR = https://github.com/dbry/WavPack/releases/download/$(WAVPACK_VER)/$(WAVPACK_TARBALL)
 WAVPACK_SRC = $(CURDIR)/wavpack-$(WAVPACK_VER)
@@ -275,7 +279,7 @@ TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=buil
 			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
-.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art
+.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytm-albums test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio
 
 all: host compile_commands.json
 
@@ -330,6 +334,109 @@ build_host/test_quickpanel_art.o: tools/test_quickpanel_art.c src/gui/nowplaying
 		src/gui/shell/quickpanel.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# R30 YouTube Music download gate: real track as Opus/AAC, embedded tags and
+# cover, decoder read/seek, ffprobe, structured paths and no sidecars.
+YTMDL_TEST = build_host/test_ytmdl
+test-ytmdl: $(YTMDL_TEST)
+	./$(YTMDL_TEST)
+
+$(YTMDL_TEST): build_host/test_ytmdl.o \
+		$(filter-out build_host/main.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_ytmdl.o: tools/test_ytmdl.c src/system/streaming/ytmdl.h src/system/streaming/ytm.h \
+		src/system/streaming/ytmcache.h src/system/streaming/streamkeys.h src/system/core/config.h \
+		src/system/core/lang.h src/system/decode/decode.h src/system/decode/aacdec.h \
+		src/system/library/metadata.h src/system/library/albumart.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# R44 player overflow "Download": YTM condition, ytm_track_t reconstruction,
+# duplicate check and pending state.
+YTMDL_MENU_TEST = build_host/test_ytmdl_menu
+test-ytmdl-menu: $(YTMDL_MENU_TEST)
+	./$(YTMDL_MENU_TEST)
+
+$(YTMDL_MENU_TEST): build_host/test_ytmdl_menu.o \
+		$(filter-out build_host/main.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_ytmdl_menu.o: tools/test_ytmdl_menu.c src/system/streaming/ytmdl.h \
+		src/system/streaming/ytm.h src/system/streaming/ytmcache.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# R42 local YouTube Music album favourites: add/list/remove, metadata, reload,
+# duplicates, corrupt database recovery and concurrent writes.
+YTM_ALBUMS_TEST = build_host/test_ytm_albums
+test-ytm-albums: $(YTM_ALBUMS_TEST)
+	./$(YTM_ALBUMS_TEST)
+
+$(YTM_ALBUMS_TEST): build_host/test_ytm_albums.o \
+		$(filter-out build_host/main.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_ytm_albums.o: tools/test_ytm_albums.c src/system/streaming/ytm.h \
+		src/system/streaming/ytmalbums.h src/system/core/config.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# R36 automatic light/dark schedule: time boundaries, Metro immunity and
+# boot/base-preservation.
+THEME_SCHEDULE_TEST = build_host/test_theme_schedule
+test-theme-schedule: $(THEME_SCHEDULE_TEST)
+	./$(THEME_SCHEDULE_TEST)
+
+$(THEME_SCHEDULE_TEST): build_host/test_theme_schedule.o \
+		$(filter-out build_host/main.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_theme_schedule.o: tools/test_theme_schedule.c \
+		src/gui/shell/theme.h src/system/core/config.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# R45 main-menu text mode: bottom-up geometry and the faded sleeve carousel,
+# both panel sizes and all themes, plus leave/return and text_menu=0 cleanup.
+HOME_TEXT_TEST = build_host/test_home_text
+test-home-text: $(HOME_TEXT_TEST)
+	./$(HOME_TEXT_TEST)
+
+$(HOME_TEXT_TEST): build_host/test_home_text.o \
+		$(filter-out build_host/main.o build_host/gui/shell/gridpage.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_home_text.o: tools/test_home_text.c src/gui/shell/gridpage.c src/gui/shell/gridpage.h \
+		src/gui/shell/main_menu.h src/gui/shell/motion.h src/gui/nowplaying/coverloader.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# R40 automatic backlight curve: breakpoints/interpolations, raw clamping,
+# boot apply, manual base preservation, toggle restore and manual override.
+BRIGHTNESS_SCHEDULE_TEST = build_host/test_brightness_schedule
+test-brightness-schedule: $(BRIGHTNESS_SCHEDULE_TEST)
+	./$(BRIGHTNESS_SCHEDULE_TEST)
+
+$(BRIGHTNESS_SCHEDULE_TEST): build_host/test_brightness_schedule.o \
+		$(filter-out build_host/main.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_brightness_schedule.o: tools/test_brightness_schedule.c \
+		src/system/device/brightnessschedule.h src/system/device/power.h src/system/core/config.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# Visualiser audio capture: deterministic PCM windows, presentation timing,
+# epoch reset, PCM formats and clock wrap, without audio or display hardware.
+VISUALISER_AUDIO_TEST = build_host/test_visualiser_audio
+test-visualiser-audio: $(VISUALISER_AUDIO_TEST)
+	./$(VISUALISER_AUDIO_TEST)
+
+$(VISUALISER_AUDIO_TEST): tools/test_visualiser_audio.c src/system/audio/visualiser_audio.c \
+		src/system/audio/visualiser_audio.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -I. -D_POSIX_C_SOURCE=200809L $< src/system/audio/visualiser_audio.c -o $@
 
 # The key that opens streaming-keys.bin (src/system/streaming/streamkeys.h),
 # kept outside git and compiled into streamkeys.c. The header is rewritten only

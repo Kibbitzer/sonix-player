@@ -8,12 +8,14 @@
 #include "src/gui/nowplaying/coverflow.h"
 #include "src/gui/shell/animpark.h"
 #include "src/gui/shell/gui.h"
+#include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/pulldown.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/library/audiobooks.h"
 #include "src/gui/library/libraryscan.h"
 #include "src/gui/shell/main_menu.h"
+#include "src/gui/shell/motion.h"
 #include "src/gui/library/music.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/theme.h"
@@ -101,7 +103,7 @@ static lv_obj_t *history_pop(void) {
 	return screen_history[--screen_history_len];
 }
 
-static void load_screen(lv_obj_t *target_screen);
+static void load_screen(lv_obj_t *target_screen, int dir);
 static void chevron_apply_color(void);
 
 bool switcher_screen_in_history(lv_obj_t *screen) {
@@ -126,7 +128,7 @@ void screen_history_reset(void) {
 
 // Loads a screen without touching the back-stack. For restoring a page that
 // was never really left -- the player sheet putting its opener back.
-void switch_screen_no_history(lv_obj_t *target_screen) { load_screen(target_screen); }
+void switch_screen_no_history(lv_obj_t *target_screen) { load_screen(target_screen, 0); }
 
 // Return to a visited screen, dropping it and newer pages from history so its
 // next back action reaches the page that originally opened it.
@@ -137,7 +139,7 @@ void switch_screen_return_to(lv_obj_t *target_screen) {
 			break;
 		}
 	}
-	load_screen(target_screen);
+	load_screen(target_screen, -1);
 }
 
 // The page (queue, details, the music settings...) that was opened from the
@@ -167,6 +169,9 @@ static bool back_dragging;			// a press is being tracked
 static bool back_drag_engaged;		// this press has committed to the drag
 static bool back_drag_click_guard;	// suppresses the tap the drag ends with
 static bool back_anim_running;
+// Set while the completed swipe-back loads its landing page: the swipe has
+// already animated the old page out, so that page must not glide in again.
+static bool back_swipe_landing;
 static lv_point_t back_drag_start;
 static lv_obj_t *back_underlay;			// full-screen container on the bottom layer
 static lv_draw_buf_t *back_snapshot;	// the previous page, rendered once
@@ -316,7 +321,9 @@ static void back_anim_exec_cb(void *var, int32_t v) {
 
 static void back_anim_commit_done_cb(lv_anim_t *a) {
 	lv_obj_t *screen = (lv_obj_t *)a->var;
+	back_swipe_landing = true;
 	back_btn_cb(NULL); // pops history / walks the browser up, loads the page below
+	back_swipe_landing = false;
 	lv_obj_set_x(screen, 0);
 	back_btn_set_drag_offset(0);
 	back_underlay_destroy();
@@ -400,6 +407,7 @@ static void back_drag_cb(lv_event_t *e) {
 			}
 			back_drag_engaged = true;
 			back_drag_click_guard = true;
+			motion_page_settle(lv_screen_active());
 			back_underlay_build();
 		}
 
@@ -465,17 +473,21 @@ void switch_screen(lv_obj_t *target_screen) {
 		if (back_goes_to_player()) {
 			player_return_screen = NULL;
 			lv_obj_t *previous = history_pop();
-			load_screen(previous ? previous : main_menu_screen);
+			load_screen(previous ? previous : main_menu_screen, -1);
 		}
 		player_sheet_open(true);
 		return;
 	}
 
 	lv_obj_t *current = lv_screen_active();
+	int dir = 0;
 
 	if (target_screen == main_menu_screen) {
 		screen_history_len = 0; // the menu is the root; nothing above it
 		player_return_screen = NULL;
+		if (current != target_screen) {
+			dir = -1;
+		}
 	} else if (current && current != target_screen) {
 		// Returning to the page just arrived from is a step back, not a step
 		// forward: the history is shortened rather than extended.
@@ -486,12 +498,14 @@ void switch_screen(lv_obj_t *target_screen) {
 		// password of a network already connected to.
 		if (screen_history_len > 0 && screen_history[screen_history_len - 1] == target_screen) {
 			screen_history_len--;
+			dir = -1;
 		} else {
 			history_push(current);
+			dir = 1;
 		}
 	}
 
-	load_screen(target_screen);
+	load_screen(target_screen, dir);
 }
 
 // A page with its own close button up -- a full-screen dialog drawn on the page
@@ -506,7 +520,7 @@ static bool page_has_no_chevron(lv_obj_t *screen) {
 		   (screen && screen == chevron_hidden_on);
 }
 
-static void load_screen(lv_obj_t *target_screen) {
+static void load_screen(lv_obj_t *target_screen, int dir) {
 	// Every page keeps the status bar. The player is not a page -- it slides
 	// over the top of one -- so nothing here has to make room for it.
 	topbar_set_hidden(false);
@@ -542,7 +556,13 @@ static void load_screen(lv_obj_t *target_screen) {
 	// instead of all of them at the moment of the change.
 	theme_notify_screen_shown(target_screen);
 
+	lv_obj_t *before = lv_screen_active();
+	bool changed = target_screen != before;
 	lv_screen_load(target_screen);
+	// A page of the text menu brings its own entrance; every other page glides.
+	if (changed && !gridpage_text_enter(target_screen, back_swipe_landing ? 0 : dir) && !back_swipe_landing) {
+		motion_page_enter(target_screen, dir);
+	}
 	settingsrow_scroll_memory_sync_scope();
 }
 
@@ -664,13 +684,13 @@ void back_btn_cb(lv_event_t *e) {
 	if (back_goes_to_player()) {
 		player_return_screen = NULL;
 		lv_obj_t *previous = history_pop();
-		load_screen(previous ? previous : main_menu_screen);
+		load_screen(previous ? previous : main_menu_screen, -1);
 		player_sheet_open(false);
 		return;
 	}
 
 	lv_obj_t *previous = history_pop();
-	load_screen(previous ? previous : main_menu_screen);
+	load_screen(previous ? previous : main_menu_screen, -1);
 }
 
 void switch_screen_cb(lv_event_t *e) {

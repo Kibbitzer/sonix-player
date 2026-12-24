@@ -429,6 +429,23 @@ void scrolltext_apply(lv_obj_t *label) {
 	animpark_watch(label, scroll_park, scroll_unpark);
 }
 
+static void auto_park(lv_obj_t *label) { lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP); }
+
+static void auto_unpark(lv_obj_t *label) { lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR); }
+
+// The light horizontal scroll used by the text menu: the same speed and delay
+// as scrolltext, with no edge fade and no fade slot.
+void scrolltext_auto(lv_obj_t *label) {
+	if (!label) {
+		return;
+	}
+	build_template();
+	lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+	lv_obj_set_style_anim(label, &scroll_template, LV_PART_MAIN);
+	apply_duration(label, lv_label_get_text(label));
+	animpark_watch(label, auto_park, auto_unpark);
+}
+
 // `text` on one line: line breaks, tabs and other control characters become
 // one space. A break would make the label two lines tall, and the row it sits
 // in would spill over whatever is above it. Returns `text` itself when there

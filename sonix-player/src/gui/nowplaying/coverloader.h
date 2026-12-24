@@ -27,12 +27,25 @@
 // takes 90; the podcasts on the card take 91..102 for their twelve rows, 103
 // for the cover at the head of one of them and 104..107 for the episodes being
 // listened to; the control centre's now-playing cover takes 108; and the cover
-// grid screensaver takes 109..172, one slot per grid cell -- so the pools never
-// trample each other's requests.
-#define COVERLOADER_SLOTS 173
+// grid screensaver takes 109..172, one slot per grid cell; the extra rows a
+// column grid adds past the first dozen take 173..188 on the name lists and
+// 189..204 on one artist's records; the playlists' grid takes 205..216; the
+// main-menu text backdrop takes 217..221; and the iPod CoverFlow takes 222..230
+// -- so the pools never trample each other's requests.
+#define COVERLOADER_SLOTS 231
+#define COVERLOADER_IPOD_BASE 222
+#define COVERLOADER_IPOD_COUNT 9
 #define COVERLOADER_QUICKPANEL 108
 #define COVERLOADER_GRID_BASE 109
 #define COVERLOADER_GRID_COUNT 64
+#define COVERLOADER_NAMES_EXTRA_BASE 173
+#define COVERLOADER_NAMES_EXTRA_COUNT 16
+#define COVERLOADER_ARTIST_ALBUMS_EXTRA_BASE 189
+#define COVERLOADER_ARTIST_ALBUMS_EXTRA_COUNT 16
+#define COVERLOADER_PLAYLISTS_BASE 205
+#define COVERLOADER_PLAYLISTS_COUNT 12
+#define COVERLOADER_HOME_BASE 217
+#define COVERLOADER_HOME_COUNT 5
 #define COVERLOADER_SEARCH_BASE 36
 #define COVERLOADER_SEARCH_COUNT 24
 #define COVERLOADER_AUDIOBOOKS_BASE 60
@@ -42,7 +55,10 @@
 // positions in between and not only from one record to the next. It asks for
 // bigger pictures than any list does -- 210 px against the lists' 72 -- but
 // never more than six at a time, and only while its page is the one on screen.
+// The cover grid at two columns asks for the same size, so the two share one
+// thumbnail per album on the card.
 #define COVERLOADER_COVERFLOW_BASE 84
+#define COVERLOADER_COVERFLOW_SIZE 210
 
 // The big cover above an album's tracks, when the album page is laid out with
 // one (Music > Library). One picture, the size of most of the
@@ -55,6 +71,12 @@ void coverloader_start(void);
 // Asks for the artwork of `path` at `size` pixels, for `slot`. Returns
 // immediately. Any earlier request on this slot is abandoned.
 void coverloader_request(int slot, const char *path, int size);
+
+// Marks a slot as the one the user is looking at: the worker picks it before
+// any other slot waiting. Coverflow asks for the record nearest the middle, so
+// the sleeve under the eye arrives before the ones being scrolled past. A
+// preference only: an idle slot is simply ignored.
+void coverloader_prioritize(int slot);
 
 // The same, with the picture made from the player's own cover of the file at
 // player_w x player_h and scaled to `size` (cover_load_shared): the player's

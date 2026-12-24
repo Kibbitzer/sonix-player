@@ -12,9 +12,11 @@
 #include "src/gui/shell/icons.h"
 #include "src/gui/library/medialist.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/nowplaying/visualiser.h"
 #include "src/gui/library/playlistpage.h"
 #include "src/gui/streaming/qobuzpage.h"
 #include "src/gui/streaming/tidalpage.h"
+#include "src/gui/streaming/ytmpage.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/settings/musicsettings.h"
 #include "src/gui/shell/settingsrow.h"
@@ -33,7 +35,10 @@
 #include "src/system/streaming/podcastcache.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/tidalcache.h"
+#include "src/system/streaming/ytmcache.h"
+#include "src/system/streaming/ytmdl.h"
 #include "src/system/library/library.h"
+#include "src/system/library/playlists.h"
 #include "src/system/playback/audiobook.h"
 #include "src/system/playback/sleeptimer.h"
 #include "src/system/playback/playlist.h"
@@ -1512,7 +1517,7 @@ static void details_fill(const char *file, const song_metadata_t *tags, int bits
 	// duration, which is how dense the file is. Lossy files already carry it in
 	// the row above, and for a streamed track the cache file may be half
 	// downloaded, making the number meaningless.
-	if (!lossy && !qobuzcache_owns(file) && !tidalcache_owns(file) && duration_secs > 0.5) {
+	if (!lossy && !qobuzcache_owns(file) && !tidalcache_owns(file) && !ytmcache_owns(file) && duration_secs > 0.5) {
 		struct stat st_kbps;
 		if (stat(file, &st_kbps) == 0 && st_kbps.st_size > 0) {
 			int avg = (int)((double)st_kbps.st_size * 8.0 / duration_secs / 1000.0 + 0.5);
@@ -1542,7 +1547,7 @@ static void details_fill(const char *file, const song_metadata_t *tags, int bits
 	// which may still be downloading -- a number that grows on screen by itself
 	// and describes the download, not the track.
 	struct stat st;
-	if (!qobuzcache_owns(file) && !tidalcache_owns(file) && stat(file, &st) == 0) {
+	if (!qobuzcache_owns(file) && !tidalcache_owns(file) && !ytmcache_owns(file) && stat(file, &st) == 0) {
 		snprintf(buffer, sizeof(buffer), "%.1f MB", st.st_size / (1024.0 * 1024.0));
 		details_add_row("trackmenu_size", buffer);
 	}
@@ -1554,6 +1559,8 @@ static void details_fill(const char *file, const song_metadata_t *tags, int bits
 		details_add_row("trackmenu_source", "qobuz");
 	} else if (tidalcache_owns(file)) {
 		details_add_row("trackmenu_source", "tidal");
+	} else if (ytmcache_owns(file)) {
+		details_add_row("trackmenu_source", "ytmusic");
 	} else {
 		details_add_row("trackmenu_file", details_card_path(file));
 	}
@@ -1623,7 +1630,7 @@ static void details_rebuild(void) {
 	// average, but only for a local file -- a streamed one may still be half
 	// downloaded and the number would climb by itself.
 	if (lossy && kbps <= 0 && !qobuzcache_owns(state.current_file) && !tidalcache_owns(state.current_file) &&
-		state.progress_total_secs > 0.5) {
+		!ytmcache_owns(state.current_file) && state.progress_total_secs > 0.5) {
 		struct stat st_lossy;
 		if (stat(state.current_file, &st_lossy) == 0 && st_lossy.st_size > 0) {
 			kbps = (int)((double)st_lossy.st_size * 8.0 / state.progress_total_secs / 1000.0 + 0.5);
@@ -1693,6 +1700,11 @@ static void build_details_page(gui_config_t *cfg) {
 // ---------------------------------------------------------------------------
 // the popover
 // ---------------------------------------------------------------------------
+
+static void open_visualiser_cb(void *user) {
+	(void)user;
+	visualiser_open(g_cfg);
+}
 
 static void open_queue_cb(void *user) {
 	(void)user;
@@ -1797,6 +1809,26 @@ static void open_album_cb(void *user) {
 		return;
 	}
 
+	// Same for YouTube Music: the album reopens on the service it came from.
+	char ytm_album[40];
+	if (ytmcache_album_id(state.current_file, ytm_album, sizeof(ytm_album))) {
+		char title[256];
+		if (!library_track_album(state.current_file, title, sizeof(title)) || !title[0]) {
+			device_state_t now;
+			device_state_get(&now);
+			snprintf(title, sizeof(title), "%s", now.metadata.album);
+		}
+		player_sheet_close(false);
+		if (!ytmpage_open_album(ytm_album, title)) {
+			gui_notify_popup("trackmenu_ytm_album_failed");
+			return;
+		}
+		// The return to the player is armed by ytmpage only once the album
+		// really opens: a failed request must not leave back pointing into the
+		// closed player.
+		return;
+	}
+
 	char album[256];
 	if (!library_track_album_value(state.current_file, album, sizeof(album)) || !album[0]) {
 		gui_notify_popup("trackmenu_no_album");
@@ -1820,7 +1852,7 @@ static bool local_artist_name(const device_state_t *state, char *out, size_t siz
 		return false;
 	}
 	if (podcastcache_is_episode(state->current_file) || qobuzcache_owns(state->current_file) ||
-		tidalcache_owns(state->current_file)) {
+		tidalcache_owns(state->current_file) || ytmcache_owns(state->current_file)) {
 		return false;
 	}
 	const char *artist = state->metadata.artist[0] ? state->metadata.artist : state->metadata.album_artist;
@@ -1910,6 +1942,39 @@ static void sleep_menu_label(char *out, size_t size) {
 	snprintf(out, size, tr("sleep_in_minutes"), minutes);
 }
 
+// "Download": queue the YouTube Music track that is playing into the library
+// tree. Only offered for a track from the YouTube Music cache; a local file is
+// already on the card and another service has its own download entry.
+static void open_download_cb(void *user) {
+	(void)user;
+	device_state_t state;
+	device_state_get(&state);
+	ytm_track_t track;
+	if (!ytmdl_track_from_path(state.current_file, &track)) {
+		toast_error("download_failed");
+		return;
+	}
+	if (track.duration <= 0 && state.progress_total_secs > 0) {
+		track.duration = (int)(state.progress_total_secs + 0.5);
+	}
+	if (track.sample_rate <= 0) {
+		track.sample_rate = state.stream_sample_rate;
+	}
+	if (ytmdl_track_pending(track.id)) {
+		toast_plain("downloading");
+		return;
+	}
+	if (ytmdl_track_saved(&track)) {
+		toast_plain("files_it_is_already_there");
+		return;
+	}
+	if (!ytmdl_enqueue_track(&track)) {
+		toast_error("cannot_start_the_download");
+		return;
+	}
+	toast_success("added_to_the_queue");
+}
+
 static void open_settings_cb(void *user) {
 	(void)user;
 	player_sheet_close(false);
@@ -1941,9 +2006,11 @@ void trackmenu_open(lv_obj_t *anchor) {
 	// borrowed term to make a menu line up.
 	static const popover_item_t ITEMS[] = {
 		{"trackmenu_queue", open_queue_cb, NULL},
+		{"trackmenu_visualiser", open_visualiser_cb, NULL},
 		{"add_to_playlist", add_to_playlist_cb, NULL},
 		{"show_album", open_album_cb, NULL},
 		{"show_artist", open_artist_cb, NULL},
+		{"ytm_download_track", open_download_cb, NULL},
 		{"sleep_timer", open_sleep_cb, NULL},
 		{"details", open_details_cb, NULL},
 		{"settings", open_settings_cb, NULL},
@@ -1959,8 +2026,22 @@ void trackmenu_open(lv_obj_t *anchor) {
 	device_state_t state;
 	device_state_get(&state);
 	bool podcast = state.current_file[0] && podcastcache_is_episode(state.current_file);
+	// The card folder's playlists are read only, so a local track has nowhere
+	// to be added. A streamed one still goes to the account's.
+	bool ytm_track = ytmcache_track_id(state.current_file) > 0;
+	bool streamed =
+		qobuzcache_track_id(state.current_file) > 0 || tidalcache_track_id(state.current_file) > 0 || ytm_track;
+	bool hide_add = playlists_card_folder_mode() && !streamed;
 	if (podcast) {
-		popover_show(anchor, ITEMS_PODCAST, 5);
+		popover_item_t shown_podcast[sizeof(ITEMS_PODCAST) / sizeof(ITEMS_PODCAST[0])];
+		int podcast_count = 0;
+		for (size_t i = 0; i < sizeof(ITEMS_PODCAST) / sizeof(ITEMS_PODCAST[0]); i++) {
+			if (hide_add && ITEMS_PODCAST[i].action == add_to_playlist_cb) {
+				continue;
+			}
+			shown_podcast[podcast_count++] = ITEMS_PODCAST[i];
+		}
+		popover_show(anchor, shown_podcast, podcast_count);
 		return;
 	}
 
@@ -1975,10 +2056,19 @@ void trackmenu_open(lv_obj_t *anchor) {
 		sleep_menu_label(label_buf, sizeof(label_buf));
 	}
 
-	popover_item_t shown[7];
+	// For a YouTube Music track the artist entry is always hidden (see
+	// local_artist_name), so the nine-entry table still fits the popover's
+	// eight rows when Download is shown; local tracks hide Download instead.
+	popover_item_t shown[sizeof(ITEMS) / sizeof(ITEMS[0])];
 	int count = 0;
 	for (size_t i = 0; i < sizeof(ITEMS) / sizeof(ITEMS[0]); i++) {
+		if (ITEMS[i].action == add_to_playlist_cb && hide_add) {
+			continue;
+		}
 		if (ITEMS[i].action == open_artist_cb && !has_artist) {
+			continue;
+		}
+		if (ITEMS[i].action == open_download_cb && !ytm_track) {
 			continue;
 		}
 		if (ITEMS[i].action == open_sleep_cb && !has_sleep) {

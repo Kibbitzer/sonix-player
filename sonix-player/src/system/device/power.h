@@ -89,6 +89,12 @@ void display_set_rotated(bool rotated);
 lv_display_rotation_t display_get_rotation_mode(void);
 void display_set_rotation_mode(lv_display_rotation_t mode);
 
+// Staged presentation for the visualiser: LVGL draws into one full-screen RAM
+// page and the flush copies the damage into the framebuffer page that is off
+// screen before panning, so a full-screen redraw every tick cannot tear.
+// False when this display path has no staging page (plain fbdev fallback).
+bool display_set_visualiser_presentation(bool on);
+
 // A copy of what is on screen right now, in RGB565, for screenshots. Lives in
 // main.c for the same reason as the three above: only the framebuffer owner
 // knows which of the two pages is the visible one.

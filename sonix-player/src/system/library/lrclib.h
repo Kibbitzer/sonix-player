@@ -25,6 +25,7 @@ typedef struct {
 	int duration; // seconds, 0 when the record does not say
 	bool synced;  // `text` is timed, LRC lines
 	char *text;	  // the timed lyrics when there are some, the plain ones otherwise
+	char source[32]; // where they came from, shown with them: "LRCLIB", "YouTube Music"
 } lrclib_record_t;
 
 // Searches by title and artist, then by the two as free text when that finds
@@ -32,6 +33,10 @@ typedef struct {
 // within two seconds of `duration_secs` (0 when unknown), timed, from `album`.
 // Free them with lrclib_free().
 lrclib_result_t lrclib_search(const char *title, const char *artist, const char *album, int duration_secs, lrclib_record_t **records, int *count);
+
+// Lyrics of a cached YouTube Music track, from its own video id (ytm_lyrics()).
+// Only paths that belong to the cache with a known id and key are fetched.
+lrclib_result_t lrclib_ytm_search(const char *path, lrclib_record_t **records, int *count);
 
 void lrclib_free(lrclib_record_t *records, int count);
 

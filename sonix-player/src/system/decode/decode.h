@@ -167,6 +167,11 @@ bool decoder_is_growing(const decoder_t *dec);
 // really left, look at the bytes.
 bool decoder_grow_span(decoder_t *dec, long *done, long *total);
 
+// The length in seconds the service stated when the file was announced, 0 when
+// it did not. A growing Opus or ADTS file carries no total frame count of its
+// own, so this is what lets playback estimate how much is still ahead.
+int decoder_grow_duration_secs(decoder_t *dec);
+
 // True (and cleared by reading) if since the last call a read had to wait for
 // bytes not yet downloaded: the decoder reached the edge of the download. Reads
 // still complete after waiting, so it is invisible from outside; this is the

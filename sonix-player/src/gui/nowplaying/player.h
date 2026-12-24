@@ -91,6 +91,19 @@ void player_cover_accent_method_set(cover_accent_method_t method);
 bool player_swipe_gestures(void);
 void player_swipe_gestures_set(bool on);
 
+// Lyrics page styling: size of every lyric line and brightness of the active
+// line's highlight colour. Persisted under [lyrics] font_size and
+// [lyrics] highlight_brightness; both apply live.
+#define LYRICS_FONT_SMALL 22
+#define LYRICS_FONT_MEDIUM 26
+#define LYRICS_FONT_LARGE 32
+#define LYRICS_HIGHLIGHT_DEFAULT 100
+
+int player_lyrics_font_size(void);
+void player_lyrics_font_size_set(int px);
+int player_lyrics_highlight_brightness(void);
+void player_lyrics_highlight_brightness_set(int pct);
+
 // The output the music was going to has just been unplugged -- a jack pulled
 // out, a USB-C DAC removed, headphones that walked out of range. Pauses, so
 // that taking the headphones off does not cost three tracks of an album, and
@@ -173,6 +186,10 @@ const lv_image_dsc_t *player_backdrop_image(void);
 // page keeps its theme / light over-cover colours. Cheap: the backdrop
 // carries its effective luminance from cover.c.
 bool player_backdrop_ink(uint32_t *rgb);
+
+// The effective luminance of the backdrop currently shown (current, else the
+// held one), in *lum. False when there is none or it has no pixels.
+bool player_backdrop_luminance(float *lum);
 
 // Registers a callback run immediately before that artwork is freed, so
 // whoever borrowed it can drop its references first. One at a time; NULL

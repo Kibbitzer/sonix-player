@@ -49,6 +49,21 @@ lv_obj_t *medialist_albums_screen;
 #define THUMB_SIZE 72
 #define QUALITY_GAP 4 // between a title and the badge under it
 #define ROW_POOL 12
+// A grid of three or four columns shows more tiles than a list shows rows: at
+// four, a line of artists is about 156 px, so a screen can touch six lines of
+// four, and the pool keeps the line above as well (see panel_apply_shape()).
+#define ROW_POOL_MAX 28
+
+// "Album grid": the lists of albums and artists two, three or four to a line,
+// each tile the cover alone. At two columns the cover is decoded at the size Cover
+// Flow asks for, so the two share the thumbnails on the card rather than each
+// filling it with a size of their own; at three and four it is as wide as the
+// tile allows. A full pool of covers is about 1 MB at RGB565 at most, at any of
+// the three, and only while the list is on screen (screen_unloaded_cb()).
+#define GRID_COVER COVERLOADER_COVERFLOW_SIZE
+#define GRID_TILE_PAD 4  // round the cover, inside the tile
+#define GRID_GAP 12      // between two tiles, either way
+#define GRID_TEXT_GAP 8  // carried in the layout for the playlist page, not drawn in a tile
 
 // How many rows are held in RAM for a query-backed list: the twelve on screen
 // plus enough either side that a flick does not fetch on every frame. At about
@@ -68,6 +83,9 @@ lv_obj_t *medialist_albums_screen;
 #define SLOT_BASE_NAMES 12
 #define SLOT_BASE_TRACKS 24
 #define SLOT_BASE_ARTIST_ALBUMS 72
+// ...and those of the rows a grid of three or four columns adds past ROW_POOL.
+#define SLOT_EXT_NAMES COVERLOADER_NAMES_EXTRA_BASE
+#define SLOT_EXT_ARTIST_ALBUMS COVERLOADER_ARTIST_ALBUMS_EXTRA_BASE
 
 // A hard ceiling on how many rows are copied into RAM, for the one kind of list
 // that still copies them: a playlist file handed in as an array of paths. A
@@ -242,7 +260,17 @@ typedef struct {
 	bool reordering;	   // and whether it is in it now
 	bool reorder_moved;	   // whether anything actually moved while it was
 	gui_config_t *cfg;	 // kept for the heading, which is re-measured per list
-	row_t rows[ROW_POOL];
+	row_t *rows;		 // pool_max of them, ROW_POOL_MAX on the panels that can be a grid
+	int pool_max;
+	int pool_cap; // rows built: ROW_POOL, and pool_max once a grid of three or four asks
+	int pool;	  // rows in use right now: ROW_POOL, or more on a grid
+	// The rows are tiles of a grid (see panel_wants_grid), and the size of one.
+	bool grid;
+	int grid_cols;
+	int grid_cover;
+	int grid_tile_w;
+	int grid_tile_h;
+	int slot_ext_base; // coverloader slots for the rows past ROW_POOL, -1 when none
 
 	// A list is either a query -- which is held as a handle over its row ids,
 	// four bytes a row, with the rows themselves read back a windowful at a
@@ -252,7 +280,8 @@ typedef struct {
 	library_order_t list_order; // what the handle was opened with, to open it again
 	bool list_desc;
 	bool index_wanted; // whether this KIND of list has a strip at all
-	winrow_t *window; // WINDOW_ROWS of them, allocated once with the panel
+	winrow_t *window; // a windowful, allocated once with the panel and grown with the pool
+	int window_rows;
 	int window_first; // index of window[0]; -1 when nothing is cached
 	int window_count;
 
@@ -375,11 +404,14 @@ struct sel_item {
 	char *key;
 };
 
-static panel_t panel_names;
-static panel_t panel_tracks;
+static row_t rows_names[ROW_POOL_MAX];
+static row_t rows_tracks[ROW_POOL];
+static row_t rows_artist_albums[ROW_POOL_MAX];
+static panel_t panel_names = {.rows = rows_names, .pool_max = ROW_POOL_MAX};
+static panel_t panel_tracks = {.rows = rows_tracks, .pool_max = ROW_POOL};
 // One artist's records: a name list like panel_names, on a screen of its own so
 // it can sit between the artist list and an album's tracks.
-static panel_t panel_artist_albums;
+static panel_t panel_artist_albums = {.rows = rows_artist_albums, .pool_max = ROW_POOL_MAX};
 
 static lv_timer_t *thumb_timer;
 
@@ -431,6 +463,13 @@ static int artist_lists = MEDIALIST_ARTIST_ALL;
 // covers. Off by default.
 static bool album_head;
 
+// The cover grid: which lists are a grid of covers, MEDIALIST_GRID_* bits.
+// Off by default.
+static int grid_view;
+// ...and how many to a line: 2, 3 or 4. Four by default, which is what the
+// album wall is for; the list view does not read it and a stored choice wins.
+static int grid_columns = 4;
+
 // Both are read on first use rather than in medialist_init(): the music
 // settings page is built before it (see gui_init), so a switch built from these
 // at init time would show the default rather than what the user chose, and then
@@ -447,6 +486,15 @@ static void load_view_settings(void) {
 	show_artist = config_get_int("library", "show_artist", 0) != 0;
 	go_to_current = config_get_int("library", "go_to_current", 0) != 0;
 	album_head = config_get_int("library", "album_head", 0) != 0;
+	// "grid_view" replaced the old on/off "album_grid", which covered both
+	// lists: a card set up with that keeps its grid on both.
+	grid_view = (int)config_get_int("library", "grid_view",
+									config_get_int("library", "album_grid", 0) != 0 ? MEDIALIST_GRID_BOTH : 0);
+	grid_view &= MEDIALIST_GRID_BOTH;
+	grid_columns = (int)config_get_int("library", "grid_columns", 4);
+	if (grid_columns < 2 || grid_columns > 4) {
+		grid_columns = 4;
+	}
 	allow_delete = config_get_int("library", "allow_delete", 0) != 0;
 	artist_lists = (int)config_get_int("library", "artist_lists", artist_lists);
 }
@@ -645,7 +693,7 @@ static void panel_refresh_stale(panel_t *p) {
 	// The rows underneath may have moved, so every pooled row has to be bound
 	// again, and the letters have to be counted again. A row that comes back
 	// with the same file keeps its picture (row_bind).
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		p->rows[i].index = -2;
 	}
 	// The album may have gained or lost a disc, and its numbers came from the
@@ -669,31 +717,44 @@ static bool window_cover(panel_t *p, int index) {
 	if (!p->ix || index < 0 || index >= p->count) {
 		return false;
 	}
-	if (!p->window) {
+	// The window opens a pool's length above the row that missed, so it has to
+	// be at least two pools long: scrolling up, the miss is the top of the pool
+	// and the whole pool is under it.
+	int rows = p->pool_cap * 2 > WINDOW_ROWS ? p->pool_cap * 2 : WINDOW_ROWS;
+	if (!p->window || p->window_rows < rows) {
 		// Bought once per panel and kept: two of these for the life of the
-		// process is seventy kilobytes, against an allocation per row bound.
-		p->window = calloc(WINDOW_ROWS, sizeof(*p->window));
-		if (!p->window) {
+		// process is tens of kilobytes, against an allocation per row bound.
+		winrow_t *fresh = calloc((size_t)rows, sizeof(*fresh));
+		if (!fresh) {
 			return false;
 		}
+		free(p->window);
+		p->window = fresh;
+		p->window_rows = rows;
+		p->window_first = -1;
+		p->window_count = 0;
 	}
 	if (p->window_first >= 0 && index >= p->window_first && index < p->window_first + p->window_count) {
 		return true;
 	}
 
-	int first = index - ROW_POOL;
+	int first = index - p->pool;
 	if (first < 0) {
 		first = 0;
 	}
-	if (first + WINDOW_ROWS > p->count) {
-		first = p->count - WINDOW_ROWS;
+	if (first + p->window_rows > p->count) {
+		first = p->count - p->window_rows;
 	}
 	if (first < 0) {
 		first = 0;
 	}
 
+	// An artist's row carries one of their tracks for a cover only when a grid
+	// is going to show it: two subqueries a row that a list of names does not
+	// need.
+	library_index_set_covers(p->ix, p->grid);
 	window_fill_t fill = {.panel = p, .filled = 0};
-	library_index_window(p->ix, first, WINDOW_ROWS, window_fill_cb, &fill);
+	library_index_window(p->ix, first, p->window_rows, window_fill_cb, &fill);
 	p->window_first = first;
 	p->window_count = fill.filled;
 	return index >= first && index < first + fill.filled;
@@ -788,7 +849,52 @@ static bool load_row_cb(const char *name, const char *path, const char *artist, 
 // rows, windowing and artwork (the browser's technique)
 // ---------------------------------------------------------------------------
 
-static int row_slot(panel_t *p, const row_t *row) { return p->slot_base + (int)(row - p->rows); }
+// The first ROW_POOL rows have the panel's own slots; the rows a grid of three
+// or four columns adds have a second block (see coverloader.h).
+static int row_slot(panel_t *p, const row_t *row) {
+	int i = (int)(row - p->rows);
+	if (i < ROW_POOL) {
+		return p->slot_base + i;
+	}
+	return p->slot_ext_base < 0 ? -1 : p->slot_ext_base + (i - ROW_POOL);
+}
+
+// The shape of a tile for a page `width` px wide at the chosen number of
+// columns. The library lists and the Playlists page both lay their grids out
+// from it, so the two match.
+void medialist_grid_layout(int width, medialist_grid_t *out) {
+	int columns = medialist_grid_columns();
+	out->columns = columns;
+	out->gap = GRID_GAP;
+	out->tile_w = (width - (columns - 1) * GRID_GAP) / columns;
+	out->cover = out->tile_w - 2 * GRID_TILE_PAD;
+	// At two columns the carousel's size, so the two share one thumbnail --
+	// but never wider than the tile: on a narrow panel it would spill.
+	if (columns == 2 && out->cover > GRID_COVER) {
+		out->cover = GRID_COVER;
+	}
+	out->pad = out->tile_w > out->cover ? (out->tile_w - out->cover) / 2 : 0;
+	out->text_gap = GRID_TEXT_GAP;
+	// Narrower tiles, smaller type: at four columns a tile is about 100 px.
+	out->name_font = columns == 2 ? &font_ui_24 : columns == 3 ? &font_ui_20 : &font_ui_16;
+	out->detail_font = columns == 2 ? &font_ui_20 : &font_ui_16;
+}
+
+// The lists that are laid out as a grid when "Album grid" is on: the ones whose
+// rows are albums or artists, read from the index. An artist's tile wears the
+// cover of one of their records.
+static bool panel_wants_grid(const panel_t *p) {
+	if (p->is_tracks || p->from_paths) {
+		return false;
+	}
+	if (p->kind == LIBRARY_LIST_ALBUMS) {
+		return (grid_view & MEDIALIST_GRID_ALBUMS) != 0;
+	}
+	if (p->kind == LIBRARY_LIST_ARTISTS || p->kind == LIBRARY_LIST_ALBUM_ARTISTS) {
+		return (grid_view & MEDIALIST_GRID_ARTISTS) != 0;
+	}
+	return false;
+}
 
 // ---------------------------------------------------------------------------
 // Where a row sits
@@ -812,6 +918,10 @@ static int disc_heads_through(const panel_t *p, int index) {
 // The top of row `index` on the page. `index` may be p->count: the end of the
 // last row, gap included.
 static int row_y(const panel_t *p, int index) {
+	if (p->grid) {
+		// A line of tiles; the albums lists have neither a head nor discs.
+		return (index / p->grid_cols) * (p->grid_tile_h + GRID_GAP);
+	}
 	return p->head_height + index * ROW_PITCH + disc_heads_through(p, index) * DISC_HEAD_PITCH;
 }
 
@@ -822,7 +932,12 @@ static int row_at_y(const panel_t *p, int y) {
 		return 0;
 	}
 	int index;
-	if (p->disc_count == 0) {
+	if (p->grid) {
+		// The first tile of the line: what a viewport opens on, and close
+		// enough for a finger.
+		int slot = (y < 0 ? 0 : y / (p->grid_tile_h + GRID_GAP)) * p->grid_cols;
+		index = slot;
+	} else if (p->disc_count == 0) {
 		index = y < p->head_height ? 0 : (y - p->head_height) / ROW_PITCH;
 	} else {
 		int lo = 0;
@@ -841,7 +956,17 @@ static int row_at_y(const panel_t *p, int y) {
 }
 
 // The height of everything the list scrolls over.
-static int body_height(const panel_t *p) { return p->count > 0 ? row_y(p, p->count) : p->head_height + ROW_PITCH; }
+static int body_height(const panel_t *p) {
+	if (p->grid) {
+		// A last line with one tile on it is still a line.
+		int lines = p->count > 0 ? (p->count + p->grid_cols - 1) / p->grid_cols : 1;
+		return lines * (p->grid_tile_h + GRID_GAP);
+	}
+	return p->count > 0 ? row_y(p, p->count) : p->head_height + ROW_PITCH;
+}
+
+// How tall one row is: what centring a row on the screen centres.
+static int row_height(const panel_t *p) { return p->grid ? p->grid_tile_h : ROW_HEIGHT; }
 
 // One album's tracks, read from the index: the one list that can have a head
 // and disc headings.
@@ -890,6 +1015,7 @@ static bool panel_shows_icons(const panel_t *p) {
 	switch (p->kind) {
 	case LIBRARY_LIST_ARTISTS:
 	case LIBRARY_LIST_ALBUM_ARTISTS:
+		return p->grid; // a tile is its cover
 	case LIBRARY_LIST_GENRES:
 	case LIBRARY_LIST_YEARS:
 		return false;
@@ -1032,7 +1158,7 @@ static void row_update_playmark(panel_t *p, row_t *row) {
 }
 
 static void panel_refresh_playmarks(panel_t *p) {
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool; i++) {
 		row_update_playmark(p, &p->rows[i]);
 	}
 }
@@ -1211,7 +1337,7 @@ static void row_update_selection(panel_t *p, row_t *row, const char *name, const
 	}
 	lv_obj_t *usual = row->menu_btn ? row->menu_btn : row->chevron;
 	if (usual) {
-		if (p->selecting) {
+		if (p->selecting || p->grid) {
 			lv_obj_set_hidden(usual, true);
 		} else {
 			lv_obj_set_hidden(usual, false);
@@ -1220,7 +1346,7 @@ static void row_update_selection(panel_t *p, row_t *row, const char *name, const
 }
 
 static void rows_update_selection(panel_t *p) {
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool; i++) {
 		row_t *row = &p->rows[i];
 		const char *name = NULL, *path = NULL;
 		if (row->index >= 0 && row->index < p->count && row_at(p, row->index, &name, &path)) {
@@ -1266,15 +1392,17 @@ static void window_update(panel_t *p);
 
 // Selection mode's buttons, four on every list: the queue first, close last,
 // and in between what fits the list. A playlist trades "add to a playlist" for
-// "take out of this one", the favourites trade the star for its removal.
+// "take out of this one", the favourites trade the star for its removal. Over
+// the card folder's playlists, which are read only, neither is there.
 static void sel_buttons_show(panel_t *p, bool on) {
 	bool playlist = p->kind == LIBRARY_LIST_PLAYLIST;
 	bool favourites = p->kind == LIBRARY_LIST_FAVOURITES;
+	bool read_only = playlists_card_folder_mode();
 	show_if(p->sel_queue_btn, on);
 	show_if(p->sel_fav_btn, on && !favourites);
-	show_if(p->sel_add_btn, on && !playlist);
+	show_if(p->sel_add_btn, on && !playlist && !read_only);
 	show_if(p->sel_unfav_btn, on && favourites);
-	show_if(p->sel_unlist_btn, on && playlist);
+	show_if(p->sel_unlist_btn, on && playlist && !read_only);
 	show_if(p->sel_close_btn, on);
 	if (p->sel_delete_btn) {
 		bool bin = on && allow_delete && !p->from_paths;
@@ -1385,7 +1513,7 @@ static void selection_toggle(panel_t *p, row_t *row, int index) {
 }
 
 static row_t *row_of_button(panel_t *p, lv_obj_t *button) {
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool; i++) {
 		if (p->rows[i].button == button) {
 			return &p->rows[i];
 		}
@@ -1558,7 +1686,7 @@ static void sel_gather(panel_t *p, path_list_t *list) {
 
 static void sel_add_cb(lv_event_t *e) {
 	panel_t *p = lv_event_get_user_data(e);
-	if (!p || !p->selecting || p->sel_count == 0) {
+	if (!p || !p->selecting || p->sel_count == 0 || playlists_card_folder_mode()) {
 		return;
 	}
 	path_list_t list = {NULL, 0, 0};
@@ -1699,7 +1827,11 @@ static void sel_remove_ask(panel_t *p) {
 				 remove_confirmed, NULL);
 }
 
-static void sel_unlist_cb(lv_event_t *e) { sel_remove_ask(lv_event_get_user_data(e)); }
+static void sel_unlist_cb(lv_event_t *e) {
+	if (!playlists_card_folder_mode()) {
+		sel_remove_ask(lv_event_get_user_data(e));
+	}
+}
 
 static void sel_unfav_cb(lv_event_t *e) { sel_remove_ask(lv_event_get_user_data(e)); }
 
@@ -1800,7 +1932,11 @@ static void row_bind(panel_t *p, row_t *row, int index) {
 	}
 
 	lv_obj_set_hidden(row->button, false);
-	lv_obj_set_y(row->button, row_y(p, index));
+	if (p->grid) {
+		lv_obj_set_pos(row->button, (index % p->grid_cols) * (p->grid_tile_w + GRID_GAP), row_y(p, index));
+	} else {
+		lv_obj_set_pos(row->button, 0, row_y(p, index));
+	}
 	// An album row is named by its value -- name and key, see library.h -- and
 	// only the name is for reading.
 	char shown[sizeof(((winrow_t *)0)->name)];
@@ -1864,13 +2000,13 @@ static void thumbs_update(panel_t *p) {
 	// screen is only asked for once every row on it has its answer -- otherwise
 	// the rows kept above the screen are decoded before the ones in sight.
 	for (int pass = 0; pass < 2; pass++) {
-		for (int i = 0; i < ROW_POOL; i++) {
+		for (int i = 0; i < p->pool; i++) {
 			row_t *row = &p->rows[i];
 			if (row->index < 0 || row->index >= p->count || row->thumb_settled) {
 				continue;
 			}
 			int y = row_y(p, row->index);
-			bool on_screen = y + ROW_HEIGHT > top && y < bottom;
+			bool on_screen = y + row_height(p) > top && y < bottom;
 			if (on_screen != (pass == 0)) {
 				continue;
 			}
@@ -1896,7 +2032,7 @@ static void thumbs_update(panel_t *p) {
 					anything_pending = true; // its turn comes on a later tick
 					continue;
 				}
-				coverloader_request(row_slot(p, row), source, THUMB_SIZE);
+				coverloader_request(row_slot(p, row), source, p->grid ? p->grid_cover : THUMB_SIZE);
 				row->thumb_requested = true;
 				snprintf(row->thumb_path, sizeof(row->thumb_path), "%s", source);
 			}
@@ -1948,7 +2084,7 @@ static void window_update(panel_t *p) {
 	panel_refresh_stale(p);
 
 	if (p->count == 0) {
-		for (int i = 0; i < ROW_POOL; i++) {
+		for (int i = 0; i < p->pool; i++) {
 			row_bind(p, &p->rows[i], -1);
 		}
 		return;
@@ -1959,19 +2095,19 @@ static void window_update(panel_t *p) {
 		scroll = 0;
 	}
 
-	int first = row_at_y(p, scroll) - 1;
-	if (first + ROW_POOL > p->count) {
-		first = p->count - ROW_POOL;
+	int first = row_at_y(p, scroll) - (p->grid ? p->grid_cols : 1);
+	if (first + p->pool > p->count) {
+		first = p->count - p->pool;
 	}
 	if (first < 0) {
 		first = 0;
 	}
 
-	// index -> widget index % ROW_POOL, so a one-step slide of the band
-	// rebinds exactly one row instead of renaming all of them.
-	for (int i = 0; i < ROW_POOL; i++) {
+	// index -> widget index % pool, so a one-step slide of the band rebinds
+	// exactly one row instead of renaming all of them.
+	for (int i = 0; i < p->pool; i++) {
 		int index = first + i;
-		row_bind(p, &p->rows[index % ROW_POOL], index < p->count ? index : -1);
+		row_bind(p, &p->rows[index % p->pool], index < p->count ? index : -1);
 	}
 
 	// row_bind() is a no-op when a row's index has not moved, so a row whose
@@ -2004,7 +2140,7 @@ static void rebind_all_panels(void) {
 		if (!p->rows[0].button || !p->list) {
 			continue;
 		}
-		for (int r = 0; r < ROW_POOL; r++) {
+		for (int r = 0; r < p->pool_cap; r++) {
 			p->rows[r].index = -1;
 		}
 		window_update(p);
@@ -2027,7 +2163,7 @@ void medialist_set_quality_badges(bool on) {
 	if (!panel_tracks.rows[0].button) {
 		return;
 	}
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < panel_tracks.pool_cap; i++) {
 		panel_tracks.rows[i].index = -1;
 	}
 	window_update(&panel_tracks);
@@ -2086,7 +2222,7 @@ static void model_remove(panel_t *p, int index) {
 
 	// Every pooled row now stands for a different entry, so none of them may
 	// keep the artwork or the index it had.
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		row_drop_thumb(p, &p->rows[i]);
 		p->rows[i].index = -2;
 	}
@@ -2615,7 +2751,7 @@ static void row_clicked_cb(lv_event_t *e) {
 
 	// Which pool row was hit.
 	int index = -1;
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool; i++) {
 		if (p->rows[i].button == button) {
 			index = p->rows[i].index;
 			break;
@@ -2814,7 +2950,7 @@ static int index_under(const panel_t *p, lv_coord_t y) {
 // Marks the row being carried, so the user can see which one they have. Runs
 // over the pool because the row for an index moves as the list scrolls.
 static void drag_mark_rows(panel_t *p) {
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		bool carried = drag_panel == p && p->rows[i].index >= 0 && p->rows[i].index == drag_from;
 		lv_obj_set_style_border_width(p->rows[i].button, carried ? 2 : 0, 0);
 		if (carried) {
@@ -2840,7 +2976,7 @@ static void drag_end(void) {
 		return;
 	}
 
-	if (!library_playlist_move(p->playlist, from, to)) {
+	if (!playlists_move(p->playlist, from, to)) {
 		toast_error("medialist_reorder_failed");
 		return;
 	}
@@ -2850,7 +2986,7 @@ static void drag_end(void) {
 	// stale by definition. Forgetting the pool's indices as well is what makes
 	// every row rebind: the ids under them have moved, and a row whose index
 	// has not changed would otherwise keep the name it had.
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		p->rows[i].index = -1;
 	}
 	window_update(p);
@@ -2882,7 +3018,7 @@ static void grip_cb(lv_event_t *e) {
 		lv_obj_t *button = lv_event_get_current_target(e);
 		drag_panel = p;
 		drag_from = -1;
-		for (int i = 0; i < ROW_POOL; i++) {
+		for (int i = 0; i < p->pool; i++) {
 			if (p->rows[i].menu_btn == button) {
 				drag_from = p->rows[i].index;
 				break;
@@ -2947,7 +3083,7 @@ static void reorder_clicked_cb(lv_event_t *e) {
 	}
 
 	reorder_icon_paint(p);
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		row_apply_reorder_look(p, &p->rows[i]);
 	}
 }
@@ -2962,7 +3098,7 @@ static void reorder_stop(panel_t *p) {
 	p->reordering = false;
 	p->reorder_moved = false;
 	reorder_icon_paint(p);
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		row_apply_reorder_look(p, &p->rows[i]);
 	}
 }
@@ -2974,7 +3110,7 @@ static void reorder_stop(panel_t *p) {
 // asks for them again (screen_loaded_cb), and what was finished meanwhile is
 // in the thumbnail cache by then.
 static void panel_abandon_thumbs(panel_t *p) {
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		row_t *row = &p->rows[i];
 		if (row->thumb_requested && !row->thumb_settled) {
 			coverloader_release(row_slot(p, row));
@@ -2984,9 +3120,19 @@ static void panel_abandon_thumbs(panel_t *p) {
 }
 
 static void screen_unloaded_cb(lv_event_t *e) {
-	reorder_stop(lv_event_get_user_data(e));
-	selection_stop(lv_event_get_user_data(e));
-	panel_abandon_thumbs(lv_event_get_user_data(e));
+	panel_t *p = lv_event_get_user_data(e);
+	reorder_stop(p);
+	selection_stop(p);
+	if (p->grid) {
+		// A grid's covers are up to a megabyte, so they do not stay decoded
+		// behind the page opened from it. The rows keep their places; coming
+		// back asks for the covers again, from the thumbnail cache.
+		for (int i = 0; i < p->pool_cap; i++) {
+			row_drop_thumb(p, &p->rows[i]);
+		}
+	} else {
+		panel_abandon_thumbs(p);
+	}
 }
 
 // Set while a list is reopened under a new ordering: it comes back at the top,
@@ -3570,7 +3716,7 @@ static void menu_btn_cb(lv_event_t *e) {
 	lv_obj_t *button = lv_event_get_current_target(e);
 
 	int index = -1;
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool; i++) {
 		if (p->rows[i].menu_btn == button) {
 			index = p->rows[i].index;
 			break;
@@ -3605,7 +3751,10 @@ static void menu_btn_cb(lv_event_t *e) {
 	// Inside a playlist the useful action is the opposite one: this list is
 	// where the track already is, so offering to file it somewhere else while
 	// looking at it would be the wrong way round.
-	if (p->playlist[0]) {
+	// Neither over the card folder's playlists, which are read only.
+	if (playlists_card_folder_mode()) {
+		// nothing
+	} else if (p->playlist[0]) {
 		items[n++] = (popover_item_t){"medialist_remove_from_playlist", menu_playlist_remove_action, NULL};
 	} else {
 		items[n++] = (popover_item_t){"add_to_playlist", menu_playlist_action, NULL};
@@ -3674,10 +3823,295 @@ static bool pull_can_start(void *user, const lv_point_t *at) {
 	return p->ix && !p->from_paths && !p->selecting && !p->reordering && !drag_panel;
 }
 
-static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_base) {
+static void row_build(panel_t *p, row_t *row) {
+	int width = p->cfg->screen_width - 2 * p->cfg->padding;
+	bool is_tracks = p->is_tracks;
+
+	row->button = lv_btn_create(p->body);
+	lv_obj_set_size(row->button, width, ROW_HEIGHT);
+	lv_obj_set_x(row->button, 0);
+	lv_obj_add_style(row->button, &theme_style_card, 0);
+	lv_obj_add_style(row->button, &style_row, 0);
+	theme_set_radius(row->button, ROW_RADIUS, 0);
+	lv_obj_add_style(row->button, &theme_style_card_pressed, LV_STATE_PRESSED);
+	lv_obj_set_hidden(row->button, true);
+	lv_obj_set_event_bubble(row->button, true); // so the player sheet can be dragged in
+	lv_obj_add_event_cb(row->button, row_clicked_cb, LV_EVENT_CLICKED, p);
+	lv_obj_add_event_cb(row->button, row_long_pressed_cb, LV_EVENT_LONG_PRESSED, p);
+
+	lv_obj_set_flex_flow(row->button, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(row->button, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+	row->icon = lv_image_create(row->button);
+	lv_obj_set_size(row->icon, THUMB_SIZE, THUMB_SIZE);
+	lv_image_set_inner_align(row->icon, LV_IMAGE_ALIGN_CENTER);
+
+	// Beside the icon, and only one of the two showing at a time: an
+	// album's track numbers in the head layout, the cover everywhere
+	// else.
+	row->number = NULL;
+	if (is_tracks) {
+		row->number = lv_label_create(row->button);
+		lv_label_set_text(row->number, "");
+		lv_obj_set_width(row->number, TRACKNO_WIDTH);
+		lv_obj_set_style_text_align(row->number, LV_TEXT_ALIGN_CENTER, 0);
+		lv_obj_add_style(row->number, &theme_style_text_dim, 0);
+		lv_obj_set_style_text_font(row->number, &font_ui_24, 0);
+		lv_obj_set_clickable(row->number, false);
+		lv_obj_set_hidden(row->number, true);
+	}
+
+	// The title, and under it the quality badge and the artist. A column
+	// rather than the label alone: with those in the row itself they would
+	// sit beside the title and eat the width the title needs.
+	row->text = lv_obj_create(row->button);
+	lv_obj_remove_style_all(row->text);
+	lv_obj_set_flex_grow(row->text, 1);
+	lv_obj_set_height(row->text, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(row->text, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(row->text, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+	lv_obj_set_style_pad_row(row->text, QUALITY_GAP, 0);
+	lv_obj_set_scrollable(row->text, false);
+	lv_obj_set_clickable(row->text, false);
+	lv_obj_set_event_bubble(row->text, true);
+
+	row->label = lv_label_create(row->text);
+	lv_label_set_long_mode(row->label, LV_LABEL_LONG_DOT);
+	lv_obj_set_width(row->label, LV_PCT(100));
+	// One line, always. LV_LABEL_LONG_DOT wraps before it truncates, and a
+	// title on two lines pushes the badge under it out of the row.
+	lv_obj_set_height(row->label, lv_font_get_line_height(&font_ui_24));
+	lv_obj_add_style(row->label, &theme_style_text, 0);
+	lv_obj_set_style_text_font(row->label, &font_ui_24, 0);
+
+	row->detail = lv_obj_create(row->text);
+	lv_obj_remove_style_all(row->detail);
+	lv_obj_set_size(row->detail, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(row->detail, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(row->detail, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(row->detail, 8, 0);
+	lv_obj_set_scrollable(row->detail, false);
+	lv_obj_set_clickable(row->detail, false);
+	lv_obj_set_event_bubble(row->detail, true);
+	lv_obj_set_hidden(row->detail, true);
+
+	// Only track rows have a quality to show: an album or an artist is not
+	// one recording.
+	row->quality = NULL;
+	if (is_tracks) {
+		row->quality = lv_image_create(row->detail);
+		lv_obj_set_hidden(row->quality, true);
+		lv_obj_set_clickable(row->quality, false);
+	}
+
+	// One line like the title, cut with dots, in the quieter colour.
+	row->artist = lv_label_create(row->detail);
+	lv_label_set_text(row->artist, "");
+	lv_label_set_long_mode(row->artist, LV_LABEL_LONG_DOT);
+	lv_obj_set_flex_grow(row->artist, 1);
+	lv_obj_set_height(row->artist, lv_font_get_line_height(&font_ui_20));
+	lv_obj_add_style(row->artist, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(row->artist, &font_ui_20, 0);
+	lv_obj_set_hidden(row->artist, true);
+
+	// Out of the flex layout on purpose: it sits in the row's own left
+	// padding, so adding it moves nothing. Hidden until a row it belongs
+	// to is bound.
+	row->playmark = lv_obj_create(row->button);
+	lv_obj_set_ignore_layout(row->playmark, true);
+	lv_obj_set_size(row->playmark, PLAYMARK_WIDTH, PLAYMARK_HEIGHT);
+	lv_obj_align(row->playmark, LV_ALIGN_LEFT_MID, PLAYMARK_INSET - ROW_PAD, 0);
+	lv_obj_add_style(row->playmark, &theme_style_accent_bg, 0);
+	theme_set_radius(row->playmark, LV_RADIUS_CIRCLE, 0);
+	lv_obj_set_style_border_width(row->playmark, 0, 0);
+	lv_obj_set_style_shadow_width(row->playmark, 0, 0);
+	lv_obj_set_style_pad_all(row->playmark, 0, 0);
+	lv_obj_set_scrollable(row->playmark, false);
+	lv_obj_set_clickable(row->playmark, false);
+	lv_obj_set_hidden(row->playmark, true);
+
+	// Only a track has a length; an album row would need the sum, and that
+	// is a different question (#13). Created after the text, which grows,
+	// so it sits against the menu and the title is cut before it.
+	row->duration = NULL;
+	if (is_tracks) {
+		row->duration = lv_label_create(row->button);
+		lv_label_set_text(row->duration, "");
+		lv_obj_add_style(row->duration, &theme_style_text_dim, 0);
+		lv_obj_set_style_text_font(row->duration, &font_ui_20, 0);
+		lv_obj_set_clickable(row->duration, false);
+		lv_obj_set_hidden(row->duration, true);
+	}
+
+	row->menu_btn = NULL;
+	row->chevron = NULL;
+	if (!is_tracks) {
+		// Name rows (album, artist, genre...) open another list: say so
+		// with the chevron, like every other page-opening row.
+		row->chevron = lv_image_create(row->button);
+		lv_image_set_src(row->chevron, &icon_chevron_right);
+		lv_obj_add_style(row->chevron, &theme_style_icon, 0);
+		lv_obj_set_style_image_opa(row->chevron, LV_OPA_60, 0);
+	}
+	if (is_tracks) {
+		// The per-track menu, riding the right edge of the row.
+		row->menu_btn = lv_btn_create(row->button);
+		lv_obj_set_size(row->menu_btn, 44, 44);
+		lv_obj_set_style_bg_opa(row->menu_btn, LV_OPA_TRANSP, 0);
+		lv_obj_set_style_border_width(row->menu_btn, 0, 0);
+		lv_obj_set_style_shadow_width(row->menu_btn, 0, 0);
+		lv_obj_set_style_pad_all(row->menu_btn, 0, 0);
+		lv_obj_add_event_cb(row->menu_btn, menu_btn_cb, LV_EVENT_CLICKED, p);
+
+		// The same button is the drag handle while the list is being
+		// reordered. grip_cb returns at once outside that mode, so the
+		// ellipsis is an ordinary button there.
+		lv_obj_add_event_cb(row->menu_btn, grip_cb, LV_EVENT_PRESSED, p);
+		lv_obj_add_event_cb(row->menu_btn, grip_cb, LV_EVENT_PRESSING, p);
+		lv_obj_add_event_cb(row->menu_btn, grip_cb, LV_EVENT_RELEASED, p);
+		lv_obj_add_event_cb(row->menu_btn, grip_cb, LV_EVENT_PRESS_LOST, p);
+
+		lv_obj_t *dots = lv_image_create(row->menu_btn);
+		lv_image_set_src(dots, &icon_ellipsis_vertical);
+		lv_obj_add_style(dots, &theme_style_icon, 0);
+		lv_obj_set_style_image_recolor_opa(dots, LV_OPA_COVER, 0);
+		lv_obj_center(dots);
+	}
+
+	// The tick of a chosen row, in the place of the ellipsis or the
+	// chevron while the list is in selection mode.
+	row->check = lv_image_create(row->button);
+	lv_image_set_src(row->check, &icon_check);
+	lv_obj_add_style(row->check, &theme_style_icon, 0);
+	lv_obj_set_style_image_recolor_opa(row->check, LV_OPA_COVER, 0);
+	lv_obj_set_clickable(row->check, false);
+	lv_obj_set_hidden(row->check, true);
+
+	row->index = -1;
+	row->has_thumb = false;
+	row->thumb_requested = false;
+	row->thumb_settled = false;
+}
+
+// The rows a grid of three or four columns adds past ROW_POOL, built the first
+// time one is laid out: with the grid off, or at two columns, they never are.
+// The window goes with the shorter pool it was bought for, and window_cover()
+// buys one long enough for the new one.
+static void pool_grow(panel_t *p) {
+	for (int i = p->pool_cap; i < p->pool_max; i++) {
+		row_build(p, &p->rows[i]);
+	}
+	p->pool_cap = p->pool_max;
+}
+
+static void panel_apply_shape(panel_t *p, bool grid) {
+	int width = p->cfg->screen_width - 2 * p->cfg->padding;
+	medialist_grid_t g;
+	medialist_grid_layout(width, &g);
+	int cols = grid ? g.columns : 0;
+	if (p->grid == grid && p->grid_tile_w > 0 && p->grid_cols == cols) {
+		return;
+	}
+	p->grid = grid;
+	p->grid_cols = cols;
+	p->grid_cover = g.cover;
+	p->grid_tile_w = g.tile_w;
+	p->grid_tile_h = g.cover;
+
+	// The lines a screen can touch, a part of one at each end, and the line
+	// kept above (window_update): never fewer than a list's rows.
+	int pool = ROW_POOL;
+	if (grid) {
+		int view_h = p->cfg->screen_height - settingsrow_content_top(p->cfg);
+		pool = (view_h / (p->grid_tile_h + GRID_GAP) + 3) * cols;
+		if (pool < ROW_POOL) {
+			pool = ROW_POOL;
+		}
+		if (pool > p->pool_max) {
+			pool = p->pool_max;
+		}
+		if (pool > p->pool_cap) {
+			pool_grow(p);
+		}
+	}
+	// Rows the smaller pool leaves out are let go of and hidden: nothing binds
+	// them any more.
+	for (int i = pool; i < p->pool; i++) {
+		row_drop_thumb(p, &p->rows[i]);
+		p->rows[i].index = -1;
+		lv_obj_set_hidden(p->rows[i].button, true);
+	}
+	p->pool = pool;
+
+	const lv_font_t *name_font = grid ? g.name_font : &font_ui_24;
+	const lv_font_t *detail_font = grid ? g.detail_font : &font_ui_20;
+	for (int i = 0; i < p->pool_cap; i++) {
+		row_t *row = &p->rows[i];
+		lv_obj_set_style_text_font(row->label, name_font, 0);
+		lv_obj_set_height(row->label, lv_font_get_line_height(name_font));
+		lv_obj_set_style_text_font(row->artist, detail_font, 0);
+		lv_obj_set_height(row->artist, lv_font_get_line_height(detail_font));
+		if (grid) {
+			int pad = (g.tile_w - g.cover) / 2;
+			lv_obj_set_size(row->button, g.tile_w, p->grid_tile_h);
+			lv_obj_set_style_bg_opa(row->button, LV_OPA_TRANSP, 0);
+			lv_obj_set_style_bg_opa(row->button, LV_OPA_TRANSP, LV_STATE_PRESSED);
+			lv_obj_set_style_pad_all(row->button, 0, 0);
+			lv_obj_set_style_pad_row(row->button, 0, 0);
+			lv_obj_set_flex_flow(row->button, LV_FLEX_FLOW_COLUMN);
+			lv_obj_set_flex_align(row->button, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+			lv_obj_set_size(row->icon, g.cover, g.cover);
+			lv_obj_set_flex_grow(row->text, 0);
+			lv_obj_set_width(row->text, LV_PCT(100));
+			lv_obj_set_hidden(row->text, true);
+			if (row->chevron) {
+				lv_obj_set_hidden(row->chevron, true);
+			}
+			// Over the cover's top right corner, where a tick reads on any sleeve
+			// with the card's colour behind it.
+			lv_obj_set_ignore_layout(row->check, true);
+			lv_obj_align(row->check, LV_ALIGN_TOP_RIGHT, -(pad + 6), 6);
+			lv_obj_add_style(row->check, &theme_style_card, 0);
+			lv_obj_set_style_radius(row->check, LV_RADIUS_CIRCLE, 0);
+			// A bar along the bottom instead of the left edge.
+			lv_obj_set_size(row->playmark, PLAYMARK_HEIGHT, PLAYMARK_WIDTH);
+			lv_obj_align(row->playmark, LV_ALIGN_BOTTOM_MID, 0, 0);
+		} else {
+			lv_obj_set_size(row->button, width, ROW_HEIGHT);
+			lv_obj_set_x(row->button, 0);
+			lv_obj_remove_local_style_prop(row->button, LV_STYLE_PAD_TOP, 0);
+			lv_obj_remove_local_style_prop(row->button, LV_STYLE_PAD_BOTTOM, 0);
+			lv_obj_remove_local_style_prop(row->button, LV_STYLE_PAD_LEFT, 0);
+			lv_obj_remove_local_style_prop(row->button, LV_STYLE_PAD_RIGHT, 0);
+			lv_obj_remove_local_style_prop(row->button, LV_STYLE_PAD_ROW, 0);
+			lv_obj_remove_local_style_prop(row->button, LV_STYLE_BG_OPA, 0);
+			lv_obj_remove_local_style_prop(row->button, LV_STYLE_BG_OPA, LV_STATE_PRESSED);
+			lv_obj_set_flex_flow(row->button, LV_FLEX_FLOW_ROW);
+			lv_obj_set_flex_align(row->button, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+			lv_obj_set_size(row->icon, THUMB_SIZE, THUMB_SIZE);
+			lv_obj_set_flex_grow(row->text, 1);
+			lv_obj_set_width(row->text, LV_SIZE_CONTENT);
+			lv_obj_set_hidden(row->text, false);
+			if (row->chevron) {
+				lv_obj_set_hidden(row->chevron, false);
+			}
+			lv_obj_set_ignore_layout(row->check, false);
+			lv_obj_remove_style(row->check, &theme_style_card, 0);
+			lv_obj_remove_local_style_prop(row->check, LV_STYLE_RADIUS, 0);
+			lv_obj_set_size(row->playmark, PLAYMARK_WIDTH, PLAYMARK_HEIGHT);
+			lv_obj_align(row->playmark, LV_ALIGN_LEFT_MID, PLAYMARK_INSET - ROW_PAD, 0);
+		}
+	}
+}
+
+static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_base, int slot_ext_base) {
 	p->cfg = cfg;
 	p->is_tracks = is_tracks;
 	p->slot_base = slot_base;
+	p->slot_ext_base = slot_ext_base;
+	// The rows past ROW_POOL wait for a grid of three or four (pool_grow).
+	p->pool_cap = ROW_POOL;
+	p->pool = ROW_POOL;
 	p->window_first = -1;
 
 	lv_obj_add_style(p->screen, &theme_style_screen, 0);
@@ -3854,172 +4288,7 @@ static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_
 	lv_obj_set_hidden(p->empty, true);
 
 	for (int i = 0; i < ROW_POOL; i++) {
-		row_t *row = &p->rows[i];
-
-		row->button = lv_btn_create(p->body);
-		lv_obj_set_size(row->button, width, ROW_HEIGHT);
-		lv_obj_set_x(row->button, 0);
-		lv_obj_add_style(row->button, &theme_style_card, 0);
-		lv_obj_add_style(row->button, &style_row, 0);
-		theme_set_radius(row->button, ROW_RADIUS, 0);
-		lv_obj_add_style(row->button, &theme_style_card_pressed, LV_STATE_PRESSED);
-		lv_obj_set_hidden(row->button, true);
-		lv_obj_set_event_bubble(row->button, true); // so the player sheet can be dragged in
-		lv_obj_add_event_cb(row->button, row_clicked_cb, LV_EVENT_CLICKED, p);
-		lv_obj_add_event_cb(row->button, row_long_pressed_cb, LV_EVENT_LONG_PRESSED, p);
-
-		lv_obj_set_flex_flow(row->button, LV_FLEX_FLOW_ROW);
-		lv_obj_set_flex_align(row->button, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-		row->icon = lv_image_create(row->button);
-		lv_obj_set_size(row->icon, THUMB_SIZE, THUMB_SIZE);
-		lv_image_set_inner_align(row->icon, LV_IMAGE_ALIGN_CENTER);
-
-		// Beside the icon, and only one of the two showing at a time: an
-		// album's track numbers in the head layout, the cover everywhere
-		// else.
-		row->number = NULL;
-		if (is_tracks) {
-			row->number = lv_label_create(row->button);
-			lv_label_set_text(row->number, "");
-			lv_obj_set_width(row->number, TRACKNO_WIDTH);
-			lv_obj_set_style_text_align(row->number, LV_TEXT_ALIGN_CENTER, 0);
-			lv_obj_add_style(row->number, &theme_style_text_dim, 0);
-			lv_obj_set_style_text_font(row->number, &font_ui_24, 0);
-			lv_obj_set_clickable(row->number, false);
-			lv_obj_set_hidden(row->number, true);
-		}
-
-		// The title, and under it the quality badge and the artist. A column
-		// rather than the label alone: with those in the row itself they would
-		// sit beside the title and eat the width the title needs.
-		row->text = lv_obj_create(row->button);
-		lv_obj_remove_style_all(row->text);
-		lv_obj_set_flex_grow(row->text, 1);
-		lv_obj_set_height(row->text, LV_SIZE_CONTENT);
-		lv_obj_set_flex_flow(row->text, LV_FLEX_FLOW_COLUMN);
-		lv_obj_set_flex_align(row->text, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-		lv_obj_set_style_pad_row(row->text, QUALITY_GAP, 0);
-		lv_obj_set_scrollable(row->text, false);
-		lv_obj_set_clickable(row->text, false);
-		lv_obj_set_event_bubble(row->text, true);
-
-		row->label = lv_label_create(row->text);
-		lv_label_set_long_mode(row->label, LV_LABEL_LONG_DOT);
-		lv_obj_set_width(row->label, LV_PCT(100));
-		// One line, always. LV_LABEL_LONG_DOT wraps before it truncates, and a
-		// title on two lines pushes the badge under it out of the row.
-		lv_obj_set_height(row->label, lv_font_get_line_height(&font_ui_24));
-		lv_obj_add_style(row->label, &theme_style_text, 0);
-		lv_obj_set_style_text_font(row->label, &font_ui_24, 0);
-
-		row->detail = lv_obj_create(row->text);
-		lv_obj_remove_style_all(row->detail);
-		lv_obj_set_size(row->detail, LV_PCT(100), LV_SIZE_CONTENT);
-		lv_obj_set_flex_flow(row->detail, LV_FLEX_FLOW_ROW);
-		lv_obj_set_flex_align(row->detail, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-		lv_obj_set_style_pad_column(row->detail, 8, 0);
-		lv_obj_set_scrollable(row->detail, false);
-		lv_obj_set_clickable(row->detail, false);
-		lv_obj_set_event_bubble(row->detail, true);
-		lv_obj_set_hidden(row->detail, true);
-
-		// Only track rows have a quality to show: an album or an artist is not
-		// one recording.
-		row->quality = NULL;
-		if (is_tracks) {
-			row->quality = lv_image_create(row->detail);
-			lv_obj_set_hidden(row->quality, true);
-			lv_obj_set_clickable(row->quality, false);
-		}
-
-		// One line like the title, cut with dots, in the quieter colour.
-		row->artist = lv_label_create(row->detail);
-		lv_label_set_text(row->artist, "");
-		lv_label_set_long_mode(row->artist, LV_LABEL_LONG_DOT);
-		lv_obj_set_flex_grow(row->artist, 1);
-		lv_obj_set_height(row->artist, lv_font_get_line_height(&font_ui_20));
-		lv_obj_add_style(row->artist, &theme_style_text_dim, 0);
-		lv_obj_set_style_text_font(row->artist, &font_ui_20, 0);
-		lv_obj_set_hidden(row->artist, true);
-
-		// Out of the flex layout on purpose: it sits in the row's own left
-		// padding, so adding it moves nothing. Hidden until a row it belongs
-		// to is bound.
-		row->playmark = lv_obj_create(row->button);
-		lv_obj_set_ignore_layout(row->playmark, true);
-		lv_obj_set_size(row->playmark, PLAYMARK_WIDTH, PLAYMARK_HEIGHT);
-		lv_obj_align(row->playmark, LV_ALIGN_LEFT_MID, PLAYMARK_INSET - ROW_PAD, 0);
-		lv_obj_add_style(row->playmark, &theme_style_accent_bg, 0);
-		theme_set_radius(row->playmark, LV_RADIUS_CIRCLE, 0);
-		lv_obj_set_style_border_width(row->playmark, 0, 0);
-		lv_obj_set_style_shadow_width(row->playmark, 0, 0);
-		lv_obj_set_style_pad_all(row->playmark, 0, 0);
-		lv_obj_set_scrollable(row->playmark, false);
-		lv_obj_set_clickable(row->playmark, false);
-		lv_obj_set_hidden(row->playmark, true);
-
-		// Only a track has a length; an album row would need the sum, and that
-		// is a different question (#13). Created after the text, which grows,
-		// so it sits against the menu and the title is cut before it.
-		row->duration = NULL;
-		if (is_tracks) {
-			row->duration = lv_label_create(row->button);
-			lv_label_set_text(row->duration, "");
-			lv_obj_add_style(row->duration, &theme_style_text_dim, 0);
-			lv_obj_set_style_text_font(row->duration, &font_ui_20, 0);
-			lv_obj_set_clickable(row->duration, false);
-			lv_obj_set_hidden(row->duration, true);
-		}
-
-		row->menu_btn = NULL;
-		row->chevron = NULL;
-		if (!is_tracks) {
-			// Name rows (album, artist, genre...) open another list: say so
-			// with the chevron, like every other page-opening row.
-			row->chevron = lv_image_create(row->button);
-			lv_image_set_src(row->chevron, &icon_chevron_right);
-			lv_obj_add_style(row->chevron, &theme_style_icon, 0);
-			lv_obj_set_style_image_opa(row->chevron, LV_OPA_60, 0);
-		}
-		if (is_tracks) {
-			// The per-track menu, riding the right edge of the row.
-			row->menu_btn = lv_btn_create(row->button);
-			lv_obj_set_size(row->menu_btn, 44, 44);
-			lv_obj_set_style_bg_opa(row->menu_btn, LV_OPA_TRANSP, 0);
-			lv_obj_set_style_border_width(row->menu_btn, 0, 0);
-			lv_obj_set_style_shadow_width(row->menu_btn, 0, 0);
-			lv_obj_set_style_pad_all(row->menu_btn, 0, 0);
-			lv_obj_add_event_cb(row->menu_btn, menu_btn_cb, LV_EVENT_CLICKED, p);
-
-			// The same button is the drag handle while the list is being
-			// reordered. grip_cb returns at once outside that mode, so the
-			// ellipsis is an ordinary button there.
-			lv_obj_add_event_cb(row->menu_btn, grip_cb, LV_EVENT_PRESSED, p);
-			lv_obj_add_event_cb(row->menu_btn, grip_cb, LV_EVENT_PRESSING, p);
-			lv_obj_add_event_cb(row->menu_btn, grip_cb, LV_EVENT_RELEASED, p);
-			lv_obj_add_event_cb(row->menu_btn, grip_cb, LV_EVENT_PRESS_LOST, p);
-
-			lv_obj_t *dots = lv_image_create(row->menu_btn);
-			lv_image_set_src(dots, &icon_ellipsis_vertical);
-			lv_obj_add_style(dots, &theme_style_icon, 0);
-			lv_obj_set_style_image_recolor_opa(dots, LV_OPA_COVER, 0);
-			lv_obj_center(dots);
-		}
-
-		// The tick of a chosen row, in the place of the ellipsis or the
-		// chevron while the list is in selection mode.
-		row->check = lv_image_create(row->button);
-		lv_image_set_src(row->check, &icon_check);
-		lv_obj_add_style(row->check, &theme_style_icon, 0);
-		lv_obj_set_style_image_recolor_opa(row->check, LV_OPA_COVER, 0);
-		lv_obj_set_clickable(row->check, false);
-		lv_obj_set_hidden(row->check, true);
-
-		row->index = -1;
-		row->has_thumb = false;
-		row->thumb_requested = false;
-		row->thumb_settled = false;
+		row_build(p, &p->rows[i]);
 	}
 
 	// Walking off the page leaves the mode. Otherwise the panel comes back to
@@ -4269,7 +4538,7 @@ static void page_paint(panel_t *p) {
 	local_color(p->head_bar, LV_STYLE_BG_COLOR, 0, t, p->tint_bg);
 	local_color(p->title_label, LV_STYLE_TEXT_COLOR, 0, t, p->tint_ink);
 
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		row_t *row = &p->rows[i];
 		local_color(row->button, LV_STYLE_BG_COLOR, 0, t, p->tint_card);
 		local_color(row->button, LV_STYLE_BG_COLOR, LV_STATE_PRESSED, t, p->tint_pressed);
@@ -4720,7 +4989,7 @@ static void album_extras_build(panel_t *p) {
 	// track numbers: they land at the top, over the cover. row_bind() leaves a
 	// row whose index has not changed where it is, so every row is bound again
 	// now that the head and the discs are known.
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		p->rows[i].index = -2;
 	}
 }
@@ -4745,7 +5014,7 @@ void medialist_set_album_head(bool on) {
 	if (!p->rows[0].button || !panel_is_album(p) || !p->ix) {
 		return;
 	}
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		row_drop_thumb(p, &p->rows[i]);
 		p->rows[i].index = -2;
 	}
@@ -4759,6 +5028,79 @@ void medialist_set_album_head(bool on) {
 	lv_obj_scroll_to_y(p->list, 0, LV_ANIM_OFF);
 	p->saved_scroll = 0;
 	window_update(p);
+}
+
+// A list of albums or artists left open behind the settings is laid out again,
+// from the top, so going back to it shows the change. `refit` lays a grid out
+// again even when nothing about it was switched: Large text changed the height
+// of a tile.
+static void panels_reshape(bool refit) {
+	panel_t *const panels[] = {&panel_names, &panel_artist_albums};
+	for (size_t i = 0; i < sizeof(panels) / sizeof(panels[0]); i++) {
+		panel_t *p = panels[i];
+		bool grid = panel_wants_grid(p);
+		bool same = p->grid == grid && (!grid || p->grid_cols == grid_columns);
+		if (!p->rows[0].button || (same && !(refit && grid))) {
+			continue;
+		}
+		for (int r = 0; r < p->pool_cap; r++) {
+			row_drop_thumb(p, &p->rows[r]);
+			p->rows[r].index = -2;
+		}
+		p->grid_tile_w = 0; // measured again, with the fonts as they are now
+		panel_apply_shape(p, grid);
+		// The artists' rows are read again, with or without a track for a cover.
+		p->window_first = -1;
+		p->window_count = 0;
+		lv_obj_set_height(p->body, body_height(p));
+		lv_obj_scroll_to_y(p->list, 0, LV_ANIM_OFF);
+		p->saved_scroll = 0;
+		// Off screen the rows are filled when the list comes back
+		// (screen_loaded_cb), not now.
+		if (lv_screen_active() == p->screen) {
+			window_update(p);
+		}
+	}
+}
+
+static void grid_fonts_changed(void) { panels_reshape(true); }
+
+bool medialist_album_grid(void) {
+	load_view_settings();
+	return (grid_view & MEDIALIST_GRID_ALBUMS) != 0;
+}
+
+int medialist_grid_view(void) {
+	load_view_settings();
+	return grid_view;
+}
+
+void medialist_set_grid_view(int view) {
+	load_view_settings();
+	view &= MEDIALIST_GRID_BOTH;
+	if (grid_view == view) {
+		return;
+	}
+	grid_view = view;
+	config_set_int("library", "grid_view", view);
+	config_save();
+	panels_reshape(false);
+}
+
+int medialist_grid_columns(void) {
+	load_view_settings();
+	return grid_columns;
+}
+
+void medialist_set_grid_columns(int columns) {
+	load_view_settings();
+	if (columns < 2 || columns > 4 || columns == grid_columns) {
+		return;
+	}
+	grid_columns = columns;
+	config_set_int("library", "grid_columns", columns);
+	config_save();
+	panels_reshape(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -5014,7 +5356,8 @@ void medialist_open(const char *title, library_list_t kind, library_filter_t fil
 	// A playlist is the only list whose order belongs to the user. Every other
 	// one comes back from the database in an order the database decides, and
 	// dragging a row in it would have nowhere to be written down.
-	bool want_reorder = kind == LIBRARY_LIST_PLAYLIST;
+	// Not the card folder's, which are read only.
+	bool want_reorder = kind == LIBRARY_LIST_PLAYLIST && !playlists_card_folder_mode();
 
 	// Whatever this panel was showing before, it is not showing it now.
 	reorder_stop(p);
@@ -5053,10 +5396,11 @@ void medialist_open(const char *title, library_list_t kind, library_filter_t fil
 
 	// Every pool row lets go of its artwork *before* the entries under it are
 	// freed and reloaded.
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		row_drop_thumb(p, &p->rows[i]);
 		p->rows[i].index = -2; // force a rebind (indices may look unchanged)
 	}
+	panel_apply_shape(p, panel_wants_grid(p));
 
 	model_clear(p);
 	library_order_t order = LIBRARY_ORDER_DEFAULT;
@@ -5121,7 +5465,7 @@ void medialist_open(const char *title, library_list_t kind, library_filter_t fil
 	if (current >= 0) {
 		// In the middle of the screen rather than at the top, so the rows
 		// around it show where in the list it is.
-		target_scroll = row_y(p, current) - (view_height - ROW_HEIGHT) / 2;
+		target_scroll = row_y(p, current) - (view_height - row_height(p)) / 2;
 		if (target_scroll < 0) {
 			target_scroll = 0;
 		}
@@ -5177,10 +5521,11 @@ void medialist_open_paths(const char *title, const char *const *paths, const cha
 	p->corner_slots = 1;
 	settingsrow_title_corner_slots(p->title_label, p->cfg, 1);
 
-	for (int i = 0; i < ROW_POOL; i++) {
+	for (int i = 0; i < p->pool_cap; i++) {
 		row_drop_thumb(p, &p->rows[i]);
 		p->rows[i].index = -2;
 	}
+	panel_apply_shape(p, false);
 
 	model_clear(p);
 	load_ctx_t ctx = {.panel = p, .capacity = 0};
@@ -5253,9 +5598,9 @@ void medialist_init(gui_config_t *cfg) {
 	panel_tracks.screen = medialist_tracks_screen;
 	panel_artist_albums.screen = medialist_albums_screen;
 
-	build_panel(&panel_names, cfg, false, SLOT_BASE_NAMES);
-	build_panel(&panel_tracks, cfg, true, SLOT_BASE_TRACKS);
-	build_panel(&panel_artist_albums, cfg, false, SLOT_BASE_ARTIST_ALBUMS);
+	build_panel(&panel_names, cfg, false, SLOT_BASE_NAMES, SLOT_EXT_NAMES);
+	build_panel(&panel_tracks, cfg, true, SLOT_BASE_TRACKS, -1);
+	build_panel(&panel_artist_albums, cfg, false, SLOT_BASE_ARTIST_ALBUMS, SLOT_EXT_ARTIST_ALBUMS);
 
 	panel_t *const panels[] = {&panel_names, &panel_tracks, &panel_artist_albums};
 	for (size_t i = 0; i < sizeof(panels) / sizeof(panels[0]); i++) {
@@ -5281,6 +5626,7 @@ void medialist_init(gui_config_t *cfg) {
 	power_pause_in_standby(index_timer);
 	theme_register_refresh(index_theme_refresh);
 	theme_register_refresh(head_theme_refresh);
+	fonts_register_change(grid_fonts_changed);
 }
 
 // ---------------------------------------------------------------------------

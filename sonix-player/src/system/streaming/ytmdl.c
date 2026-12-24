@@ -1,0 +1,862 @@
+#include "ytmdl.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "src/system/core/utils.h"
+#include "src/system/device/system.h"
+#include "src/system/net/http.h"
+#include "src/system/library/metadata.h"
+#include "src/system/streaming/ytmcache.h"
+#include "src/system/streaming/ytmtags.h"
+
+#define NAME_MAX_BYTES 120
+#define FETCH_TIMEOUT_SECS 20
+#define COVER_MAX_BYTES (4u * 1024u * 1024u)
+#define COPY_CHUNK 32768
+#define COLLECTION_PAGE 25
+#define YEAR_CACHE_MAX 32
+
+typedef enum {
+	JOB_TRACK = 0,
+	JOB_ALBUM,
+	JOB_PLAYLIST,
+} job_kind_t;
+
+typedef struct {
+	job_kind_t kind;
+	ytm_track_t track;
+	char id[YTM_ID_MAX];
+} job_t;
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static job_t jobs[YTMDL_QUEUE_MAX];
+static int q_head, q_tail, q_count;
+static bool worker_active;
+static char root_dir[512];
+static ytmdl_state_t state = YTMDL_IDLE;
+static int total_count, done_count, failed_count;
+static char current_title[YTM_TITLE_MAX];
+static char last_path[YTMDL_PATH_MAX];
+static long active_track_id;
+
+// album id -> year, so a twelve-track album costs one browse.
+static struct {
+	char id[YTM_ID_MAX];
+	int year;
+} year_cache[YEAR_CACHE_MAX];
+static int year_next;
+static pthread_mutex_t year_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void ytmdl_set_root(const char *sd_root) {
+	const char *in = sd_root && *sd_root ? sd_root : storage_sd_root();
+	pthread_mutex_lock(&lock);
+	snprintf(root_dir, sizeof(root_dir), "%s", in ? in : "");
+	pthread_mutex_unlock(&lock);
+}
+
+static void root_snapshot(char *out, size_t size) {
+	pthread_mutex_lock(&lock);
+	snprintf(out, size, "%s", root_dir);
+	pthread_mutex_unlock(&lock);
+}
+
+// ---------------------------------------------------------------------------
+// sanitising and paths
+// ---------------------------------------------------------------------------
+
+static size_t utf8_len(const unsigned char *p) {
+	unsigned char c = p[0];
+	size_t len;
+	if (c < 0x80) {
+		return 1;
+	}
+	if ((c & 0xE0) == 0xC0) {
+		len = 2;
+	} else if ((c & 0xF0) == 0xE0) {
+		len = 3;
+	} else if ((c & 0xF8) == 0xF0) {
+		len = 4;
+	} else {
+		return 1;
+	}
+	for (size_t i = 1; i < len; i++) {
+		if ((p[i] & 0xC0) != 0x80) {
+			return 1;
+		}
+	}
+	return len;
+}
+
+void ytmdl_sanitize(const char *src, const char *fallback, char *out, size_t size) {
+	if (!out || size == 0) {
+		return;
+	}
+	size_t cap = size - 1 < NAME_MAX_BYTES ? size - 1 : NAME_MAX_BYTES;
+	size_t n = 0;
+	const unsigned char *p = (const unsigned char *)(src ? src : "");
+	while (*p && n < cap) {
+		unsigned char c = *p;
+		if (c < 0x20 || c == 0x7F || strchr("\\/:*?\"<>|", c)) {
+			out[n++] = '_';
+			p++;
+			continue;
+		}
+		size_t len = utf8_len(p);
+		if (n + len > cap) {
+			break;
+		}
+		for (size_t i = 0; i < len; i++) {
+			if (!p[i]) {
+				len = i;
+				break;
+			}
+		}
+		if (len == 0) {
+			break;
+		}
+		memcpy(out + n, p, len);
+		n += len;
+		p += len;
+	}
+	out[n] = '\0';
+	while (n > 0 && (out[n - 1] == ' ' || out[n - 1] == '.')) {
+		out[--n] = '\0';
+	}
+	size_t lead = 0;
+	while (out[lead] == ' ' || out[lead] == '.') {
+		lead++;
+	}
+	if (lead) {
+		memmove(out, out + lead, n - lead + 1);
+		n -= lead;
+	}
+	if (!out[0]) {
+		snprintf(out, size, "%s", fallback ? fallback : "");
+	}
+}
+
+static bool build_track_path(const char *root, const ytm_track_t *track, int year, const char *ext, char *out,
+							 size_t size) {
+	if (!root || !root[0] || !track || !out || size == 0) {
+		return false;
+	}
+	char artist[NAME_MAX_BYTES + 1], album[NAME_MAX_BYTES + 1], title[NAME_MAX_BYTES + 1];
+	ytmdl_sanitize(track->artist, "Unknown Artist", artist, sizeof(artist));
+	ytmdl_sanitize(track->album, "Unknown Album", album, sizeof(album));
+	ytmdl_sanitize(track->title, "Unknown Title", title, sizeof(title));
+
+	char ext_clean[16];
+	size_t el = 0;
+	const char *e = ext ? ext : "";
+	while (e[el] && el < 8 && isalnum((unsigned char)e[el])) {
+		ext_clean[el] = e[el];
+		el++;
+	}
+	ext_clean[el] = '\0';
+	if (!ext_clean[0]) {
+		snprintf(ext_clean, sizeof(ext_clean), "aac");
+	}
+
+	char album_dir[NAME_MAX_BYTES + 32];
+	if (year > 0) {
+		snprintf(album_dir, sizeof(album_dir), "%d - %s", year, album);
+	} else {
+		snprintf(album_dir, sizeof(album_dir), "%s", album);
+	}
+	char file[NAME_MAX_BYTES + 48];
+	if (track->track_number > 0) {
+		snprintf(file, sizeof(file), "%02d - %s.%s", track->track_number, title, ext_clean);
+	} else {
+		snprintf(file, sizeof(file), "%s.%s", title, ext_clean);
+	}
+	int n = snprintf(out, size, "%s/Music/YouTube/%s/%s/%s", root, artist, album_dir, file);
+	return n > 0 && (size_t)n < size;
+}
+
+bool ytmdl_track_path(const ytm_track_t *track, int year, const char *ext, char *out, size_t size) {
+	char root[512];
+	root_snapshot(root, sizeof(root));
+	return build_track_path(root, track, year, ext, out, size);
+}
+
+static bool ensure_dirs(const char *dir) {
+	if (!dir || !*dir) {
+		return false;
+	}
+	char path[YTMDL_PATH_MAX];
+	int n = snprintf(path, sizeof(path), "%s", dir);
+	if (n <= 0 || (size_t)n >= sizeof(path)) {
+		return false;
+	}
+	for (char *p = path + 1; *p; p++) {
+		if (*p != '/') {
+			continue;
+		}
+		*p = '\0';
+		if (mkdir(path, 0777) != 0 && errno != EEXIST) {
+			return false;
+		}
+		*p = '/';
+	}
+	if (mkdir(path, 0777) != 0 && errno != EEXIST) {
+		return false;
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// moving the cached file out
+// ---------------------------------------------------------------------------
+
+static bool copy_file(const char *src, const char *dst) {
+	FILE *in = fopen(src, "rb");
+	FILE *out = in ? fopen(dst, "wb") : NULL;
+	if (!in || !out) {
+		if (in) {
+			fclose(in);
+		}
+		if (out) {
+			fclose(out);
+			remove(dst);
+		}
+		return false;
+	}
+	uint8_t *buf = malloc(COPY_CHUNK);
+	bool ok = buf != NULL;
+	while (ok) {
+		size_t n = fread(buf, 1, COPY_CHUNK, in);
+		if (n && fwrite(buf, 1, n, out) != n) {
+			ok = false;
+		}
+		if (n < COPY_CHUNK) {
+			if (ferror(in)) {
+				ok = false;
+			}
+			break;
+		}
+	}
+	free(buf);
+	if (fclose(in) != 0) {
+		ok = false;
+	}
+	if (fclose(out) != 0) {
+		ok = false;
+	}
+	if (!ok) {
+		remove(dst);
+	}
+	return ok;
+}
+
+static int choose_destination(const char *base, const char *ytm_id, char *out, size_t size) {
+	// 0 = new path in out, 1 = same track already there (skip), -1 = no slot.
+	const char *slash = strrchr(base, '/');
+	const char *dot = strrchr(base, '.');
+	if (!dot || (slash && dot < slash)) {
+		return -1;
+	}
+	size_t stem_len = (size_t)(dot - base);
+	const char *ext = dot + 1;
+	for (int n = 1; n <= 9; n++) {
+		char candidate[YTMDL_PATH_MAX + 16];
+		int written;
+		if (n == 1) {
+			written = snprintf(candidate, sizeof(candidate), "%.*s.%s", (int)stem_len, base, ext);
+		} else {
+			written = snprintf(candidate, sizeof(candidate), "%.*s (%d).%s", (int)stem_len, base, n, ext);
+		}
+		if (written <= 0 || (size_t)written >= sizeof(candidate)) {
+			return -1;
+		}
+		struct stat st;
+		if (stat(candidate, &st) != 0) {
+			if (snprintf(out, size, "%s", candidate) >= (int)size) {
+				return -1;
+			}
+			return 0;
+		}
+		char have[YTM_ID_MAX * 2] = "";
+		if (ytmtags_read_id(candidate, have, sizeof(have)) && have[0] && strcmp(have, ytm_id) == 0) {
+			if (snprintf(out, size, "%s", candidate) >= (int)size) {
+				return -1;
+			}
+			return 1;
+		}
+	}
+	return -1;
+}
+
+// ---------------------------------------------------------------------------
+// tags and cover
+// ---------------------------------------------------------------------------
+
+static const char *fallback_field(const char *value, const char *fallback) {
+	return value && value[0] ? value : fallback;
+}
+
+static bool image_magic(const uint8_t *d, size_t n) {
+	if (d && n >= 2 && d[0] == 0xFF && d[1] == 0xD8) {
+		return true;
+	}
+	return d && n >= 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G' && d[4] == 0x0D &&
+		   d[5] == 0x0A && d[6] == 0x1A && d[7] == 0x0A;
+}
+
+static uint8_t *read_whole(const char *path, size_t *out_len) {
+	*out_len = 0;
+	struct stat st;
+	if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > (off_t)COVER_MAX_BYTES) {
+		return NULL;
+	}
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		return NULL;
+	}
+	size_t len = (size_t)st.st_size;
+	uint8_t *buf = malloc(len);
+	if (!buf) {
+		fclose(f);
+		return NULL;
+	}
+	if (fread(buf, 1, len, f) != len) {
+		free(buf);
+		fclose(f);
+		return NULL;
+	}
+	fclose(f);
+	*out_len = len;
+	return buf;
+}
+
+static void track_cover(const char *cache_path, const ytm_track_t *track, uint8_t **out, size_t *out_len) {
+	*out = NULL;
+	*out_len = 0;
+	const char *slash = strrchr(cache_path, '/');
+	const char *dot = strrchr(cache_path, '.');
+	if (dot && (!slash || dot > slash)) {
+		char cover[560];
+		int n = snprintf(cover, sizeof(cover), "%.*s.jpg", (int)(dot - cache_path), cache_path);
+		if (n > 0 && (size_t)n < sizeof(cover)) {
+			size_t len = 0;
+			uint8_t *data = read_whole(cover, &len);
+			if (data && image_magic(data, len)) {
+				*out = data;
+				*out_len = len;
+				return;
+			}
+			free(data);
+		}
+	}
+	if (!track->cover[0]) {
+		return;
+	}
+	char *body = NULL;
+	size_t len = 0;
+	if (!http_get(track->cover, &body, &len, COVER_MAX_BYTES, FETCH_TIMEOUT_SECS) || !body || len == 0) {
+		free(body);
+		return;
+	}
+	if (!image_magic((const uint8_t *)body, len)) {
+		free(body);
+		return;
+	}
+	*out = (uint8_t *)body;
+	*out_len = len;
+}
+
+// ---------------------------------------------------------------------------
+// year lookup, cached per album
+// ---------------------------------------------------------------------------
+
+static int album_year(const char *album_id) {
+	if (!album_id || !*album_id) {
+		return 0;
+	}
+	pthread_mutex_lock(&year_lock);
+	for (int i = 0; i < YEAR_CACHE_MAX; i++) {
+		if (year_cache[i].id[0] && strcmp(year_cache[i].id, album_id) == 0) {
+			int y = year_cache[i].year;
+			pthread_mutex_unlock(&year_lock);
+			return y;
+		}
+	}
+	pthread_mutex_unlock(&year_lock);
+
+	int year = ytm_album_year(album_id);
+
+	pthread_mutex_lock(&year_lock);
+	snprintf(year_cache[year_next].id, sizeof(year_cache[year_next].id), "%s", album_id);
+	year_cache[year_next].year = year;
+	year_next = (year_next + 1) % YEAR_CACHE_MAX;
+	pthread_mutex_unlock(&year_lock);
+	return year;
+}
+
+// ---------------------------------------------------------------------------
+// one track
+// ---------------------------------------------------------------------------
+
+static bool do_track(const ytm_track_t *track, const char *root, char *saved_path, size_t saved_size) {
+	if (!root[0]) {
+		fprintf(stderr, "ytmdl: no card\n");
+		return false;
+	}
+	char album_id[YTM_ID_MAX];
+	snprintf(album_id, sizeof(album_id), "%s", track->album_id);
+	if (!album_id[0]) {
+		ytm_track_album_id(track->id, album_id, sizeof(album_id));
+	}
+	int year = album_year(album_id);
+
+	ytm_stream_t *stream = malloc(sizeof(*stream));
+	if (!stream) {
+		return false;
+	}
+	if (!ytm_track_stream(track->id, stream)) {
+		const char *why = ytm_last_error();
+		fprintf(stderr, "ytmdl: stream %ld: %s\n", track->id, why && why[0] ? why : "failed");
+		free(stream);
+		return false;
+	}
+	char stream_mime[64];
+	snprintf(stream_mime, sizeof(stream_mime), "%s", stream->mime);
+	char cache_out[512];
+	bool started = ytmcache_start(track->id, stream, track->duration, cache_out, sizeof(cache_out));
+	free(stream);
+	if (!started) {
+		const char *why = ytmcache_last_error();
+		fprintf(stderr, "ytmdl: cache %ld: %s\n", track->id, why && why[0] ? why : "failed");
+		return false;
+	}
+	ytmcache_wait_idle();
+
+	char cache_path[512];
+	if (!ytmcache_has(track->id, stream_mime, cache_path, sizeof(cache_path)) &&
+		!ytmcache_find(track->id, cache_path, sizeof(cache_path))) {
+		const char *why = ytmcache_last_error();
+		fprintf(stderr, "ytmdl: cache %ld incomplete%s%s\n", track->id, why && why[0] ? ": " : "",
+				why && why[0] ? why : "");
+		return false;
+	}
+
+	const char *slash = strrchr(cache_path, '/');
+	const char *dot = strrchr(cache_path, '.');
+	if (!dot || (slash && dot < slash) || !dot[1]) {
+		fprintf(stderr, "ytmdl: cache path without extension: %s\n", cache_path);
+		return false;
+	}
+	const char *ext = dot + 1;
+
+	char dest[YTMDL_PATH_MAX];
+	if (!build_track_path(root, track, year, ext, dest, sizeof(dest))) {
+		fprintf(stderr, "ytmdl: destination path too long\n");
+		return false;
+	}
+
+	char id_key[YTM_ID_MAX + 16];
+	if (!ytm_key_for(track->id, id_key, sizeof(id_key))) {
+		snprintf(id_key, sizeof(id_key), "%ld", track->id);
+	}
+
+	char chosen[YTMDL_PATH_MAX];
+	int collision = choose_destination(dest, id_key, chosen, sizeof(chosen));
+	if (collision == 1) {
+		snprintf(saved_path, saved_size, "%s", chosen);
+		return true; // already there, same ytm_id
+	}
+	if (collision != 0) {
+		fprintf(stderr, "ytmdl: no free name for %s\n", dest);
+		return false;
+	}
+
+	const char *dest_slash = strrchr(chosen, '/');
+	if (!dest_slash) {
+		return false;
+	}
+	char dir[YTMDL_PATH_MAX];
+	int dn = snprintf(dir, sizeof(dir), "%.*s", (int)(dest_slash - chosen), chosen);
+	if (dn <= 0 || (size_t)dn >= sizeof(dir) || !ensure_dirs(dir)) {
+		fprintf(stderr, "ytmdl: cannot make %s\n", dir);
+		return false;
+	}
+	char part[YTMDL_PATH_MAX + 16];
+	int pn = snprintf(part, sizeof(part), "%.*s/.%s.part", (int)(dest_slash - chosen), chosen, dest_slash + 1);
+	if (pn <= 0 || (size_t)pn >= sizeof(part)) {
+		return false;
+	}
+	if (!copy_file(cache_path, part)) {
+		fprintf(stderr, "ytmdl: copy %s failed\n", cache_path);
+		return false;
+	}
+
+	uint8_t *cover = NULL;
+	size_t cover_len = 0;
+	track_cover(cache_path, track, &cover, &cover_len);
+
+	ytmtags_t tags = {
+		.title = fallback_field(track->title, "Unknown Title"),
+		.artist = fallback_field(track->artist, "Unknown Artist"),
+		.album = fallback_field(track->album, "Unknown Album"),
+		.album_artist = fallback_field(track->artist, "Unknown Artist"),
+		.ytm_id = id_key,
+		.track = track->track_number,
+		.disc = 1,
+		.year = year,
+		.cover = cover,
+		.cover_len = cover_len,
+	};
+
+	bool ok = true;
+	if (strcmp(ext, "opus") == 0) {
+		ok = ytmtags_write_ogg(part, &tags);
+	} else if (strcmp(ext, "aac") == 0) {
+		ok = ytmtags_write_id3(part, &tags);
+	}
+	// .m4a (raw fallback) and any other suffix are left untouched.
+	free(cover);
+	if (!ok) {
+		fprintf(stderr, "ytmdl: tag %s failed\n", part);
+		remove(part);
+		return false;
+	}
+	if (rename(part, chosen) != 0) {
+		fprintf(stderr, "ytmdl: rename %s failed: %s\n", chosen, strerror(errno));
+		remove(part);
+		return false;
+	}
+	snprintf(saved_path, saved_size, "%s", chosen);
+	return true;
+}
+
+static void execute_track(const ytm_track_t *track, const char *root) {
+	pthread_mutex_lock(&lock);
+	active_track_id = track->id;
+	snprintf(current_title, sizeof(current_title), "%s",
+			 track->title[0] ? track->title : "Unknown Title");
+	pthread_mutex_unlock(&lock);
+
+	char saved[YTMDL_PATH_MAX] = "";
+	bool ok = do_track(track, root, saved, sizeof(saved));
+
+	pthread_mutex_lock(&lock);
+	if (ok) {
+		done_count++;
+	} else {
+		failed_count++;
+	}
+	if (saved[0]) {
+		snprintf(last_path, sizeof(last_path), "%s", saved);
+	}
+	current_title[0] = '\0';
+	active_track_id = 0;
+	pthread_mutex_unlock(&lock);
+}
+
+static void run_collection(job_kind_t kind, const char *id, const char *root) {
+	ytm_track_t *tracks = malloc(COLLECTION_PAGE * sizeof(*tracks));
+	if (!tracks) {
+		pthread_mutex_lock(&lock);
+		failed_count++;
+		pthread_mutex_unlock(&lock);
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	if (total_count > 0) {
+		total_count--; // the collection placeholder becomes its tracks
+	}
+	pthread_mutex_unlock(&lock);
+
+	int offset = 0;
+	for (;;) {
+		int n = kind == JOB_ALBUM ? ytm_album_tracks(id, offset, tracks, COLLECTION_PAGE)
+								  : ytm_playlist_tracks(id, offset, tracks, COLLECTION_PAGE);
+		if (n < 0) {
+			const char *why = ytm_last_error();
+			fprintf(stderr, "ytmdl: list %s: %s\n", id, why && why[0] ? why : "failed");
+			if (offset == 0) {
+				pthread_mutex_lock(&lock);
+				failed_count++;
+				pthread_mutex_unlock(&lock);
+			}
+			break;
+		}
+		if (n == 0) {
+			break;
+		}
+		for (int i = 0; i < n; i++) {
+			pthread_mutex_lock(&lock);
+			total_count++;
+			pthread_mutex_unlock(&lock);
+			execute_track(&tracks[i], root);
+		}
+		offset += n;
+		if (n < COLLECTION_PAGE) {
+			break;
+		}
+	}
+	free(tracks);
+}
+
+// ---------------------------------------------------------------------------
+// worker and queue
+// ---------------------------------------------------------------------------
+
+static void *worker_main(void *arg) {
+	(void)arg;
+	thread_be_low_priority("ytm download");
+	for (;;) {
+		job_t job;
+		char root[512];
+		pthread_mutex_lock(&lock);
+		if (q_count == 0) {
+			worker_active = false;
+			state = failed_count > 0 ? YTMDL_FAILED : YTMDL_DONE;
+			pthread_mutex_unlock(&lock);
+			break;
+		}
+		job = jobs[q_head];
+		q_head = (q_head + 1) % YTMDL_QUEUE_MAX;
+		q_count--;
+		snprintf(root, sizeof(root), "%s", root_dir);
+		pthread_mutex_unlock(&lock);
+
+		if (job.kind == JOB_TRACK) {
+			execute_track(&job.track, root);
+		} else {
+			run_collection(job.kind, job.id, root);
+		}
+	}
+	return NULL;
+}
+
+static bool enqueue_job(const job_t *job) {
+	pthread_mutex_lock(&lock);
+	if (q_count >= YTMDL_QUEUE_MAX) {
+		pthread_mutex_unlock(&lock);
+		return false;
+	}
+	if (q_count == 0 && !worker_active) {
+		total_count = done_count = failed_count = 0;
+		current_title[0] = '\0';
+		last_path[0] = '\0';
+	}
+	jobs[q_tail] = *job;
+	q_tail = (q_tail + 1) % YTMDL_QUEUE_MAX;
+	q_count++;
+	total_count++;
+	state = YTMDL_RUNNING;
+	if (!worker_active) {
+		worker_active = true;
+		pthread_t thread;
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		pthread_attr_setstacksize(&attr, 256 * 1024);
+		int rc = pthread_create(&thread, &attr, worker_main, NULL);
+		pthread_attr_destroy(&attr);
+		if (rc != 0) {
+			worker_active = false;
+			q_count--;
+			q_tail = (q_tail + YTMDL_QUEUE_MAX - 1) % YTMDL_QUEUE_MAX;
+			total_count--;
+			state = YTMDL_FAILED;
+			pthread_mutex_unlock(&lock);
+			return false;
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	return true;
+}
+
+bool ytmdl_track_pending(long track_id) {
+	if (track_id <= 0) {
+		return false;
+	}
+	pthread_mutex_lock(&lock);
+	bool pending = active_track_id == track_id;
+	for (int i = 0; i < q_count && !pending; i++) {
+		const job_t *j = &jobs[(q_head + i) % YTMDL_QUEUE_MAX];
+		if (j->kind == JOB_TRACK && j->track.id == track_id) {
+			pending = true;
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	return pending;
+}
+
+bool ytmdl_enqueue_track(const ytm_track_t *track) {
+	if (!track) {
+		return false;
+	}
+	job_t job;
+	memset(&job, 0, sizeof(job));
+	job.kind = JOB_TRACK;
+	job.track = *track;
+	return enqueue_job(&job);
+}
+
+bool ytmdl_enqueue_album(const char *album_id) {
+	if (!album_id || !album_id[0]) {
+		return false;
+	}
+	job_t job;
+	memset(&job, 0, sizeof(job));
+	job.kind = JOB_ALBUM;
+	snprintf(job.id, sizeof(job.id), "%s", album_id);
+	return enqueue_job(&job);
+}
+
+bool ytmdl_enqueue_playlist(const char *playlist_id) {
+	if (!playlist_id || !playlist_id[0]) {
+		return false;
+	}
+	job_t job;
+	memset(&job, 0, sizeof(job));
+	job.kind = JOB_PLAYLIST;
+	snprintf(job.id, sizeof(job.id), "%s", playlist_id);
+	return enqueue_job(&job);
+}
+
+bool ytmdl_track_from_path(const char *path, ytm_track_t *out) {
+	if (!path || !path[0] || !out) {
+		return false;
+	}
+	long id = ytmcache_track_id(path);
+	if (id <= 0) {
+		return false;
+	}
+	memset(out, 0, sizeof(*out));
+	out->id = id;
+	out->streamable = true;
+
+	song_metadata_t meta;
+	metadata_read(path, &meta);
+	size_t n = strnlen(meta.title, sizeof(out->title) - 1);
+	memcpy(out->title, meta.title, n);
+	out->title[n] = '\0';
+	n = strnlen(meta.artist, sizeof(out->artist) - 1);
+	memcpy(out->artist, meta.artist, n);
+	out->artist[n] = '\0';
+	n = strnlen(meta.album, sizeof(out->album) - 1);
+	memcpy(out->album, meta.album, n);
+	out->album[n] = '\0';
+	out->track_number = meta.track_number;
+	out->duration = ytmcache_duration_secs(path);
+	ytmcache_album_id(path, out->album_id, sizeof(out->album_id));
+	return true;
+}
+
+bool ytmdl_track_saved(const ytm_track_t *track) {
+	if (!track || track->id <= 0) {
+		return false;
+	}
+	char root[512];
+	root_snapshot(root, sizeof(root));
+	if (!root[0]) {
+		return false;
+	}
+	char artist[NAME_MAX_BYTES + 1], album[NAME_MAX_BYTES + 1], title[NAME_MAX_BYTES + 1];
+	ytmdl_sanitize(track->artist, "Unknown Artist", artist, sizeof(artist));
+	ytmdl_sanitize(track->album, "Unknown Album", album, sizeof(album));
+	ytmdl_sanitize(track->title, "Unknown Title", title, sizeof(title));
+
+	char base[768];
+	int bn = snprintf(base, sizeof(base), "%s/Music/YouTube/%s", root, artist);
+	if (bn <= 0 || (size_t)bn >= sizeof(base)) {
+		return false;
+	}
+	DIR *artist_dir = opendir(base);
+	if (!artist_dir) {
+		return false;
+	}
+	bool found = false;
+	struct dirent *album_ent;
+	while (!found && (album_ent = readdir(artist_dir)) != NULL) {
+		if (album_ent->d_name[0] == '.') {
+			continue;
+		}
+		bool album_ok = strcmp(album_ent->d_name, album) == 0;
+		if (!album_ok) {
+			const char *sep = strstr(album_ent->d_name, " - ");
+			album_ok = sep && strcmp(sep + 3, album) == 0;
+		}
+		if (!album_ok) {
+			continue;
+		}
+		char album_dir[YTMDL_PATH_MAX];
+		int an = snprintf(album_dir, sizeof(album_dir), "%s/%s", base, album_ent->d_name);
+		if (an <= 0 || (size_t)an >= sizeof(album_dir)) {
+			continue;
+		}
+		DIR *tracks_dir = opendir(album_dir);
+		if (!tracks_dir) {
+			continue;
+		}
+		struct dirent *track_ent;
+		while (!found && (track_ent = readdir(tracks_dir)) != NULL) {
+			if (track_ent->d_name[0] == '.') {
+				continue;
+			}
+			const char *dot = strrchr(track_ent->d_name, '.');
+			if (!dot || dot == track_ent->d_name) {
+				continue;
+			}
+			size_t stem_len = (size_t)(dot - track_ent->d_name);
+			char stem[NAME_MAX_BYTES + 32];
+			if (stem_len >= sizeof(stem)) {
+				continue;
+			}
+			memcpy(stem, track_ent->d_name, stem_len);
+			stem[stem_len] = '\0';
+			const char *name = stem;
+			if (strlen(name) > 5 && isdigit((unsigned char)name[0]) && isdigit((unsigned char)name[1]) &&
+				name[2] == ' ' && name[3] == '-' && name[4] == ' ') {
+				name += 5;
+			}
+			if (strcmp(name, title) == 0) {
+				found = true;
+			}
+		}
+		closedir(tracks_dir);
+	}
+	closedir(artist_dir);
+	return found;
+}
+
+void ytmdl_status(ytmdl_status_t *out) {
+	if (!out) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	out->state = state;
+	out->queued = q_count;
+	out->total = total_count;
+	out->done = done_count;
+	out->failed = failed_count;
+	snprintf(out->current, sizeof(out->current), "%s", current_title);
+	snprintf(out->last_path, sizeof(out->last_path), "%s", last_path);
+	pthread_mutex_unlock(&lock);
+}
+
+void ytmdl_acknowledge(void) {
+	pthread_mutex_lock(&lock);
+	if (state != YTMDL_RUNNING) {
+		state = YTMDL_IDLE;
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+bool ytmdl_busy(void) {
+	pthread_mutex_lock(&lock);
+	bool busy = state == YTMDL_RUNNING || worker_active;
+	pthread_mutex_unlock(&lock);
+	return busy;
+}
