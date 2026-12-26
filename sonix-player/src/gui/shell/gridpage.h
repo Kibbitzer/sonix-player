@@ -104,4 +104,13 @@ void gridpage_show_empty(lv_obj_t *grid, lv_obj_t *panel, bool empty);
 // again between its tiles and the scan panel).
 void gridpage_show_no_card(lv_obj_t *grid, lv_obj_t *panel, void (*card_back)(void));
 
+// Re-applies the Home grid geometry for the mini-player inset currently in
+// force (animated by the mini-player's ease timer), without rebuilding tiles.
+void gridpage_home_inset_apply(void);
+
+// One step of the Home mini-player ease: smoothstep between `from` and `to`
+// at `elapsed_ms` of `duration_ms`. Endpoints are exact (instant when the
+// duration is zero or the elapsed time has reached it).
+int home_miniplayer_ease_step(int from, int to, int elapsed_ms, int duration_ms);
+
 #endif /* GRIDPAGE_H */

@@ -464,6 +464,22 @@ COVER_WARMUP_TEST = build_host/test_cover_warmup
 test-cover-warmup: $(COVER_WARMUP_TEST)
 	./$(COVER_WARMUP_TEST)
 
+# R448 Home mini-player ease: exact endpoints, monotonic in-flight geometry and
+# an animated final layout identical to one built directly at the final inset.
+HOME_EASE_TEST = build_host/test_home_ease
+test-home-ease: $(HOME_EASE_TEST)
+	./$(HOME_EASE_TEST)
+
+$(HOME_EASE_TEST): build_host/test_home_ease.o \
+		$(filter-out build_host/main.o build_host/gui/shell/gridpage.o build_host/gui/nowplaying/miniplayer.o, \
+		$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_home_ease.o: tools/test_home_ease.c src/gui/shell/gridpage.c src/gui/shell/gridpage.h \
+		src/gui/nowplaying/miniplayer.c src/gui/nowplaying/miniplayer.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
 # Sleeves Cover Flow: packed 164 px format, LRU/versioned cache, canvas render
 # timing and band geometry in row and column modes.
 FLOW_SLEEVES_TEST = build_host/test_flow_sleeves

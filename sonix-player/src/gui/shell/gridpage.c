@@ -1890,6 +1890,68 @@ lv_obj_t *gridpage_build(lv_obj_t *screen, gui_config_t *cfg, const grid_entry_t
 	return grid;
 }
 
+int home_miniplayer_ease_step(int from, int to, int elapsed_ms, int duration_ms) {
+	if (duration_ms <= 0) {
+		return to;
+	}
+	if (elapsed_ms <= 0) {
+		return from;
+	}
+	if (elapsed_ms >= duration_ms) {
+		return to;
+	}
+	int64_t t = (int64_t)elapsed_ms * 1024 / duration_ms;
+	int64_t curved = t * t * (3 * 1024 - 2 * t) / (1024 * 1024);
+	return from + (int)((int64_t)(to - from) * curved / 1024);
+}
+
+void gridpage_home_inset_apply(void) {
+	if (!main_menu_screen) {
+		return;
+	}
+	int inset = miniplayer_inset_h();
+	for (int g = 0; g < tile_grid_count; g++) {
+		tile_grid_t *t = &tile_grids[g];
+		if (!t->grid || !t->cfg || lv_obj_get_parent(t->grid) != main_menu_screen) {
+			continue;
+		}
+		if (t->is_text) {
+			lv_obj_set_style_pad_bottom(t->grid, t->pad + inset, 0);
+			continue;
+		}
+		bool simple = t->simple;
+		bool rage_home = t->rage_home;
+		if (rage_home) {
+			// The Rage-os Home reserves its own bottom band; the mini-player
+			// lives inside it and never changes tile geometry.
+			continue;
+		}
+		int gap = simple ? THEME_SIMPLE_DARK_GAP : GRID_GAP;
+		int padding = simple ? THEME_SIMPLE_DARK_GAP : t->cfg->padding;
+		int top = t->clear_corner_buttons ? settingsrow_content_top(t->cfg) : t->cfg->top_bar_height;
+		int usable_w = t->cfg->screen_width - (2 * padding);
+		int usable_h = (t->cfg->screen_height - top) - (2 * padding) - inset;
+		if (usable_h < 1) {
+			usable_h = 1;
+		}
+		int tile_w = (usable_w - (t->columns - 1) * gap) / t->columns;
+		int tile_h = (usable_h - (t->rows - 1) * gap) / t->rows;
+		int count = (int)lv_obj_get_child_count(t->grid);
+		for (int i = 0; i < count; i++) {
+			lv_obj_t *tile = lv_obj_get_child(t->grid, i);
+			int w = simple ? track_extent(usable_w, t->columns, gap, i % t->columns, true) : tile_w;
+			int h = simple ? track_extent(usable_h, t->rows, gap, (i / t->columns) % t->rows, true) : tile_h;
+			lv_obj_set_size(tile, w, h);
+			if (simple) {
+				lv_obj_t *img = tile_icon(tile);
+				if (img) {
+					tile_fit_simple_icon(tile, img, lv_image_get_src(img), t->clear_corner_buttons);
+				}
+			}
+		}
+	}
+}
+
 void gridpage_set_scrolling(lv_obj_t *grid) {
 	if (!grid) {
 		return;

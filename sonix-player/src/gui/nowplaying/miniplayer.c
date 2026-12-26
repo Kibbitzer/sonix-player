@@ -20,8 +20,10 @@
 #include "src/gui/settings/screensavergrid.h"
 #include "src/gui/settings/timeset.h"
 #include "src/gui/shell/confirm.h"
+#include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/main_menu.h"
+#include "src/gui/shell/motion.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/shell/powermenu.h"
 #include "src/gui/shell/quickpanel.h"
@@ -36,6 +38,7 @@
 
 #define MINI_HEIGHT 72
 #define MINI_ANIM_MS 180
+#define MINI_EASE_TICK_MS 16
 #define MINI_TICK_MS 200
 #define MINI_MAX_SCROLLS 192
 
@@ -52,8 +55,14 @@ static lv_obj_t *title_label;
 static lv_obj_t *play_btn;
 static lv_obj_t *play_icon;
 static lv_timer_t *tick_timer;
+static lv_timer_t *home_ease_timer;
 static int screen_w, screen_h, margin;
 static int target_y;
+static int home_inset;
+static int home_ease_from, home_ease_to;
+static int panel_ease_from, panel_ease_to;
+static uint32_t home_ease_started;
+static bool home_ease_active;
 static bool visible;
 static bool has_track;
 static bool has_backdrop;
@@ -68,7 +77,7 @@ static scroll_inset_t scrolls[MINI_MAX_SCROLLS];
 static int scroll_count;
 
 static void miniplayer_apply_insets(void) {
-	int inset = visible ? miniplayer_inset_h() : 0;
+	int inset = miniplayer_inset_h();
 	for (int i = 0; i < scroll_count; i++) {
 		int want = scrolls[i].base + inset;
 		if (scrolls[i].applied == want) {
@@ -82,13 +91,11 @@ static void miniplayer_apply_insets(void) {
 bool miniplayer_enabled(void) { return rageos_feature_get(RAGEOS_FEATURE_MINI_PLAYER); }
 
 int miniplayer_inset_h(void) {
-	if (!visible || !miniplayer_enabled()) {
+	if (!miniplayer_enabled()) {
 		return 0;
 	}
-	return MINI_HEIGHT;
+	return home_inset;
 }
-
-static void mini_anim_y_cb(void *obj, int32_t value) { lv_obj_set_y((lv_obj_t *)obj, (int)value); }
 
 static bool onboarding_open(void) {
 	// "Needed" only means the question was never answered. On the simulator
@@ -197,15 +204,76 @@ static void home_layout_sync(bool force) {
 	main_menu_refresh();
 }
 
+static void home_ease_apply(int inset, int panel_y, bool panel_hidden) {
+	home_inset = inset;
+	if (panel) {
+		lv_obj_set_y(panel, panel_y);
+		lv_obj_set_hidden(panel, panel_hidden);
+	}
+	gridpage_home_inset_apply();
+	miniplayer_apply_insets();
+}
+
+static void home_ease_finish(void) {
+	home_ease_active = false;
+	if (home_ease_timer) {
+		lv_timer_pause(home_ease_timer);
+	}
+	home_ease_apply(home_ease_to, panel_ease_to, !visible);
+}
+
+static void home_ease_tick_cb(lv_timer_t *timer) {
+	(void)timer;
+	if (!home_ease_active) {
+		if (home_ease_timer) {
+			lv_timer_pause(home_ease_timer);
+		}
+		return;
+	}
+	uint32_t elapsed = lv_tick_elaps(home_ease_started);
+	if (elapsed >= MINI_ANIM_MS) {
+		home_ease_finish();
+		return;
+	}
+	int inset = home_miniplayer_ease_step(home_ease_from, home_ease_to, (int)elapsed, MINI_ANIM_MS);
+	int y = home_miniplayer_ease_step(panel_ease_from, panel_ease_to, (int)elapsed, MINI_ANIM_MS);
+	home_inset = inset;
+	if (panel) {
+		lv_obj_set_y(panel, y);
+	}
+	gridpage_home_inset_apply();
+	miniplayer_apply_insets();
+}
+
+static void home_ease_start(int inset_to, int panel_to) {
+	bool snap = !motion_enabled() || !power_screen_is_on();
+	home_ease_to = inset_to;
+	panel_ease_to = panel_to;
+	if (snap) {
+		home_ease_active = false;
+		if (home_ease_timer) {
+			lv_timer_pause(home_ease_timer);
+		}
+		home_ease_apply(inset_to, panel_to, !visible);
+		return;
+	}
+	home_ease_from = home_inset;
+	panel_ease_from = panel ? lv_obj_get_y(panel) : screen_h;
+	home_ease_started = lv_tick_get();
+	home_ease_active = true;
+	if (!home_ease_timer) {
+		home_ease_timer = lv_timer_create(home_ease_tick_cb, MINI_EASE_TICK_MS, NULL);
+	}
+	lv_timer_resume(home_ease_timer);
+	lv_timer_set_period(home_ease_timer, MINI_EASE_TICK_MS);
+}
+
 static void hide_panel(void) {
 	if (!panel || !visible) {
 		return;
 	}
-	lv_anim_delete(panel, mini_anim_y_cb);
-	lv_obj_set_hidden(panel, true);
 	visible = false;
-	miniplayer_apply_insets();
-	home_layout_sync(true);
+	home_ease_start(0, screen_h);
 }
 
 static void show_panel(void) {
@@ -214,22 +282,14 @@ static void show_panel(void) {
 	}
 	visible = true;
 	lv_obj_set_hidden(panel, false);
+	if (!home_ease_active) {
+		lv_obj_set_y(panel, screen_h);
+	}
 	// The bar is the oldest child of the top layer, so any full-screen overlay
 	// created after it (a first-boot panel, a veil left showing, a modal) would
 	// cover it even though visible is true. Raise it above them on every show.
 	lv_obj_move_foreground(panel);
-	lv_anim_delete(panel, mini_anim_y_cb);
-	lv_obj_set_y(panel, screen_h);
-	lv_anim_t a;
-	lv_anim_init(&a);
-	lv_anim_set_var(&a, panel);
-	lv_anim_set_exec_cb(&a, mini_anim_y_cb);
-	lv_anim_set_values(&a, screen_h, target_y);
-	lv_anim_set_duration(&a, MINI_ANIM_MS);
-	lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-	lv_anim_start(&a);
-	miniplayer_apply_insets();
-	home_layout_sync(true);
+	home_ease_start(MINI_HEIGHT, target_y);
 }
 
 void miniplayer_cover_release(void) {
