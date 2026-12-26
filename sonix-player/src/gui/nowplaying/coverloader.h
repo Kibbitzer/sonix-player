@@ -76,6 +76,15 @@ void coverloader_start(void);
 // immediately. Any earlier request on this slot is abandoned.
 void coverloader_request(int slot, const char *path, int size);
 
+// The same, but a low-resolution cached thumbnail (if one exists) is handed
+// over first through coverloader_take_preview() while the sharp picture is
+// made; the final answer still arrives through coverloader_take().
+void coverloader_request_preview(int slot, const char *path, int size);
+
+// Collects a cached low-resolution preview for a request_preview() slot, if
+// one was found. The final picture still comes through coverloader_take().
+bool coverloader_take_preview(int slot, cover_image_t *out);
+
 // Cover Flow's own pool of sharp requests: `rank` is the draw priority (0 is
 // the album under the eye, larger numbers are further away). The worker takes
 // the lowest rank first, and never while fast motion is in progress.

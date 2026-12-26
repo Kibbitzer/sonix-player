@@ -3910,19 +3910,16 @@ static void prefetch_next_cover(void) {
 	if (playlist_peek_auto(next, sizeof(next))) {
 		prefetch_cover_path(next);
 	}
-	// The previous track too, unless prev would restart this one.
-	device_state_t state;
-	device_state_get(&state);
-	if (state.progress_current_secs <= 3.0) {
-		int count = playlist_count();
-		int index = playlist_current_index();
-		char prev[512];
-		if (count > 1 && index > 0 && playlist_path_at(index - 1, prev, sizeof(prev))) {
-			prefetch_cover_path(prev);
-		} else if (count > 1 && index == 0 && !device_state_album_chaining() &&
-				   !device_state_folder_chaining() && playlist_path_at(count - 1, prev, sizeof(prev))) {
-			prefetch_cover_path(prev);
-		}
+	// The previous track too: its cover, thumbnails and low-resolution
+	// placeholder are ready for a backward swipe or step.
+	int count = playlist_count();
+	int index = playlist_current_index();
+	char prev[512];
+	if (count > 1 && index > 0 && playlist_path_at(index - 1, prev, sizeof(prev))) {
+		prefetch_cover_path(prev);
+	} else if (count > 1 && index == 0 && !device_state_album_chaining() &&
+			   !device_state_folder_chaining() && playlist_path_at(count - 1, prev, sizeof(prev))) {
+		prefetch_cover_path(prev);
 	}
 	if (cover_shown_path[0]) {
 		coverloader_warm_prefer(cover_shown_path);

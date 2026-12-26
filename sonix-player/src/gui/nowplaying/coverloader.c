@@ -34,6 +34,9 @@ typedef struct {
 
 	bool done;	// a result is waiting to be collected
 	bool found; // ... and whether that result is a picture or "no artwork"
+	bool want_preview;
+	bool preview_done;
+	cover_image_t preview;
 	cover_image_t image;
 } slot_t;
 
@@ -498,12 +501,15 @@ static void *worker(void *arg) {
 			}
 			if (pj >= 0) {
 				// Last of all: a guess at what comes next, wanted by nobody yet.
+				// Make the player's size and every common thumbnail size,
+				// including the low-resolution cached impostor.
 				char path[sizeof(prefetch_jobs[pj].path)];
 				memcpy(path, prefetch_jobs[pj].path, sizeof(path));
 				int w = prefetch_jobs[pj].w, h = prefetch_jobs[pj].h;
 				prefetch_jobs[pj].pending = false;
 				pthread_mutex_unlock(&lock);
 				cover_prefetch_player(path, w, h);
+				cover_thumb_warm(path, warm_sizes, (int)(sizeof(warm_sizes) / sizeof(warm_sizes[0])));
 				continue;
 			}
 			// Nothing visible is waiting: warm one album in the background,
@@ -528,6 +534,7 @@ static void *worker(void *arg) {
 		int size = slot->size;
 		int share_w = slot->share_w, share_h = slot->share_h;
 		int art_w = slot->art_w, art_h = slot->art_h;
+		bool want_preview = slot->want_preview;
 		uint32_t generation = slot->generation;
 
 		slot->pending = false;
@@ -548,6 +555,28 @@ static void *worker(void *arg) {
 			}
 		} else if (share_w > 0) {
 			found = cover_load_shared(path, share_w, share_h, size, &image);
+		} else if (want_preview) {
+			if (!cover_thumb_cached(path, size, &image)) {
+				cover_image_t preview;
+				memset(&preview, 0, sizeof(preview));
+				if (cover_thumb_preview(path, size, &preview)) {
+					pthread_mutex_lock(&lock);
+					if (slot->generation == generation) {
+						if (slot->preview.pixels) {
+							cover_free(&slot->preview);
+						}
+						slot->preview = preview;
+						slot->preview.dsc.data = slot->preview.pixels;
+						slot->preview_done = true;
+					} else {
+						cover_free(&preview);
+					}
+					pthread_mutex_unlock(&lock);
+				}
+				found = cover_thumb_load(path, false, size, &image);
+			} else {
+				found = true;
+			}
 		} else {
 			found = cover_thumb_load(path, false, size, &image);
 		}
@@ -636,16 +665,22 @@ static void discard(slot_t *slot) {
 	slot->pending = false;
 	slot->art_w = 0;
 	slot->art_h = 0;
+	slot->want_preview = false;
 
 	if (slot->done && slot->found) {
 		cover_free(&slot->image);
 	}
+	if (slot->preview.pixels) {
+		cover_free(&slot->preview);
+	}
+	slot->preview_done = false;
+	memset(&slot->preview, 0, sizeof(slot->preview));
 	slot->done = false;
 	slot->found = false;
 	memset(&slot->image, 0, sizeof(slot->image));
 }
 
-void coverloader_request(int slot_index, const char *path, int size) {
+static void slot_request(int slot_index, const char *path, int size, bool preview) {
 	if (slot_index < 0 || slot_index >= COVERLOADER_SLOTS || !path) {
 		return;
 	}
@@ -663,10 +698,37 @@ void coverloader_request(int slot_index, const char *path, int size) {
 	slot->art_h = 0;
 	slot->flow = false;
 	slot->rank = 0;
+	slot->want_preview = preview;
 	slot->pending = true;
 
 	pthread_cond_signal(&wakeup);
 	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_request(int slot_index, const char *path, int size) {
+	slot_request(slot_index, path, size, false);
+}
+
+void coverloader_request_preview(int slot_index, const char *path, int size) {
+	slot_request(slot_index, path, size, true);
+}
+
+bool coverloader_take_preview(int slot_index, cover_image_t *out) {
+	if (!out || slot_index < 0 || slot_index >= COVERLOADER_SLOTS) {
+		return false;
+	}
+	pthread_mutex_lock(&lock);
+	slot_t *slot = &slots[slot_index];
+	if (!slot->preview_done || !slot->preview.pixels) {
+		pthread_mutex_unlock(&lock);
+		return false;
+	}
+	*out = slot->preview;
+	out->dsc.data = out->pixels;
+	memset(&slot->preview, 0, sizeof(slot->preview));
+	slot->preview_done = false;
+	pthread_mutex_unlock(&lock);
+	return true;
 }
 
 void coverloader_request_flow(int slot_index, const char *path, int size, int rank) {
@@ -795,6 +857,11 @@ bool coverloader_take(int slot_index, cover_image_t *out, bool *finished) {
 
 	// Handed over: the slot keeps nothing, so releasing it later cannot free
 	// pixels the caller is drawing from.
+	if (slot->preview.pixels) {
+		cover_free(&slot->preview);
+	}
+	slot->preview_done = false;
+	memset(&slot->preview, 0, sizeof(slot->preview));
 	slot->done = false;
 	slot->found = false;
 	memset(&slot->image, 0, sizeof(slot->image));

@@ -577,15 +577,16 @@ static bool cf_poll_results(void) {
 	return waiting;
 }
 
+static int cf_packed_center = -1;
 static void cf_packed_coming(float pos) {
-	float step = pos - cf_drawn_pos;
-	if (fabsf(step) < 0.001f) {
+	int next = (int)lroundf(pos);
+	if (next == cf_packed_center) {
 		return;
 	}
-	int next = (int)lroundf(pos + step);
-	sleeves_prefetch_t wants[11];
+	cf_packed_center = next;
+	sleeves_prefetch_t wants[2 * CF_REACH + 1];
 	int n = 0;
-	for (int i = next - 5; i <= next + 5; i++) {
+	for (int i = next - CF_REACH; i <= next + CF_REACH; i++) {
 		cf_row_t row;
 		if (i < 0 || i >= album_count || !album_at(i, &row) || !row.has_path) {
 			continue;
@@ -1284,6 +1285,7 @@ static void sheet_park(void) {
 	sheet_ready = false;
 	cf_dirty = false;
 	cf_last_band_valid = false;
+	cf_packed_center = -1;
 }
 
 static void sheet_anim_y_cb(void *obj, int32_t v) { lv_obj_set_y((lv_obj_t *)obj, v); }

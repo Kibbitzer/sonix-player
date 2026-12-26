@@ -712,6 +712,7 @@ static void *sl_worker(void *arg) {
 	unsigned last_lib_rev = 0;
 	bool have_lib_rev = false;
 	uint32_t pass_at = 0;
+	int seen_here = -1;
 	while (1) {
 		if (!library_is_open()) {
 			usleep(200000);
@@ -740,8 +741,12 @@ static void *sl_worker(void *arg) {
 			usleep(100000);
 			continue;
 		}
-		if (pass_at == 0 && sl_here >= 0 && sl_here < n) {
-			pass_at = (uint32_t)sl_here;
+		int here = __atomic_load_n(&sl_here, __ATOMIC_ACQUIRE);
+		if (here >= 0 && here < n && here != seen_here) {
+			seen_here = here;
+			pass_at = (uint32_t)here;
+		} else if (pass_at == 0 && here >= 0 && here < n) {
+			pass_at = (uint32_t)here;
 		}
 		int index = (int)(pass_at % (uint32_t)n);
 		pass_at++;

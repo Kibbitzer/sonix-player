@@ -3276,6 +3276,40 @@ bool cover_thumb_cached(const char *path, int size, cover_image_t *out) {
 	return false;
 }
 
+bool cover_thumb_preview(const char *path, int size, cover_image_t *out) {
+	memset(out, 0, sizeof(*out));
+	if (!path || !path[0] || size <= 0) {
+		return false;
+	}
+	if (cover_thumb_cached(path, size, out)) {
+		return true;
+	}
+	// Prefer the tiny cached sizes: a small read now, sharp picture later.
+	static const int candidates[] = {64, 72, 134, 164, 210, 256};
+	for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+		int box = candidates[i];
+		if (box == size) {
+			continue;
+		}
+		cover_image_t small;
+		memset(&small, 0, sizeof(small));
+		if (!cover_thumb_cached(path, box, &small)) {
+			continue;
+		}
+		if ((int)small.dsc.header.w == size && (int)small.dsc.header.h == size) {
+			*out = small;
+			out->dsc.data = out->pixels;
+			return true;
+		}
+		bool ok = cover_scaled_copy(&small, size, out);
+		cover_free(&small);
+		if (ok) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Rebuilds a thumbnail even when its cached key is still there (a folder cover
 // changed beside a track whose own size and time did not). Used by the Sleeves
 // packer when the artwork stamp changed.
@@ -3465,7 +3499,7 @@ bool cover_load_player_preview(const char *path, int size, cover_image_t *out) {
 	if (!path || !path[0] || size <= 0) {
 		return false;
 	}
-	static const int candidates[] = {210, 192, 152, 134, 112, 96, 72, 60, 56};
+	static const int candidates[] = {210, 192, 152, 134, 112, 96, 72, 64, 60, 56};
 	for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
 		cover_image_t small;
 		if (!cover_thumb_cached(path, candidates[i], &small)) {

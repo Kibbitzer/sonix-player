@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "src/gui/nowplaying/cover.c"
@@ -37,6 +38,12 @@ bool display_set_visualiser_presentation(bool on) {
 
 static int failures;
 static int checks;
+
+static double now_ns(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+}
 
 #define CHECK(cond, ...)                                                                                               \
 	do {                                                                                                               \
@@ -232,6 +239,97 @@ int main(void) {
 	CHECK(!cover_thumb_cached(TEST_ROOT "/empty/empty.mp3", 210, &none), "empty track produced a cached image");
 	CHECK(!cover_load_player_preview(TEST_ROOT "/empty/empty.mp3", 360, &none), "empty track produced a preview");
 
+	// R448: the neighbouring tracks' covers are precached warm, over the whole
+	// size set the background warm-up uses, so prev/next land from cache.
+	mkdir(TEST_ROOT "/prev", 0755);
+	mkdir(TEST_ROOT "/next", 0755);
+	remove(TEST_ROOT "/prev/cover.png");
+	remove(TEST_ROOT "/prev/prev.mp3");
+	remove(TEST_ROOT "/next/cover.png");
+	remove(TEST_ROOT "/next/prev.mp3");
+	remove(TEST_ROOT "/next/next.mp3");
+	CHECK(write_test_png(TEST_ROOT "/prev/cover.png", 256, 256), "could not write prev png");
+	CHECK(write_test_png(TEST_ROOT "/next/cover.png", 192, 192), "could not write next png");
+	FILE *pn = fopen(TEST_ROOT "/prev/prev.mp3", "wb");
+	if (pn) {
+		fclose(pn);
+	}
+	FILE *nn = fopen(TEST_ROOT "/next/next.mp3", "wb");
+	if (nn) {
+		fclose(nn);
+	}
+	const int warm_all[] = {256, 210, 164, 134, 72, 64};
+	double t0 = now_ns();
+	bool pwarm = cover_thumb_warm(TEST_ROOT "/prev/prev.mp3", warm_all, 6);
+	double t1 = now_ns();
+	bool nwarm = cover_thumb_warm(TEST_ROOT "/next/next.mp3", warm_all, 6);
+	double t2 = now_ns();
+	CHECK(pwarm, "prev cover did not precache");
+	CHECK(nwarm, "next cover did not precache");
+	for (size_t i = 0; i < sizeof(warm_all) / sizeof(warm_all[0]); i++) {
+		cover_image_t img;
+		memset(&img, 0, sizeof(img));
+		CHECK(cover_thumb_cached(TEST_ROOT "/prev/prev.mp3", warm_all[i], &img), "prev size %d not warm", warm_all[i]);
+		if (img.pixels) {
+			CHECK((int)img.dsc.header.w == warm_all[i], "prev size %d cached as %d", warm_all[i],
+				  (int)img.dsc.header.w);
+			cover_free(&img);
+		}
+		memset(&img, 0, sizeof(img));
+		CHECK(cover_thumb_cached(TEST_ROOT "/next/next.mp3", warm_all[i], &img), "next size %d not warm", warm_all[i]);
+		if (img.pixels) {
+			cover_free(&img);
+		}
+	}
+
+	// Low-res impostor first frame: with the cache warm, the player asks for
+	// its box and a frame comes back instantly (no decode on the UI path).
+	cover_image_t imp;
+	memset(&imp, 0, sizeof(imp));
+	double f0 = now_ns();
+	bool got_imp = cover_load_player_preview(TEST_ROOT "/next/next.mp3", 72, &imp);
+	double f1 = now_ns();
+	CHECK(got_imp, "warm next gave no first-frame impostor");
+	if (got_imp) {
+		CHECK((int)imp.dsc.header.w == 72 && (int)imp.dsc.header.h == 72, "impostor size %dx%d",
+			  (int)imp.dsc.header.w, (int)imp.dsc.header.h);
+		CHECK(imp.pixels != NULL, "impostor has no pixels");
+	}
+	double imp_ms = (f1 - f0) / 1e6;
+	printf("[bench] first-frame impostor from warm cache: %.2f ms\n", imp_ms);
+	CHECK(imp_ms < 50.0, "first-frame impostor took %.2f ms (not instant from warm cache)", imp_ms);
+
+	// Sharp swap, no blank: back-to-back box loads (the swap window asks the
+	// cache twice) must both return pixels of the exact size.
+	cover_image_t sw1, sw2;
+	memset(&sw1, 0, sizeof(sw1));
+	memset(&sw2, 0, sizeof(sw2));
+	CHECK(cover_load_player_preview(TEST_ROOT "/next/next.mp3", 256, &sw1), "swap load 1 blank");
+	CHECK(cover_load_player_preview(TEST_ROOT "/next/next.mp3", 256, &sw2), "swap load 2 blank");
+	if (sw1.pixels && sw2.pixels) {
+		CHECK((int)sw1.dsc.header.w == 256 && (int)sw2.dsc.header.w == 256, "swap loads sized %d/%d",
+			  (int)sw1.dsc.header.w, (int)sw2.dsc.header.w);
+	}
+	cover_free(&sw1);
+	cover_free(&sw2);
+	if (imp.pixels) {
+		cover_free(&imp);
+	}
+	printf("[bench] prev precache %.2f ms, next precache %.2f ms (cold decodes)\n", (t1 - t0) / 1e6, (t2 - t1) / 1e6);
+	// Re-warm pass is pure cache: much faster than the cold precache.
+	double t3 = now_ns();
+	CHECK(cover_thumb_warm(TEST_ROOT "/next/next.mp3", warm_all, 6), "next re-warm failed");
+	double t4 = now_ns();
+	printf("[bench] re-warm from cache: %.2f ms\n", (t4 - t3) / 1e6);
+	CHECK((t4 - t3) < (t2 - t1), "cached re-warm (%.2f ms) not faster than cold precache (%.2f ms)", (t4 - t3) / 1e6,
+		  (t2 - t1) / 1e6);
+
+	remove(TEST_ROOT "/prev/cover.png");
+	remove(TEST_ROOT "/prev/prev.mp3");
+	remove(TEST_ROOT "/next/cover.png");
+	remove(TEST_ROOT "/next/next.mp3");
+	rmdir(TEST_ROOT "/prev");
+	rmdir(TEST_ROOT "/next");
 	remove(TEST_ROOT "/.local/thumbnails");
 	remove(TEST_ROOT "/cover.png");
 	remove(TEST_ROOT "/track.mp3");

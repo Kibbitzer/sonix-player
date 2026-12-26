@@ -331,6 +331,11 @@ bool cover_thumb_refresh(const char *path, bool is_dir, int size, cover_image_t 
 // affordable and a hundred decodes are not.
 bool cover_thumb_cached(const char *path, int size, cover_image_t *out);
 
+// Low-resolution placeholder from the on-disk thumbnail cache: a smaller
+// cached size for `path` scaled up to `size`, never a source decode. Used
+// while the sharp thumbnail is being made. Loader thread only.
+bool cover_thumb_preview(const char *path, int size, cover_image_t *out);
+
 // Makes every requested thumbnail size for `path` in one source decode and
 // keeps them in the on-disk cache. Sizes already cached (including a cached
 // "no artwork") are skipped. The background warm-up calls this on the loader

@@ -2032,12 +2032,13 @@ static void thumbs_update(panel_t *p) {
 				continue;
 			}
 
+			int slot = row_slot(p, row);
 			if (!row->thumb_requested) {
 				if (!on_screen && on_screen_pending) {
 					anything_pending = true; // its turn comes on a later tick
 					continue;
 				}
-				coverloader_request(row_slot(p, row), source, p->grid ? p->grid_cover : THUMB_SIZE);
+				coverloader_request_preview(slot, source, p->grid ? p->grid_cover : THUMB_SIZE);
 				if (on_screen) {
 					coverloader_warm_prefer(source);
 				}
@@ -2047,14 +2048,33 @@ static void thumbs_update(panel_t *p) {
 
 			bool finished = false;
 			cover_image_t image;
-			if (coverloader_take(row_slot(p, row), &image, &finished)) {
+			memset(&image, 0, sizeof(image));
+			if (coverloader_take(slot, &image, &finished)) {
+				cover_image_t old = row->thumb;
 				row->thumb = image;
 				row->has_thumb = true;
 				row->thumb_settled = true;
 				row_show_cover(row, &row->thumb.dsc);
+				if (old.pixels) {
+					cover_free(&old);
+				}
 			} else if (finished) {
+				if (row->has_thumb) {
+					row_show_glyph(p, row);
+					cover_free(&row->thumb);
+					row->has_thumb = false;
+				}
 				row->thumb_settled = true; // no artwork in this file
 			} else {
+				if (!row->has_thumb) {
+					cover_image_t preview;
+					memset(&preview, 0, sizeof(preview));
+					if (coverloader_take_preview(slot, &preview)) {
+						row->thumb = preview;
+						row->has_thumb = true;
+						row_show_cover(row, &row->thumb.dsc);
+					}
+				}
 				anything_pending = true;
 				if (on_screen) {
 					on_screen_pending = true;
