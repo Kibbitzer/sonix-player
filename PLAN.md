@@ -2,18 +2,19 @@
 
 Escopo: somente `/home/lucas/Projetos/sonix-player`. **Não tocar** `/home/lucas/Projetos/hiby-sonix-ytm`. Sem deps novas. Sem push. Host de desenvolvimento: Fedora/Linux; `make host`, `make target`, `make check-abi`.
 
-Estado atual: **2026-12-26**. Revs 1–52 e correções pós-Rev52 concluídas. Firmware `r1.upt` precisa novo pack e sincronização no HiBy.
+Estado atual: **2026-12-26**. Revs 1–52 e correções pós-Rev52 concluídas. `r1.upt` reempacotado com `cacd8b7`; HiBy não estava montado, sync pendente.
 
 ## Estado atual (2026-12-26)
 
 - Últimos commits:
+  - `cacd8b7` test: `test_theme_schedule` fixa tema Dark antes das checagens de AMOLED (evita dependência do horário no agendamento).
   - `c2d069b` home: ease do inset do mini-player + re-fit dos tiles (`gridpage_home_inset_apply`, `home_miniplayer_ease_step`, `test_home_ease.c`).
   - `304de60` capas: warm-up de vizinhos, impostor low-res, previews e prefetch (`cover_thumb_preview`, `coverloader_request_preview`/`take_preview`, prefetch de próxima/anterior, Sleeves worker `seen_here` atômico, CoverFlow prefetch por centro arredondado).
   - `7aac690` preboot: toque MT sem `ABS_X/Y`, coordenadas por pixels, down antes de posição, múltiplos key devices (`md-gpio-keys`, `jz adc keyboard`, fallback `event0/2`).
   - `2411fda` Rev52: RageOS UI (6 toggles), seletor pré-boot Sonix OS/Rockbox, Sleeves CoverFlow, correções de tema/i18n.
   - `30be934` Rev48–49: visualizer, SimpleDark, iPod view, YTM/UI.
-- Working tree limpo. Builds/artefatos ignorados (`.gitignore`): `sonix-player/build_*`, `sonix_player*`, `sonix_launch`, `lvgl/`, tarballs/deps, `tmp/`, `streaming-keys.*`, `sonix-packer/*.upt` e binários.
-- Testes novos/atualizados: `make test-preboot`, `test-cover-warmup`, `test-home-ease`.
+- Builds/artefatos ignorados (`.gitignore`): `sonix-player/build_*`, `sonix_player*`, `sonix_launch`, `lvgl/`, tarballs/deps, `tmp/`, `streaming-keys.*`, `sonix-packer/*.upt` e binários.
+- Testes novos/atualizados: `make test-preboot`, `test-rageos`, `test-home-text`, `test-medialist-window`, `test-flow-sleeves`, `test-cover-warmup`, `test-home-ease`, `test-theme-schedule`, `test-quickpanel-art` — todos passando; `make host`, `make target`, `make check-abi` OK.
 
 ## Histórico resumido
 
@@ -31,7 +32,7 @@ Estado atual: **2026-12-26**. Revs 1–52 e correções pós-Rev52 concluídas. 
 | 48–49 | Visualizer, SimpleDark, iPod view; correção freeze ao trocar SimpleDark |
 | 50–51 | SimpleDark: grade 2x3 e ícones coloridos corrigidos; inset de legenda |
 | 52 | RageOS seletivo, preboot selector, Sleeves CoverFlow, AMOLED/theme fixes, i18n |
-| pós-52 | Preboot touch/keys (`7aac690`), capas warm-up/impostor/preview (`304de60`), Home mini-player ease (`c2d069b`) |
+| pós-52 | Preboot touch/keys (`7aac690`), capas warm-up/impostor/preview (`304de60`), Home mini-player ease (`c2d069b`), teste tema horário determinístico (`cacd8b7`) |
 
 ## Features relevantes
 
@@ -79,17 +80,18 @@ cd ../sonix-packer && ./sonix_firmware_packer.sh --strip-debug-tools
 
 Smoke esperado: saída `124` (timeout), sem crash. Testes de harness imprimem `N checks, 0 failed` (alguns `all N checks passed`).
 
-## Artefatos do último pack (Rev52, `2411fda` base `30be934-dirty`)
+## Artefatos do último pack (`cacd8b7`)
 
-- `sonix-packer/r1.upt`: 47,953,920 B, sha256 `b04a825b0d15f5e27c8769b049d3c0155ab3fd82fed2f63260bdd1f4d85168dc`.
-- `sonix-packer/sonix_player`: 15,739,704 B, sha256 `f6ff3e6f05bc956905bfa7508f187efc69d206a940d7c0c9c3aa195e91ca9f9e`.
+- `sonix-packer/r1.upt`: 47,970,304 B, sha256 `2a2380172e22582f74ba151125651d74fd206bde23f4068a335c71d2d3f483af`.
+- `sonix-packer/sonix_player`: 15,775,476 B, sha256 `9bbaaa5161607c7354da19ceaed3eab7b86e05b30017c72765a97f61f7ea9bfc`.
 - `sonix-packer/sonix_launch`: 1,952 B, sha256 `7da1c42624d3d3dcc7229af000d7f0a37fe939de1f0cc5918b7e5bb0bc814785`.
-- `rootfs.squashfs`: 44,593,152 B (limite 47,185,920 B); `build_version dev-30be934-dirty-241220262120`.
-- Packer avisa `sonix_player.sh` com 0 linhas exatas `/usr/bin/sonix_player` (linha indentada) e não instala `sonix_launch`; fluxo stock continua executando o player e rebootando após saída.
-- **Repack necessário:** este pack não contém `7aac690`, `304de60`, `c2d069b`.
+- `rootfs.squashfs`: 44,609,536 B (limite 47,185,920 B); `build_version dev-cacd8b7-261220261502`.
+- Packer emite aviso de `sonix_player.sh` com linha indentada (`/usr/bin/sonix_player`) e não instala `sonix_launch`; fluxo stock continua executando o player e rebootando após saída.
+- Contém `7aac690`, `304de60`, `c2d069b`, `cacd8b7` (pack anterior era `2411fda`).
 
 ## Sincronização HiBy / dispositivo
 
+- Última checagem (2026-12-26): `/run/media/lucas/HiBy` não estava montado; nenhum mount/unmount feito, cópia não realizada.
 - Copiar apenas com o cartão montado em `/run/media/lucas/HiBy` (`/dev/sda`). **Não montar** se ausente; apenas deixar artefatos prontos.
 - Copiar `sonix-packer/r1.upt` e `sonix-packer/sonix_player` para `/run/media/lucas/HiBy/`, `sync`, conferir sha256 nos dois lados.
 - Teste no device:
@@ -99,10 +101,9 @@ Smoke esperado: saída `124` (timeout), sem crash. Testes de harness imprimem `N
 
 ## Próximos passos
 
-1. Rodar suíte completa/`make target`+`check-abi` após os commits pós-Rev52 (se ainda não validado no device).
-2. Repack `r1.upt` com `7aac690`, `304de60`, `c2d069b`; reportar tamanhos/sha256; copiar ao HiBy se montado.
-3. Testar no R1: toque e teclas no seletor pré-boot (Sonix OS/Rockbox, timeout, handoff), troca de faixa com caps warm-up, Home ease do mini-player.
-4. Validar visual no R1 e R3 Pro II (480x800 e 320x640/480x720).
+1. Copiar `r1.upt` e `sonix_player` ao HiBy quando montado e conferir sha256 nos dois lados.
+2. Testar no R1: toque e teclas no seletor pré-boot (Sonix OS/Rockbox, timeout, handoff), troca de faixa com caps warm-up, Home ease do mini-player.
+3. Validar visual no R1 e R3 Pro II (480x800 e 320x640/480x720).
 
 ## Limitações conhecidas / pendências
 
