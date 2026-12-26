@@ -105,6 +105,9 @@ int main(void) {
 	config_save();
 
 	theme_init();
+	// Palette checks below are for the dark theme; pin it regardless of clock.
+	theme_set_auto_schedule(false);
+	theme_set_mode(THEME_MODE_DARK);
 	CHECK(!theme_amoled_black(), "AMOLED black should default off");
 	CHECK(theme()->screen_bg.red == 36 && theme()->screen_bg.green == 36 && theme()->screen_bg.blue == 36,
 		  "dark page background changed before AMOLED toggle");
