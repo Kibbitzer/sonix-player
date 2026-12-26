@@ -3499,7 +3499,7 @@ bool cover_load_player_preview(const char *path, int size, cover_image_t *out) {
 	if (!path || !path[0] || size <= 0) {
 		return false;
 	}
-	static const int candidates[] = {210, 192, 152, 134, 112, 96, 72, 64, 60, 56};
+	static const int candidates[] = {210, 164, 256, 72, 192, 152, 134, 112, 96, 64, 60, 56};
 	for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
 		cover_image_t small;
 		if (!cover_thumb_cached(path, candidates[i], &small)) {

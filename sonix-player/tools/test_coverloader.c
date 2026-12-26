@@ -1,0 +1,147 @@
+// Host harness for coverloader scheduling: list-window priority, duplicate
+// source coalescing, epoch discard on scroll jumps, and a pending request kept
+// when a stale in-flight decode is released and asked for again.
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "src/gui/nowplaying/coverloader.c"
+
+// Symbols normally in main.o, which the harness replaces.
+bool display_rotation_supported(void) { return false; }
+bool display_landscape_supported(void) { return false; }
+lv_display_rotation_t display_get_rotation_mode(void) { return LV_DISPLAY_ROTATION_0; }
+void display_set_rotation_mode(lv_display_rotation_t mode) { (void)mode; }
+bool display_get_rotated(void) { return false; }
+void display_set_rotated(bool rotated) { (void)rotated; }
+void panel_touch_enable(bool enabled) { (void)enabled; }
+const char *panel_touch_device(void) { return NULL; }
+uint16_t *display_capture_frame(int *out_w, int *out_h) {
+	(void)out_w;
+	(void)out_h;
+	return NULL;
+}
+void display_wake_begin(lv_display_t *disp) { (void)disp; }
+void display_wake_end(lv_display_t *disp) { (void)disp; }
+bool display_set_visualiser_presentation(bool on) {
+	(void)on;
+	return false;
+}
+
+static int failures;
+static int checks;
+
+#define CHECK(cond, ...)                                                                                               \
+	do {                                                                                                               \
+		checks++;                                                                                                      \
+		if (!(cond)) {                                                                                                 \
+			if (failures < 40) {                                                                                       \
+				fprintf(stderr, "FAIL: ");                                                                             \
+				fprintf(stderr, __VA_ARGS__);                                                                          \
+				fprintf(stderr, "\n");                                                                                 \
+			}                                                                                                          \
+			failures++;                                                                                                \
+		}                                                                                                              \
+	} while (0)
+
+static void reset_state(void) {
+	pthread_mutex_lock(&lock);
+	memset(slots, 0, sizeof(slots));
+	priority_slot = -1;
+	flow_fast_motion = false;
+	transition_active = false;
+	list_window_epoch = 0;
+	warm.n_prefer = 0;
+	pthread_mutex_unlock(&lock);
+}
+
+int main(void) {
+	// List window visible rows (order 0..) beat neighbours, ordinary slots,
+	// and ordinary slots keep their lower-index order.
+	reset_state();
+	pthread_mutex_lock(&lock);
+	slot_request_locked(5, "/music/a.mp3", 72, true, false, 0, 0);
+	slot_request_locked(1, "/music/b.mp3", 72, true, false, 0, 0);
+	slot_request_locked(9, "/music/c.mp3", 72, true, true, 1, 1);
+	slot_request_locked(3, "/music/d.mp3", 72, true, true, 0, 1);
+	CHECK(next_pending() == 3, "visible order 0 did not win");
+	slots[3].pending = false;
+	slots[3].running = true;
+	slots[3].running_generation = slots[3].generation;
+	CHECK(next_pending() == 9, "neighbour order 1 did not come second");
+	slots[9].pending = false;
+	slots[9].running = true;
+	slots[9].running_generation = slots[9].generation;
+	CHECK(next_pending() == 1, "ordinary slots did not fall back to lowest index");
+	pthread_mutex_unlock(&lock);
+
+	// Two pending slots for the same source/size: only the best-ranked one is
+	// picked now; the other remains pending and loads from the fresh cache.
+	reset_state();
+	pthread_mutex_lock(&lock);
+	slot_request_locked(2, "/same.mp3", 72, true, true, 1, 1);
+	slot_request_locked(6, "/same.mp3", 72, true, true, 0, 1);
+	CHECK(next_pending() == 6, "duplicate source preferred higher slot index");
+	slots[6].pending = false;
+	slots[6].running = true;
+	slots[6].running_generation = slots[6].generation;
+	CHECK(next_pending() == 2, "duplicate source vanished after first job started");
+	pthread_mutex_unlock(&lock);
+
+	// Epoch jump: slots from the old window are discarded; slots still in the
+	// new window keep their generation and pending work.
+	reset_state();
+	const int old_slots[] = {0, 1};
+	const char *old_paths[] = {"/music/old-a.mp3", "/music/old-b.mp3"};
+	coverloader_request_list_window(old_slots, old_paths, 72, 2);
+	const int new_slots[] = {2};
+	const char *new_paths[] = {"/music/new.mp3"};
+	coverloader_request_list_window(new_slots, new_paths, 72, 1);
+	pthread_mutex_lock(&lock);
+	CHECK(!slots[0].pending && !slots[0].list_window, "old slot 0 survived window jump");
+	CHECK(!slots[1].pending && !slots[1].list_window, "old slot 1 survived window jump");
+	CHECK(slots[2].pending && slots[2].list_window && slots[2].list_order == 0, "new window slot not requested");
+	uint32_t gen = slots[2].generation;
+	pthread_mutex_unlock(&lock);
+	coverloader_request_list_window(new_slots, new_paths, 72, 1);
+	pthread_mutex_lock(&lock);
+	CHECK(slots[2].generation == gen && slots[2].pending, "same window restarted an identical request");
+	pthread_mutex_unlock(&lock);
+
+	// Release followed by the same request while the old decode still runs:
+	// the old generation will be dropped, so the new request must stay pending.
+	reset_state();
+	coverloader_request_preview(0, "/music/retry.mp3", 72);
+	pthread_mutex_lock(&lock);
+	CHECK(slots[0].pending, "initial slot request not pending");
+	slots[0].pending = false;
+	slots[0].running = true;
+	slots[0].running_generation = slots[0].generation;
+	uint32_t old_gen = slots[0].generation;
+	discard(&slots[0]);
+	CHECK(slots[0].running && slots[0].generation == old_gen + 1 && !slots[0].pending,
+		  "discard did not bump running slot generation");
+	slot_request_locked(0, "/music/retry.mp3", 72, true, false, 0, 0);
+	CHECK(slots[0].pending, "same request lost pending while stale decode runs");
+	slots[0].running = false; // old worker finishes and sees a stale generation
+	CHECK(next_pending() == 0, "retry request was not left for the worker");
+	pthread_mutex_unlock(&lock);
+
+	// Current in-flight decode for the same source still answers a duplicate
+	// request without scheduling another pass.
+	reset_state();
+	coverloader_request_preview(1, "/music/live.mp3", 72);
+	pthread_mutex_lock(&lock);
+	slots[1].pending = false;
+	slots[1].running = true;
+	slots[1].running_generation = slots[1].generation;
+	uint32_t live_gen = slots[1].generation;
+	slot_request_locked(1, "/music/live.mp3", 72, true, false, 0, 0);
+	CHECK(!slots[1].pending && slots[1].generation == live_gen, "live duplicate restarted running slot");
+	pthread_mutex_unlock(&lock);
+
+	printf("%d checks, %d failure(s)\n", checks, failures);
+	return failures == 0 ? 0 : 1;
+}

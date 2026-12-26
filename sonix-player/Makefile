@@ -279,7 +279,7 @@ TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=buil
 			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
-.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytm-albums test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio test-rageos test-preboot test-medialist-window test-cover-warmup test-flow-sleeves
+.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytm-albums test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio test-rageos test-preboot test-medialist-window test-cover-warmup test-coverloader test-flow-sleeves
 
 all: host compile_commands.json
 
@@ -499,6 +499,21 @@ $(COVER_WARMUP_TEST): build_host/test_cover_warmup.o \
 	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
 
 build_host/test_cover_warmup.o: tools/test_cover_warmup.c src/gui/nowplaying/cover.c src/gui/nowplaying/cover.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# Coverloader scheduling: list priority, duplicate source coalescing, epoch
+# cancellation and pending survival across a discarded in-flight decode.
+COVERLOADER_TEST = build_host/test_coverloader
+test-coverloader: $(COVERLOADER_TEST)
+	./$(COVERLOADER_TEST)
+
+$(COVERLOADER_TEST): build_host/test_coverloader.o \
+		$(filter-out build_host/main.o build_host/gui/nowplaying/coverloader.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_coverloader.o: tools/test_coverloader.c src/gui/nowplaying/coverloader.c \
+		src/gui/nowplaying/coverloader.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
 

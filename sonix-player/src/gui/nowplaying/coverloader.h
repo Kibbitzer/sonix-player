@@ -76,6 +76,18 @@ void coverloader_start(void);
 // immediately. Any earlier request on this slot is abandoned.
 void coverloader_request(int slot, const char *path, int size);
 
+// One batch for the rows of a list window, already ordered: visible rows from
+// top to bottom first, then the neighbours around them. A new call starts an
+// epoch: pending requests of the previous window that are not in this one are
+// abandoned, and repeated sources are coalesced by the worker. Entries that
+// already have a pending or finished result for the same source/size stay put.
+void coverloader_request_list_window(const int *slots, const char *const *paths, int size, int count);
+
+// Pauses list, background and warm jobs while the player changes track, so the
+// transition's own artwork preview/cover is never behind them. Player,
+// neighbour and the id question still run.
+void coverloader_set_transition(bool active);
+
 // The same, but a low-resolution cached thumbnail (if one exists) is handed
 // over first through coverloader_take_preview() while the sharp picture is
 // made; the final answer still arrives through coverloader_take().
@@ -140,9 +152,12 @@ bool coverloader_take(int slot, cover_image_t *out, bool *finished);
 // immediately.
 void coverloader_request_player(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h);
 
-// Collects the finished pair. `finished` goes true exactly once per request;
-// the return value says whether there was artwork. The backdrop can be empty
-// even when the cover is not.
+// Collects the staged result. The cover (or the news that there is none) comes
+// first with `finished` false while the backdrop is still being built; the
+// following call returns the backdrop alone with `finished` true. If both were
+// ready together they arrive in one call. `finished` goes true exactly once per
+// request; the return value says whether the cover was handed over this time.
+// The backdrop can be empty even when the cover is not.
 bool coverloader_take_player(cover_image_t *cover, cover_image_t *backdrop, bool *finished);
 
 // Collects the quick preview made from a cached thumbnail while the full
@@ -171,6 +186,10 @@ bool coverloader_take_player_id(uint64_t *id, bool *finished);
 // job, and a newer request replaces one not yet started.
 void coverloader_prefetch_player(const char *path, int cover_w, int cover_h);
 
+// Drops pending next/previous prefetch guesses (a track change makes them
+// obsolete). A decode already in flight finishes into the cache and is kept.
+void coverloader_discard_prefetch(void);
+
 // The neighbour a swipe is heading to (next or previous track): its cover
 // and blurred backdrop, asked for once when a horizontal drag engages and
 // collected while the finger is still down, so the incoming sleeve and its
@@ -178,7 +197,9 @@ void coverloader_prefetch_player(const char *path, int cover_w, int cover_h);
 // player's: behind the player's own artwork in priority, ahead of every
 // list thumbnail, newest request wins and a release abandons the rest.
 void coverloader_request_player_neighbour(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h);
+// Same staged take as coverloader_take_player(): cover first, backdrop after.
 bool coverloader_take_player_neighbour(cover_image_t *cover, cover_image_t *backdrop, bool *finished);
+bool coverloader_take_player_neighbour_preview(cover_image_t *out);
 void coverloader_release_player_neighbour(void);
 
 // ---------------------------------------------------------------------------

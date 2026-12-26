@@ -106,7 +106,9 @@ lv_obj_t *medialist_albums_screen;
 
 // How often finished artwork is collected while any is pending.
 #define THUMB_POLL_MS 150
+#define THUMB_ACTIVE_POLL_MS 33 // while a row on screen still waits for its cover
 #define HEAD_POLL_MS 30
+#define SCROLL_SETTLE_MS 70 // fine rebind/window request waits for the scroll to stop
 
 // The bin's red disc in selection mode.
 #define DELETE_FAB_SIZE 72
@@ -222,6 +224,7 @@ typedef struct {
 	bool has_thumb;
 	bool thumb_requested;
 	bool thumb_settled;
+	bool thumb_cache_checked; // one decode-free cache look per bound source
 	cover_image_t thumb;
 	char thumb_path[512]; // the file the picture, or the request for it, is of
 } row_t;
@@ -315,6 +318,7 @@ typedef struct {
 	// so reopening the same list puts the user back where they were.
 	char signature[600];
 	int saved_scroll;
+	bool scrolling; // a scroll is in flight: only cached art is shown
 
 	// The lists this one replaced on the same screen, newest last. One screen
 	// shows them all in turn -- "Show album" from Favourites opens the album
@@ -414,6 +418,9 @@ static panel_t panel_tracks = {.rows = rows_tracks, .pool_max = ROW_POOL};
 static panel_t panel_artist_albums = {.rows = rows_artist_albums, .pool_max = ROW_POOL_MAX};
 
 static lv_timer_t *thumb_timer;
+static lv_timer_t *scroll_settle_timer;
+static panel_t *scroll_settle_panel;
+static void scroll_settle_cb(lv_timer_t *timer);
 
 // ---------------------------------------------------------------------------
 // Ordering, remembered
@@ -1047,7 +1054,55 @@ static void row_drop_thumb(panel_t *p, row_t *row) {
 
 	row->thumb_requested = false;
 	row->thumb_settled = false;
+	row->thumb_cache_checked = false;
 	row->thumb_path[0] = '\0';
+}
+
+static int row_thumb_size(const panel_t *p) { return p->grid ? p->grid_cover : THUMB_SIZE; }
+
+static void row_set_thumb(panel_t *p, row_t *row, const char *source, cover_image_t *image, bool settled) {
+	(void)p;
+	cover_image_t old = row->thumb;
+	row->thumb = *image;
+	row->thumb.dsc.data = row->thumb.pixels;
+	row->has_thumb = true;
+	snprintf(row->thumb_path, sizeof(row->thumb_path), "%s", source);
+	row_show_cover(row, &row->thumb.dsc);
+	if (old.pixels) {
+		cover_free(&old);
+	}
+	if (settled) {
+		if (row->thumb_requested) {
+			coverloader_release(row_slot(p, row));
+			row->thumb_requested = false;
+		}
+		row->thumb_settled = true;
+	}
+}
+
+// Shows what the shared thumbnail database already has at the row's exact
+// size without decoding or scaling anything on the interface thread: an exact
+// cached size is final, and the worker still provides any scaled-down preview
+// from smaller cached sizes through coverloader_take_preview(). The lookup
+// runs once per bound source, not on every poll.
+static void row_try_cached_thumb(panel_t *p, row_t *row, const char *source) {
+	if (!source || !source[0] || row->thumb_settled || row->thumb_cache_checked) {
+		return;
+	}
+	row->thumb_cache_checked = true;
+	int size = row_thumb_size(p);
+	cover_image_t image;
+	memset(&image, 0, sizeof(image));
+	if (cover_thumb_cached(source, size, &image)) {
+		row_set_thumb(p, row, source, &image, true);
+		return;
+	}
+	// Three/four-column grids ask for tile sizes outside the warm set: show a
+	// cached image scaled to the tile now, while the worker still decodes the
+	// exact size.
+	if (cover_thumb_preview(source, size, &image)) {
+		row_set_thumb(p, row, source, &image, false);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1947,6 +2002,11 @@ static void row_bind(panel_t *p, row_t *row, int index) {
 	char shown[sizeof(((winrow_t *)0)->name)];
 	library_album_title(name, shown, sizeof(shown));
 	lv_label_set_text(row->label, shown);
+	// A cached cover comes up in the same frame the row is bound, without
+	// waiting for the worker.
+	if (panel_shows_icons(p) && path) {
+		row_try_cached_thumb(p, row, path);
+	}
 	// Decided here and not at construction, because the same panel serves
 	// Artists, Albums and Genres in turn: only the bind knows which list is
 	// loaded right now.
@@ -1978,111 +2038,197 @@ static void row_bind(panel_t *p, row_t *row, int index) {
 }
 
 // Requests artwork for the visible rows and collects what the worker has
-// finished. Same loop as the browser's thumbs_update.
+// finished. Same loop as the browser's thumbs_update, with the list window
+// ordered visible top-to-bottom first and its neighbours after, and cached
+// artwork applied synchronously before any decode is asked for.
 static void thumbs_update(panel_t *p) {
 	// The head's picture is the one thing on the page that changes its colour,
 	// so it is looked for more often than the rows' thumbnails while it comes.
-	if (head_poll(p)) {
+	bool head = head_poll(p);
+	if (head) {
 		lv_timer_set_period(thumb_timer, HEAD_POLL_MS);
 		lv_timer_resume(thumb_timer);
-	} else {
-		lv_timer_set_period(thumb_timer, THUMB_POLL_MS);
 	}
 
 	// No icons, no covers: loading thumbnails that would land in a hidden
 	// image is work for the worker and nothing else.
 	if (!panel_shows_icons(p)) {
+		if (!head) {
+			lv_timer_set_period(thumb_timer, THUMB_POLL_MS);
+		}
+		return;
+	}
+
+	int top = lv_obj_get_scroll_y(p->list);
+	int bottom = top + lv_obj_get_height(p->list);
+
+	// Order this pool's rows: on screen from top to bottom, then the rows above
+	// (nearest first) and below (nearest first). A row not in the pool is not
+	// part of this window.
+	row_t *sorted[ROW_POOL_MAX];
+	int n = 0;
+	for (int i = 0; i < p->pool; i++) {
+		row_t *row = &p->rows[i];
+		if (row->index < 0 || row->index >= p->count) {
+			continue;
+		}
+		int k = n++;
+		while (k > 0 && sorted[k - 1]->index > row->index) {
+			sorted[k] = sorted[k - 1];
+			k--;
+		}
+		sorted[k] = row;
+	}
+	bool on_screen_of[ROW_POOL_MAX];
+	int first_on = n, last_on = -1;
+	for (int i = 0; i < n; i++) {
+		int y = row_y(p, sorted[i]->index);
+		on_screen_of[i] = y + row_height(p) > top && y < bottom;
+		if (on_screen_of[i]) {
+			if (first_on == n) {
+				first_on = i;
+			}
+			last_on = i;
+		}
+	}
+	row_t *ordered[ROW_POOL_MAX];
+	bool ordered_on[ROW_POOL_MAX];
+	int no = 0;
+	if (last_on >= 0) {
+		for (int i = first_on; i <= last_on; i++) {
+			if (on_screen_of[i]) {
+				ordered[no] = sorted[i];
+				ordered_on[no++] = true;
+			}
+		}
+		for (int i = first_on - 1; i >= 0; i--) {
+			ordered[no] = sorted[i];
+			ordered_on[no++] = false;
+		}
+		for (int i = last_on + 1; i < n; i++) {
+			ordered[no] = sorted[i];
+			ordered_on[no++] = false;
+		}
+	} else {
+		for (int i = 0; i < n; i++) {
+			ordered[no] = sorted[i];
+			ordered_on[no++] = false;
+		}
+	}
+
+	if (p->scrolling) {
+		// Fast scroll: row_bind() already applied any exact cached art; the
+		// scaled preview and sharp requests wait for the list to settle
+		// (SCROLL_SETTLE_MS) so scroll frames do no cache loading here.
+		if (!head) {
+			lv_timer_set_period(thumb_timer, THUMB_POLL_MS);
+		}
 		return;
 	}
 
 	bool anything_pending = false;
 	bool on_screen_pending = false;
-	int top = lv_obj_get_scroll_y(p->list);
-	int bottom = top + lv_obj_get_height(p->list);
+	int size = row_thumb_size(p);
+	int win_slots[ROW_POOL_MAX];
+	const char *win_paths[ROW_POOL_MAX];
+	row_t *win_rows[ROW_POOL_MAX];
+	bool win_new[ROW_POOL_MAX];
+	int nwin = 0;
 
-	// The rows on screen first, then those kept either side of it. The worker
-	// serves the lowest slot first, whatever the screen shows, so a row off the
-	// screen is only asked for once every row on it has its answer -- otherwise
-	// the rows kept above the screen are decoded before the ones in sight.
-	for (int pass = 0; pass < 2; pass++) {
-		for (int i = 0; i < p->pool; i++) {
-			row_t *row = &p->rows[i];
-			if (row->index < 0 || row->index >= p->count || row->thumb_settled) {
-				continue;
-			}
-			int y = row_y(p, row->index);
-			bool on_screen = y + row_height(p) > top && y < bottom;
-			if (on_screen != (pass == 0)) {
-				continue;
-			}
-
-			const char *source = NULL;
-			if (!row_at(p, row->index, NULL, &source)) {
-				// The list went stale under the row: the next window_update()
-				// reads it again and binds the row anew. Not "no artwork".
-				if (!p->from_paths && library_index_stale(p->ix)) {
-					anything_pending = true;
-					continue;
-				}
-				row->thumb_settled = true;
-				continue;
-			}
-			if (!source) {
-				row->thumb_settled = true; // nothing to load art from
-				continue;
-			}
-
-			int slot = row_slot(p, row);
-			if (!row->thumb_requested) {
-				if (!on_screen && on_screen_pending) {
-					anything_pending = true; // its turn comes on a later tick
-					continue;
-				}
-				coverloader_request_preview(slot, source, p->grid ? p->grid_cover : THUMB_SIZE);
-				if (on_screen) {
-					coverloader_warm_prefer(source);
-				}
-				row->thumb_requested = true;
-				snprintf(row->thumb_path, sizeof(row->thumb_path), "%s", source);
-			}
-
-			bool finished = false;
-			cover_image_t image;
-			memset(&image, 0, sizeof(image));
-			if (coverloader_take(slot, &image, &finished)) {
-				cover_image_t old = row->thumb;
-				row->thumb = image;
-				row->has_thumb = true;
-				row->thumb_settled = true;
-				row_show_cover(row, &row->thumb.dsc);
-				if (old.pixels) {
-					cover_free(&old);
-				}
-			} else if (finished) {
-				if (row->has_thumb) {
-					row_show_glyph(p, row);
-					cover_free(&row->thumb);
-					row->has_thumb = false;
-				}
-				row->thumb_settled = true; // no artwork in this file
-			} else {
-				if (!row->has_thumb) {
-					cover_image_t preview;
-					memset(&preview, 0, sizeof(preview));
-					if (coverloader_take_preview(slot, &preview)) {
-						row->thumb = preview;
-						row->has_thumb = true;
-						row_show_cover(row, &row->thumb.dsc);
-					}
-				}
+	for (int i = 0; i < no; i++) {
+		row_t *row = ordered[i];
+		if (row->thumb_settled) {
+			continue;
+		}
+		const char *source = NULL;
+		if (!row_at(p, row->index, NULL, &source)) {
+			if (!p->from_paths && library_index_stale(p->ix)) {
 				anything_pending = true;
-				if (on_screen) {
-					on_screen_pending = true;
+				continue;
+			}
+			row->thumb_settled = true;
+			continue;
+		}
+		if (!source) {
+			row->thumb_settled = true; // nothing to load art from
+			continue;
+		}
+		if (!row->thumb_cache_checked) {
+			row_try_cached_thumb(p, row, source);
+		}
+		if (row->thumb_settled) {
+			continue;
+		}
+		int slot = row_slot(p, row);
+		if (slot < 0) {
+			continue;
+		}
+		win_slots[nwin] = slot;
+		win_paths[nwin] = source;
+		win_rows[nwin] = row;
+		win_new[nwin] = !row->thumb_requested;
+		nwin++;
+	}
+
+	if (nwin > 0) {
+		coverloader_request_list_window(win_slots, win_paths, size, nwin);
+		for (int i = 0; i < nwin; i++) {
+			if (!win_new[i]) {
+				continue;
+			}
+			row_t *row = win_rows[i];
+			row->thumb_requested = true;
+			snprintf(row->thumb_path, sizeof(row->thumb_path), "%s", win_paths[i]);
+			// Pre-warm this row's sizes too, so the next scroll pass finds
+			// cached art for the visible page and the rows around it.
+			coverloader_warm_prefer(win_paths[i]);
+		}
+	}
+
+	for (int i = 0; i < no; i++) {
+		row_t *row = ordered[i];
+		if (row->thumb_settled) {
+			continue;
+		}
+		const char *source = NULL;
+		if (!row_at(p, row->index, NULL, &source)) {
+			continue;
+		}
+		int slot = row_slot(p, row);
+		bool finished = false;
+		cover_image_t image;
+		memset(&image, 0, sizeof(image));
+		const char *shown_source = row->thumb_path[0] ? row->thumb_path : source;
+		if (coverloader_take(slot, &image, &finished)) {
+			row_set_thumb(p, row, shown_source ? shown_source : "", &image, true);
+		} else if (finished) {
+			if (row->has_thumb) {
+				row_show_glyph(p, row);
+				cover_free(&row->thumb);
+				row->has_thumb = false;
+			}
+			row->thumb_requested = false;
+			row->thumb_settled = true; // no artwork in this file
+		} else {
+			if (!row->has_thumb) {
+				cover_image_t preview;
+				memset(&preview, 0, sizeof(preview));
+				if (coverloader_take_preview(slot, &preview)) {
+					row_set_thumb(p, row, shown_source ? shown_source : "", &preview, false);
 				}
+			}
+			anything_pending = true;
+			if (ordered_on[i]) {
+				on_screen_pending = true;
 			}
 		}
 	}
 
+	if (head) {
+		lv_timer_set_period(thumb_timer, HEAD_POLL_MS);
+	} else {
+		lv_timer_set_period(thumb_timer, on_screen_pending ? THUMB_ACTIVE_POLL_MS : THUMB_POLL_MS);
+	}
 	if (anything_pending) {
 		lv_timer_resume(thumb_timer);
 	}
@@ -2726,9 +2872,35 @@ static void index_build(panel_t *p, gui_config_t *cfg) {
 
 static void head_follow(panel_t *p);
 
+static void scroll_clear_panels(panel_t *except) {
+	panel_t *const panels[] = {&panel_names, &panel_tracks, &panel_artist_albums};
+	for (size_t i = 0; i < sizeof(panels) / sizeof(panels[0]); i++) {
+		if (panels[i] != except) {
+			panels[i]->scrolling = false;
+		}
+	}
+}
+
+static void scroll_settle_cb(lv_timer_t *timer) {
+	lv_timer_pause(timer);
+	panel_t *p = scroll_settle_panel;
+	if (!p) {
+		return;
+	}
+	scroll_clear_panels(NULL);
+	window_update(p);
+}
+
 static void scroll_cb(lv_event_t *e) {
 	panel_t *p = lv_event_get_user_data(e);
+	scroll_clear_panels(p);
 	p->saved_scroll = lv_obj_get_scroll_y(p->list);
+	p->scrolling = true;
+	if (scroll_settle_timer) {
+		scroll_settle_panel = p;
+		lv_timer_resume(scroll_settle_timer);
+		lv_timer_reset(scroll_settle_timer);
+	}
 	index_flash(p);
 	head_follow(p);
 	window_update(p);
@@ -4019,6 +4191,7 @@ static void row_build(panel_t *p, row_t *row) {
 	row->has_thumb = false;
 	row->thumb_requested = false;
 	row->thumb_settled = false;
+	row->thumb_cache_checked = false;
 }
 
 // The rows a grid of three or four columns adds past ROW_POOL, built the first
@@ -5643,6 +5816,8 @@ void medialist_init(gui_config_t *cfg) {
 
 	thumb_timer = lv_timer_create(thumb_timer_cb, THUMB_POLL_MS, NULL);
 	lv_timer_pause(thumb_timer);
+	scroll_settle_timer = lv_timer_create(scroll_settle_cb, SCROLL_SETTLE_MS, NULL);
+	lv_timer_pause(scroll_settle_timer);
 
 	// The A-Z strip fades itself out; one timer serves all three panels.
 	//

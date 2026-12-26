@@ -196,8 +196,8 @@ int main(void) {
 
 	cover_set_cache_dir(TEST_ROOT);
 
-	const int sizes[] = {210, 134, 72};
-	CHECK(cover_thumb_warm(TEST_ROOT "/track.mp3", sizes, 3), "warm-up failed on a track with a cover");
+	const int sizes[] = {72, 164, 210, 256};
+	CHECK(cover_thumb_warm(TEST_ROOT "/track.mp3", sizes, 4), "warm-up failed on a track with a cover");
 
 	for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
 		cover_image_t img;
@@ -222,6 +222,33 @@ int main(void) {
 		cover_free(&preview);
 	}
 
+	// The Sleeves/Cover Flow 164 px cache entry and a decode-free preview
+	// scaled from it: the list finds the same shared thumbnail database.
+	cover_image_t sleeves_img;
+	memset(&sleeves_img, 0, sizeof(sleeves_img));
+	double s0 = now_ns();
+	bool got_sleeves = cover_thumb_load(TEST_ROOT "/track.mp3", false, 164, &sleeves_img);
+	double s1 = now_ns();
+	CHECK(got_sleeves, "shared sleeves 164 px lookup missing");
+	if (got_sleeves) {
+		CHECK((int)sleeves_img.dsc.header.w == 164 && (int)sleeves_img.dsc.header.h == 164,
+			  "sleeves image size %dx%d", (int)sleeves_img.dsc.header.w, (int)sleeves_img.dsc.header.h);
+		cover_free(&sleeves_img);
+	}
+	cover_image_t scaled;
+	memset(&scaled, 0, sizeof(scaled));
+	double pv0 = now_ns();
+	bool got_scaled = cover_thumb_preview(TEST_ROOT "/track.mp3", 100, &scaled);
+	double pv1 = now_ns();
+	CHECK(got_scaled, "preview scaled from shared cache missing");
+	if (got_scaled) {
+		CHECK((int)scaled.dsc.header.w == 100 && (int)scaled.dsc.header.h == 100, "scaled preview size %dx%d",
+			  (int)scaled.dsc.header.w, (int)scaled.dsc.header.h);
+		cover_free(&scaled);
+	}
+	CHECK((pv1 - pv0) / 1e6 < 50.0, "cached preview took %.2f ms", (pv1 - pv0) / 1e6);
+	printf("[bench] shared 164 px read %.2f ms, cached preview %.2f ms\n", (s1 - s0) / 1e6, (pv1 - pv0) / 1e6);
+
 	// Persistence: closing and reopening the cache still answers from disk.
 	cover_set_cache_dir(TEST_ROOT);
 	cover_image_t again;
@@ -230,10 +257,10 @@ int main(void) {
 	cover_free(&again);
 
 	// A second warm pass finds everything cached and does not fail.
-	CHECK(cover_thumb_warm(TEST_ROOT "/track.mp3", sizes, 3), "second warm-up failed");
+	CHECK(cover_thumb_warm(TEST_ROOT "/track.mp3", sizes, 4), "second warm-up failed");
 
 	// No artwork: remembered as a miss, and no preview is invented.
-	CHECK(!cover_thumb_warm(TEST_ROOT "/empty/empty.mp3", sizes, 3), "warm-up claimed artwork for an empty track");
+	CHECK(!cover_thumb_warm(TEST_ROOT "/empty/empty.mp3", sizes, 4), "warm-up claimed artwork for an empty track");
 	cover_image_t none;
 	memset(&none, 0, sizeof(none));
 	CHECK(!cover_thumb_cached(TEST_ROOT "/empty/empty.mp3", 210, &none), "empty track produced a cached image");
@@ -282,6 +309,23 @@ int main(void) {
 		}
 	}
 
+	// Player prefetch: the full cover lands in the player cache, so the next
+	// request comes back without a source decode.
+	cover_prefetch_player(TEST_ROOT "/next/next.mp3", 360, 360);
+	cover_image_t pf_cover, pf_backdrop;
+	memset(&pf_cover, 0, sizeof(pf_cover));
+	memset(&pf_backdrop, 0, sizeof(pf_backdrop));
+	double pf0 = now_ns();
+	bool got_pf = cover_load_player_images(TEST_ROOT "/next/next.mp3", 360, 360, &pf_cover, 0, 0, NULL);
+	double pf1 = now_ns();
+	CHECK(got_pf, "prefetched player cover missing");
+	if (got_pf) {
+		CHECK((int)pf_cover.dsc.header.w == 360 && (int)pf_cover.dsc.header.h == 360,
+			  "prefetched player cover size %dx%d", (int)pf_cover.dsc.header.w, (int)pf_cover.dsc.header.h);
+		cover_free(&pf_cover);
+	}
+	printf("[bench] prefetched player cover hit %.2f ms\n", (pf1 - pf0) / 1e6);
+
 	// Low-res impostor first frame: with the cache warm, the player asks for
 	// its box and a frame comes back instantly (no decode on the UI path).
 	cover_image_t imp;
@@ -316,6 +360,31 @@ int main(void) {
 		cover_free(&imp);
 	}
 	printf("[bench] prev precache %.2f ms, next precache %.2f ms (cold decodes)\n", (t1 - t0) / 1e6, (t2 - t1) / 1e6);
+	// Only the 164 px shared cache warms: the player preview still finds it
+	// (candidates now include 164) without another source decode.
+	mkdir(TEST_ROOT "/only164", 0755);
+	remove(TEST_ROOT "/only164/cover.png");
+	remove(TEST_ROOT "/only164/only.mp3");
+	CHECK(write_test_png(TEST_ROOT "/only164/cover.png", 200, 200), "could not write only164 png");
+	FILE *o = fopen(TEST_ROOT "/only164/only.mp3", "wb");
+	if (o) {
+		fclose(o);
+	}
+	const int only164[] = {164};
+	CHECK(cover_thumb_warm(TEST_ROOT "/only164/only.mp3", only164, 1), "164-only warm failed");
+	cover_image_t only_prev;
+	memset(&only_prev, 0, sizeof(only_prev));
+	CHECK(cover_load_player_preview(TEST_ROOT "/only164/only.mp3", 360, &only_prev),
+		  "player preview did not use the 164 px cache");
+	if (only_prev.pixels) {
+		CHECK((int)only_prev.dsc.header.w == 360 && (int)only_prev.dsc.header.h == 360,
+			  "164-only preview size %dx%d", (int)only_prev.dsc.header.w, (int)only_prev.dsc.header.h);
+		cover_free(&only_prev);
+	}
+	remove(TEST_ROOT "/only164/cover.png");
+	remove(TEST_ROOT "/only164/only.mp3");
+	rmdir(TEST_ROOT "/only164");
+
 	// Re-warm pass is pure cache: much faster than the cold precache.
 	double t3 = now_ns();
 	CHECK(cover_thumb_warm(TEST_ROOT "/next/next.mp3", warm_all, 6), "next re-warm failed");

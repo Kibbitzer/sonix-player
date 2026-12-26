@@ -3906,6 +3906,7 @@ static void prefetch_next_cover(void) {
 	if (!power_screen_is_on() || live_mode) {
 		return;
 	}
+	coverloader_discard_prefetch(); // neighbours of the old track are obsolete
 	char next[512];
 	if (playlist_peek_auto(next, sizeof(next))) {
 		prefetch_cover_path(next);
@@ -4058,7 +4059,15 @@ static int neighbour_dir;
 static bool neighbour_active;
 static bool neighbour_requested;
 static bool neighbour_ready;
+static bool neighbour_has_full; // false while only the cached preview rides in
 static void reload_cover_now(const char *filepath);
+
+// Tells the coverloader to hold list/prefetch/background work while the player
+// is changing track, so the new cover/preview is never queued behind them.
+static void cover_transition_sync(void) {
+	bool busy = cover_fx_pending || cover_fx_anim.active || backdrop_fx_active || cover_request_outstanding;
+	coverloader_set_transition(busy);
+}
 
 static void cover_fx_flush_reload(void) {
 	if (!cover_fx_deferred) {
@@ -4158,6 +4167,7 @@ static void neighbour_discard(void) {
 	neighbour_active = false;
 	neighbour_requested = false;
 	neighbour_ready = false;
+	neighbour_has_full = false;
 	neighbour_dir = 0;
 	neighbour_path[0] = '\0';
 	if (cover_next_img) {
@@ -4305,6 +4315,7 @@ static void neighbour_ensure(int dir) {
 	neighbour_dir = dir;
 	neighbour_active = true;
 	neighbour_requested = true;
+	neighbour_has_full = false;
 	neighbour_req_epoch = ++neighbour_epoch;
 	int cover_w, cover_h;
 	cover_request_size(&cover_w, &cover_h);
@@ -4321,12 +4332,45 @@ static void neighbour_poll(void) {
 	if (!neighbour_requested) {
 		return;
 	}
+	lv_obj_t *art = cover_fx_art();
+	int32_t x = art ? lv_obj_get_style_translate_x(art, 0) : 0;
+	if (!neighbour_ready) {
+		cover_image_t preview;
+		memset(&preview, 0, sizeof(preview));
+		if (coverloader_take_player_neighbour_preview(&preview)) {
+			if (neighbour_req_epoch != neighbour_epoch || !neighbour_active) {
+				cover_free(&preview);
+			} else {
+				cover_free(&neighbour_cover);
+				neighbour_cover = preview;
+				neighbour_cover.dsc.data = neighbour_cover.pixels;
+				neighbour_has_full = false;
+				neighbour_ready = true;
+				neighbour_place(x);
+			}
+		}
+	}
 	cover_image_t cover, backdrop_img;
 	memset(&cover, 0, sizeof(cover));
 	memset(&backdrop_img, 0, sizeof(backdrop_img)); // a not-found take writes neither
 	bool finished = false;
 	bool has = coverloader_take_player_neighbour(&cover, &backdrop_img, &finished);
-	if (!finished) {
+	if (!has && !finished) {
+		return;
+	}
+	if (has && !finished) {
+		// The sleeve is ready before its backdrop: show it now, the backdrop
+		// joins it on the next collect without holding the drag.
+		if (neighbour_req_epoch != neighbour_epoch || !neighbour_active) {
+			cover_free(&cover);
+			return;
+		}
+		cover_free(&neighbour_cover);
+		neighbour_cover = cover;
+		neighbour_cover.dsc.data = neighbour_cover.pixels;
+		neighbour_has_full = false;
+		neighbour_ready = true;
+		neighbour_place(x);
 		return;
 	}
 	neighbour_requested = false;
@@ -4336,17 +4380,31 @@ static void neighbour_poll(void) {
 		return;
 	}
 	if (!has) {
-		return; // no artwork there: the drag runs as it always did
+		// Backdrop stage for the sleeve already shown, or no artwork at all.
+		if (backdrop_img.pixels) {
+			cover_free(&neighbour_backdrop);
+			neighbour_backdrop = backdrop_img;
+			neighbour_backdrop.dsc.data = neighbour_backdrop.pixels;
+			if (neighbour_cover.pixels) {
+				neighbour_has_full = true;
+				neighbour_ready = true;
+				neighbour_place(x);
+			}
+		} else {
+			cover_free(&backdrop_img);
+		}
+		return;
 	}
+	cover_free(&neighbour_cover);
+	cover_free(&neighbour_backdrop);
 	neighbour_cover = cover;
 	neighbour_cover.dsc.data = neighbour_cover.pixels;
 	neighbour_backdrop = backdrop_img;
 	if (neighbour_backdrop.pixels) {
 		neighbour_backdrop.dsc.data = neighbour_backdrop.pixels;
 	}
+	neighbour_has_full = true;
 	neighbour_ready = true;
-	lv_obj_t *art = cover_fx_art();
-	int32_t x = art ? lv_obj_get_style_translate_x(art, 0) : 0;
 	neighbour_place(x);
 }
 
@@ -4355,6 +4413,14 @@ static void cover_fx_apply(lv_obj_t *obj, int32_t x) {
 		return;
 	}
 	lv_obj_set_style_translate_x(obj, x, 0);
+}
+
+// Full-screen backdrop pages are not translated on every animation frame:
+// invalidating the whole screen each tick is what made the track-change slide
+// stutter on the device. They stay put and the canonical surface swaps when
+// the cover's ride finishes.
+static bool cover_fx_full_backdrop_obj(lv_obj_t *obj) {
+	return full_backdrop_now() && (obj == studio_bg || obj == studio_bg_next);
 }
 
 static void cover_fx_exec(void *var, int32_t v) {
@@ -4366,10 +4432,10 @@ static void cover_fx_exec(void *var, int32_t v) {
 	if (fx->obj2) {
 		cover_fx_apply(fx->obj2, fx->from_x2 + (fx->to_x2 - fx->from_x2) * v / 1000);
 	}
-	if (fx->obj3) {
+	if (fx->obj3 && !cover_fx_full_backdrop_obj(fx->obj3)) {
 		cover_fx_apply(fx->obj3, fx->from_x3 + (fx->to_x3 - fx->from_x3) * v / 1000);
 	}
-	if (fx->obj4) {
+	if (fx->obj4 && !cover_fx_full_backdrop_obj(fx->obj4)) {
 		cover_fx_apply(fx->obj4, fx->from_x4 + (fx->to_x4 - fx->from_x4) * v / 1000);
 	}
 }
@@ -4382,14 +4448,17 @@ static void cover_fx_preview_swap(void) {
 	cover_fx_preview = false;
 	backdrop_fx_active = false; // the canonical surfaces take over below
 	cover_fx_reset_all();
-	if (!full_backdrop_now()) {
-		lv_obj_set_style_bg_image_src(player_menu,
-									  current_backdrop.pixels ? &current_backdrop.dsc : NULL, 0);
-	} else if (studio_bg) {
-		lv_image_set_src(studio_bg, current_backdrop.pixels ? &current_backdrop.dsc : NULL);
-		lv_obj_set_hidden(studio_bg, current_backdrop.pixels == NULL);
+	if (current_backdrop.pixels) {
+		// The staged backdrop may still be decoding: until it arrives the
+		// held previous one must stay on screen rather than clearing.
+		if (!full_backdrop_now()) {
+			lv_obj_set_style_bg_image_src(player_menu, &current_backdrop.dsc, 0);
+		} else if (studio_bg) {
+			lv_image_set_src(studio_bg, &current_backdrop.dsc);
+			lv_obj_set_hidden(studio_bg, false);
+		}
+		cover_free(&held_backdrop);
 	}
-	cover_free(&held_backdrop);
 	neighbour_discard();
 }
 
@@ -4415,6 +4484,7 @@ static void cover_fx_done(lv_anim_t *a) {
 			cover_fx_flush_reload();
 		}
 		cover_fx_preview_swap();
+		cover_transition_sync();
 		return;
 	}
 	if (fx->hold && cover_fx_pending) {
@@ -4424,6 +4494,7 @@ static void cover_fx_done(lv_anim_t *a) {
 		if (cover_fx_deferred) {
 			cover_fx_flush_reload();
 		}
+		cover_transition_sync();
 		return;
 	}
 	cover_fx_reset_obj(obj);
@@ -4433,13 +4504,14 @@ static void cover_fx_done(lv_anim_t *a) {
 	if (preview) {
 		cover_fx_preview = false;
 		neighbour_discard(); // snapback done: the neighbour goes back off stage
-	} else if (obj3 && backdrop_fx_active) {
+	} else if (backdrop_fx_active) {
 		// The arrival slide is home: the canonical surfaces take the new
 		// backdrop in this same callback and the pages go away.
 		backdrop_fx_active = false;
 		backdrop_commit_canonical();
 		backdrop_next_hide();
 	}
+	cover_transition_sync();
 }
 
 static void cover_fx_anim_cancel(void) {
@@ -4506,6 +4578,7 @@ static void cover_fx_cancel_pending_ex(bool keep_preview) {
 	if (cover_fx_deferred) {
 		cover_fx_flush_reload(); // a newer swipe cannot drop the track's decode
 	}
+	cover_transition_sync();
 }
 
 static void cover_fx_cancel_pending(void) { cover_fx_cancel_pending_ex(false); }
@@ -4542,6 +4615,7 @@ static bool cover_fx_commit(int dir) {
 			cover_fx_anim.hold = true;
 		}
 	}
+	cover_transition_sync();
 	return true;
 }
 
@@ -4630,7 +4704,7 @@ static void cover_fx_slide_in(bool has_cover, int dir) {
 	}
 	lv_obj_t *bd = NULL;
 	lv_obj_t *bd_old = NULL;
-	if (arrival) {
+	if (arrival && !full_backdrop_now()) {
 		bd = cover_fx_next_backdrop();
 		bd_old = cover_fx_old_backdrop();
 		if (bd_old && !full_backdrop_now()) {
@@ -4709,6 +4783,19 @@ static void cover_fx_land(bool has_cover) {
 		return;
 	}
 	cover_fx_slide_in(has_cover, dir);
+}
+
+// Finishes a staged cover/backdrop arrival: a pending swipe lands, and a
+// stepped load with a held backdrop still slides even without a swipe.
+static void cover_fx_finish_staged(bool has_cover, bool had_held) {
+	bool stepped = cover_fx_load_stepped;
+	cover_fx_load_stepped = false;
+	if (has_cover && cover_fx_pending) {
+		cover_fx_land(true);
+	} else if (stepped && has_cover && cover_fx_allowed() && had_held && player_swipe_gestures() &&
+			   !metro_layout_now() && lyrics_progress == 0) {
+		cover_fx_slide_in(true, cover_fx_refresh_dir);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -4906,8 +4993,8 @@ static void reload_cover_now(const char *filepath) {
 		// buffers instead (apply_cover_result), so at most one cover and
 		// one backdrop for this track exist, plus the held previous
 		// backdrop while it fades out. Any other case decodes as before.
-		if (neighbour_ready && neighbour_active && neighbour_cover.pixels && !cover_fx_anim.active &&
-			strcmp(neighbour_path, filepath) == 0) {
+		if (neighbour_ready && neighbour_has_full && neighbour_active && neighbour_cover.pixels &&
+			!cover_fx_anim.active && strcmp(neighbour_path, filepath) == 0) {
 			cover_neighbour_promote = true;
 		} else {
 			cover_neighbour_promote = false; // a real decode supersedes any stale promote
@@ -4941,6 +5028,7 @@ static void reload_cover_now(const char *filepath) {
 			cover_fx_land(false);
 		}
 	}
+	cover_transition_sync();
 }
 
 // While a swipe's old sleeve is still sliding out, the reload waits for that
@@ -5070,6 +5158,91 @@ static void apply_cover_preview(void) {
 	miniplayer_refresh();
 }
 
+// Applies the full cover as soon as its decode lands, while the blurred
+// backdrop is still being built. The held backdrop stays up underneath.
+static void apply_cover_stage(cover_image_t *incoming) {
+	cover_shown_id = cover_incoming_id;
+	if (cover_shown_id == 0 && cover_shown_path[0]) {
+		cover_id_state = COVER_ID_MEASURE;
+		coverloader_request_player_id(cover_shown_path);
+		cover_poll_start();
+	}
+	if (current_cover.pixels) {
+		lv_image_set_src(cover_img, NULL);
+		if (studio_cover) {
+			lv_image_set_src(studio_cover, NULL);
+		}
+		cover_free(&current_cover);
+	}
+	current_cover = *incoming;
+	current_cover.dsc.data = current_cover.pixels;
+	lv_image_set_src(cover_img, &current_cover.dsc);
+	lv_obj_set_size(cover_img, current_cover.dsc.header.w, current_cover.dsc.header.h);
+	lv_obj_center(cover_img);
+	cover_show(true);
+	set_over_cover(true);
+	album_tone_recompute();
+	cover_highlight_sync();
+	paint_alt_tint();
+	lv_obj_invalidate(cover_panel);
+	lv_obj_invalidate(player_menu);
+	if (layout_studio_now) {
+		studio_refresh_cover();
+	} else if (layout_alt_now) {
+		full_backdrop_refresh();
+	}
+	bar_over_player_update();
+	cover_incoming_id = 0;
+	cover_fx_finish_staged(true, held_backdrop.pixels != NULL);
+	cover_transition_sync();
+	miniplayer_refresh();
+}
+
+// Applies the backdrop after its cover is already on screen. No frame-by-frame
+// slide: the new backdrop lands in place and the request finishes here.
+static void apply_backdrop_stage(cover_image_t *incoming) {
+	bool has = incoming && incoming->pixels;
+	bool had_held = held_backdrop.pixels != NULL;
+	if (current_backdrop.pixels) {
+		cover_free(&current_backdrop);
+	}
+	memset(&current_backdrop, 0, sizeof(current_backdrop));
+	if (has) {
+		current_backdrop = *incoming;
+		current_backdrop.dsc.data = current_backdrop.pixels;
+	}
+	backdrop_fx_active = false;
+	cover_free(&held_backdrop);
+	backdrop_next_hide();
+	cover_fx_reset_obj(studio_bg);
+	if (!metro_layout_now()) {
+		lv_obj_set_style_bg_image_src(player_menu, has ? &current_backdrop.dsc : NULL, 0);
+	}
+	if (full_backdrop_now() && studio_bg) {
+		lv_image_set_src(studio_bg, has ? &current_backdrop.dsc : NULL);
+		lv_obj_set_hidden(studio_bg, !has);
+	}
+	set_over_cover(true);
+	if (has) {
+		lyrics_bg_prepare();
+	} else {
+		lyrics_bg_forget();
+	}
+	lv_obj_invalidate(cover_panel);
+	lv_obj_invalidate(player_menu);
+	bar_over_player_update();
+	if (layout_studio_now) {
+		studio_refresh_cover();
+	} else if (layout_alt_now) {
+		full_backdrop_refresh();
+	}
+	cover_request_outstanding = false;
+	cover_incoming_id = 0;
+	cover_fx_finish_staged(current_cover.pixels != NULL, had_held);
+	cover_transition_sync();
+	miniplayer_refresh();
+}
+
 // Picks up the worker's finished artwork, if any. Runs on the UI thread from
 // the progress timer, so touching widgets here is allowed.
 static void apply_cover_result(void) {
@@ -5093,8 +5266,8 @@ static void apply_cover_result(void) {
 		// of decoding the same path a second time beside them.
 		cover_neighbour_promote = false;
 		finished = true;
-		if (neighbour_ready && neighbour_active && neighbour_cover.pixels && cover_shown_path[0] &&
-			strcmp(neighbour_path, cover_shown_path) == 0) {
+		if (neighbour_ready && neighbour_has_full && neighbour_active && neighbour_cover.pixels &&
+			cover_shown_path[0] && strcmp(neighbour_path, cover_shown_path) == 0) {
 			reused_centred = cover_fx_preview;
 			new_cover = neighbour_cover;
 			memset(&neighbour_cover, 0, sizeof(neighbour_cover));
@@ -5117,8 +5290,16 @@ static void apply_cover_result(void) {
 		}
 	} else {
 		has_cover = coverloader_take_player(&new_cover, &new_backdrop, &finished);
-		if (!finished) {
+		if (!has_cover && !finished) {
 			return; // still decoding; the placeholder stays up
+		}
+		if (has_cover && !finished) {
+			apply_cover_stage(&new_cover);
+			return;
+		}
+		if (!has_cover && finished && (new_backdrop.pixels || current_cover.pixels)) {
+			apply_backdrop_stage(&new_backdrop);
+			return;
 		}
 	}
 	cover_request_outstanding = false;
@@ -5131,8 +5312,8 @@ static void apply_cover_result(void) {
 	// showing them are repointed/hidden below, in this same callback) --
 	// never two covers and three backdrops at once. A backdrop the
 	// neighbour did not bring (Metro-sized neighbour) keeps the decode's.
-	if (!promoted && has_cover && neighbour_ready && neighbour_active && neighbour_cover.pixels &&
-		cover_shown_path[0] && strcmp(neighbour_path, cover_shown_path) == 0) {
+	if (!promoted && has_cover && neighbour_ready && neighbour_has_full && neighbour_active &&
+		neighbour_cover.pixels && cover_shown_path[0] && strcmp(neighbour_path, cover_shown_path) == 0) {
 		cover_free(&new_cover);
 		reused_centred = cover_fx_preview;
 		new_cover = neighbour_cover;
@@ -5327,6 +5508,7 @@ static void apply_cover_result(void) {
 	}
 	// No artwork: the placeholder is already showing.
 
+	cover_transition_sync();
 	miniplayer_refresh();
 }
 
@@ -5336,6 +5518,7 @@ static void cover_poll_cb(lv_timer_t *timer) {
 	apply_cover_id_result();
 	apply_cover_result();
 	neighbour_poll();
+	cover_transition_sync();
 	if (!cover_request_outstanding && cover_id_state == COVER_ID_IDLE && !neighbour_requested) {
 		lv_timer_pause(timer);
 	}

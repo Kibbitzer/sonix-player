@@ -27,10 +27,14 @@ typedef struct {
 	int art_w, art_h;
 
 	uint32_t generation; // bumped by every request and every release
+	uint32_t running_generation; // generation the in-flight decode started with
 	bool pending;		 // asked for, not started
 	bool running;		 // the worker is on it now
 	bool flow;			 // Cover Flow's sharp request pool
 	int rank;			 // lower is picked first
+	bool list_window;	 // part of the active medialist window batch
+	int list_order;		 // 0.. top-to-bottom, then neighbours
+	uint32_t list_epoch; // window batch generation
 
 	bool done;	// a result is waiting to be collected
 	bool found; // ... and whether that result is a picture or "no artwork"
@@ -57,6 +61,8 @@ typedef struct {
 
 	bool done;
 	bool found;
+	bool cover_done;  // the first image is ready before the backdrop
+	bool cover_taken; // ... and has already been handed over
 	cover_image_t first;
 	cover_image_t second;
 	// The player's quick preview: a cached thumbnail scaled to the cover box,
@@ -88,14 +94,17 @@ typedef struct {
 
 static id_job_t player_id_job;
 
-// The next/previous track's cover, made only to be kept in the cache. No
-// generation and no result: a newer request replaces the oldest waiting one.
-#define PREFETCH_MAX 4
+// The next/previous track's preview and cover, made only to be kept in the
+// cache. Only the two neighbours are kept; a newer request replaces the oldest
+// waiting one. Preview/thumb runs before the full cover, as separate steps.
+#define PREFETCH_MAX 2
 static struct {
 	char path[512];
 	int w, h;
-	bool pending;
+	bool preview_pending;
+	bool full_pending;
 } prefetch_jobs[PREFETCH_MAX];
+static const int prefetch_preview_sizes[] = {210, 164, 256, 72, 134, 64};
 
 static dual_job_t player_job;
 static dual_job_t neighbour_job;
@@ -138,6 +147,42 @@ static bool started;
 // picking the next job, so a scroll only ever costs one call.
 static int priority_slot = -1;
 static bool flow_fast_motion;
+static bool transition_active;
+static uint32_t list_window_epoch;
+
+static int slot_rank(const slot_t *slot, int i) {
+	if (slot->flow) {
+		return slot->rank;
+	}
+	if (slot->list_window) {
+		// Visible list rows: top to bottom, then their neighbours, ahead of
+		// ordinary slots, prefetch, saver and background warm.
+		return 1000 + slot->list_order;
+	}
+	return 1000000 + i;
+}
+
+// Whether another pending slot with a better rank already asks for the same
+// source and size: coalesces duplicate references (same album picture) so only
+// one decode runs; the later slot then loads from the fresh cache.
+static bool slot_duplicate_behind(int i, int rank) {
+	for (int j = 0; j < COVERLOADER_SLOTS; j++) {
+		if (j == i || !slots[j].pending || slots[j].running) {
+			continue;
+		}
+		if (slots[j].flow && flow_fast_motion) {
+			continue;
+		}
+		if (slots[j].size != slots[i].size || strcmp(slots[j].path, slots[i].path) != 0) {
+			continue;
+		}
+		int other = slot_rank(&slots[j], j);
+		if (other < rank || (other == rank && j < i)) {
+			return true;
+		}
+	}
+	return false;
+}
 
 // Picks up the next slot waiting to be decoded. Called with the lock held.
 static int next_pending(void) {
@@ -155,11 +200,15 @@ static int next_pending(void) {
 		if (slots[i].flow && flow_fast_motion) {
 			continue; // the row is moving fast: sharp covers wait
 		}
-		int rank = slots[i].flow ? slots[i].rank : 1000000 + i;
-		if (best < 0 || rank < best_rank || (rank == best_rank && i < best)) {
-			best = i;
-			best_rank = rank;
+		int rank = slot_rank(&slots[i], i);
+		if (best >= 0 && (rank > best_rank || (rank == best_rank && i >= best))) {
+			continue;
 		}
+		if (slot_duplicate_behind(i, rank)) {
+			continue;
+		}
+		best = i;
+		best_rank = rank;
 	}
 	return best;
 }
@@ -177,7 +226,7 @@ static bool urgent_pending_locked(void) {
 		return true;
 	}
 	for (int i = 0; i < PREFETCH_MAX; i++) {
-		if (prefetch_jobs[i].pending) {
+		if (prefetch_jobs[i].preview_pending || prefetch_jobs[i].full_pending) {
 			return true;
 		}
 	}
@@ -203,7 +252,7 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 	// The player's cover can show a cached thumbnail immediately while the
 	// full picture and its backdrop decode. Published under the lock only if
 	// this request is still the current one.
-	if (job == &player_job && fw > 0 && fh > 0) {
+	if ((job == &player_job || job == &neighbour_job) && fw > 0 && fh > 0) {
 		cover_image_t preview;
 		int side = fw > fh ? fw : fh;
 		if (cover_load_player_preview(path, side, &preview)) {
@@ -223,7 +272,52 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 	}
 
 	cover_image_t first, second;
-	bool found = load(path, fw, fh, &first, sw, sh, &second);
+	memset(&first, 0, sizeof(first));
+	memset(&second, 0, sizeof(second));
+	bool found;
+
+	if (job == &player_job || job == &neighbour_job) {
+		// The sleeve is handed over as soon as its own decode is done; the
+		// backdrop is built from the cached cover in a second step so its blur
+		// never holds the cover's slide.
+		found = load(path, fw, fh, &first, 0, 0, NULL);
+
+		pthread_mutex_lock(&lock);
+		if (job->generation != generation) {
+			job->running = false;
+			cover_free(&first);
+			pthread_mutex_unlock(&lock);
+			return;
+		}
+		job->first = first;
+		job->found = found;
+		job->cover_done = true;
+		if (!found || sw <= 0 || sh <= 0) {
+			job->done = true;
+			job->running = false;
+			pthread_mutex_unlock(&lock);
+			return;
+		}
+		pthread_mutex_unlock(&lock);
+
+		cover_image_t cached_cover;
+		memset(&cached_cover, 0, sizeof(cached_cover));
+		load(path, fw, fh, &cached_cover, sw, sh, &second);
+		cover_free(&cached_cover);
+
+		pthread_mutex_lock(&lock);
+		job->running = false;
+		if (job->generation != generation) {
+			cover_free(&second);
+		} else {
+			job->second = second;
+			job->done = true;
+		}
+		pthread_mutex_unlock(&lock);
+		return;
+	}
+
+	found = load(path, fw, fh, &first, sw, sh, &second);
 
 	pthread_mutex_lock(&lock);
 	job->running = false;
@@ -477,6 +571,14 @@ static void *worker(void *arg) {
 			continue;
 		}
 
+		if (transition_active) {
+			// Track change in progress: hold list, prefetch and background work
+			// until the player has its preview/cover.
+			pthread_mutex_unlock(&lock);
+			usleep(10000);
+			continue;
+		}
+
 		// The cover grid's list of albums: a single walk, then the grid's own
 		// tile thumbnails below it.
 		if (album_job.pending && !album_job.running) {
@@ -485,31 +587,46 @@ static void *worker(void *arg) {
 		}
 
 		int index = next_pending();
-		if (index < 0 && saver_job.pending && !saver_job.running) {
-			// It is a picture for a screen that is off, and nothing on screen is
-			// waiting for it.
-			run_dual_job(&saver_job, cover_load_screensaver_images); // returns unlocked
-			continue;
-		}
 		if (index < 0) {
+			// Next/previous prefetch, after visible list rows and before saver
+			// and background warm. First the player-size preview/thumb cache,
+			// then the full cover in its own step.
 			int pj = -1;
 			for (int i = 0; i < PREFETCH_MAX; i++) {
-				if (prefetch_jobs[i].pending) {
+				if (prefetch_jobs[i].preview_pending) {
 					pj = i;
 					break;
 				}
 			}
 			if (pj >= 0) {
-				// Last of all: a guess at what comes next, wanted by nobody yet.
-				// Make the player's size and every common thumbnail size,
-				// including the low-resolution cached impostor.
+				char path[sizeof(prefetch_jobs[pj].path)];
+				memcpy(path, prefetch_jobs[pj].path, sizeof(path));
+				prefetch_jobs[pj].preview_pending = false;
+				pthread_mutex_unlock(&lock);
+				cover_thumb_warm(path, prefetch_preview_sizes,
+								 (int)(sizeof(prefetch_preview_sizes) / sizeof(prefetch_preview_sizes[0])));
+				continue;
+			}
+			pj = -1;
+			for (int i = 0; i < PREFETCH_MAX; i++) {
+				if (prefetch_jobs[i].full_pending) {
+					pj = i;
+					break;
+				}
+			}
+			if (pj >= 0) {
 				char path[sizeof(prefetch_jobs[pj].path)];
 				memcpy(path, prefetch_jobs[pj].path, sizeof(path));
 				int w = prefetch_jobs[pj].w, h = prefetch_jobs[pj].h;
-				prefetch_jobs[pj].pending = false;
+				prefetch_jobs[pj].full_pending = false;
 				pthread_mutex_unlock(&lock);
 				cover_prefetch_player(path, w, h);
-				cover_thumb_warm(path, warm_sizes, (int)(sizeof(warm_sizes) / sizeof(warm_sizes[0])));
+				continue;
+			}
+			if (saver_job.pending && !saver_job.running) {
+				// It is a picture for a screen that is off, and nothing on screen
+				// is waiting for it.
+				run_dual_job(&saver_job, cover_load_screensaver_images); // returns unlocked
 				continue;
 			}
 			// Nothing visible is waiting: warm one album in the background,
@@ -539,6 +656,7 @@ static void *worker(void *arg) {
 
 		slot->pending = false;
 		slot->running = true;
+		slot->running_generation = slot->generation;
 		pthread_mutex_unlock(&lock);
 
 		cover_image_t image;
@@ -666,6 +784,8 @@ static void discard(slot_t *slot) {
 	slot->art_w = 0;
 	slot->art_h = 0;
 	slot->want_preview = false;
+	slot->list_window = false;
+	slot->list_order = 0;
 
 	if (slot->done && slot->found) {
 		cover_free(&slot->image);
@@ -680,27 +800,47 @@ static void discard(slot_t *slot) {
 	memset(&slot->image, 0, sizeof(slot->image));
 }
 
+static void slot_request_locked(int slot_index, const char *path, int size, bool preview, bool list_window, int order,
+								uint32_t epoch) {
+	if (slot_index < 0 || slot_index >= COVERLOADER_SLOTS || !path || !path[0]) {
+		return;
+	}
+	slot_t *slot = &slots[slot_index];
+	bool same = strcmp(slot->path, path) == 0 && slot->size == size && slot->share_w == 0 && slot->share_h == 0 &&
+				slot->art_w == 0 && slot->art_h == 0 && !slot->flow && slot->want_preview == preview &&
+				(!slot->running || slot->running_generation == slot->generation);
+	if (same && !preview && (slot->done || slot->preview_done)) {
+		same = false; // a plain request asks for a fresh answer, not the old one
+	}
+	if (!same) {
+		discard(slot);
+		snprintf(slot->path, sizeof(slot->path), "%s", path);
+		slot->size = size;
+		slot->share_w = 0;
+		slot->share_h = 0;
+		slot->art_w = 0;
+		slot->art_h = 0;
+		slot->flow = false;
+		slot->rank = 0;
+		slot->want_preview = preview;
+		slot->pending = true;
+	} else if (!slot->pending && !slot->running && !slot->done && !slot->preview_done) {
+		slot->pending = true;
+	}
+	// A request already pending, running, previewed or finished for the same
+	// source and size is never restarted; only its batch position moves.
+	slot->list_window = list_window;
+	slot->list_order = order;
+	slot->list_epoch = epoch;
+}
+
 static void slot_request(int slot_index, const char *path, int size, bool preview) {
 	if (slot_index < 0 || slot_index >= COVERLOADER_SLOTS || !path) {
 		return;
 	}
 
 	pthread_mutex_lock(&lock);
-
-	slot_t *slot = &slots[slot_index];
-	discard(slot);
-
-	snprintf(slot->path, sizeof(slot->path), "%s", path);
-	slot->size = size;
-	slot->share_w = 0;
-	slot->share_h = 0;
-	slot->art_w = 0;
-	slot->art_h = 0;
-	slot->flow = false;
-	slot->rank = 0;
-	slot->want_preview = preview;
-	slot->pending = true;
-
+	slot_request_locked(slot_index, path, size, preview, false, 0, 0);
 	pthread_cond_signal(&wakeup);
 	pthread_mutex_unlock(&lock);
 }
@@ -711,6 +851,43 @@ void coverloader_request(int slot_index, const char *path, int size) {
 
 void coverloader_request_preview(int slot_index, const char *path, int size) {
 	slot_request(slot_index, path, size, true);
+}
+
+void coverloader_request_list_window(const int *slot_ids, const char *const *paths, int size, int count) {
+	if (count < 0) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	uint32_t epoch = ++list_window_epoch;
+	bool keep[COVERLOADER_SLOTS];
+	memset(keep, 0, sizeof(keep));
+	for (int i = 0; i < count; i++) {
+		if (!slot_ids || !paths || !paths[i]) {
+			continue;
+		}
+		int slot = slot_ids[i];
+		if (slot < 0 || slot >= COVERLOADER_SLOTS) {
+			continue;
+		}
+		keep[slot] = true;
+		slot_request_locked(slot, paths[i], size, true, true, i, epoch);
+	}
+	for (int i = 0; i < COVERLOADER_SLOTS; i++) {
+		if (slots[i].list_window && !keep[i]) {
+			discard(&slots[i]); // the scroll jumped past these rows
+		}
+	}
+	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_set_transition(bool active) {
+	pthread_mutex_lock(&lock);
+	if (transition_active != active) {
+		transition_active = active;
+		pthread_cond_signal(&wakeup);
+	}
+	pthread_mutex_unlock(&lock);
 }
 
 bool coverloader_take_preview(int slot_index, cover_image_t *out) {
@@ -875,17 +1052,17 @@ static void dual_discard(dual_job_t *job) {
 	job->generation++;
 	job->pending = false;
 
-	if (job->done) {
-		// Not gated on `found`: the second image is filled even when the decode
-		// reports failure, so a coverless track would leave one behind.
-		cover_free(&job->first);
-		cover_free(&job->second);
-	}
+	// Not gated on `found` or `done`: a staged cover can be waiting before the
+	// backdrop, and the loaders fill the second image even on failure.
+	cover_free(&job->first);
+	cover_free(&job->second);
 	if (job->preview.pixels) {
 		cover_free(&job->preview);
 	}
 	job->done = false;
 	job->found = false;
+	job->cover_done = false;
+	job->cover_taken = false;
 	job->preview_done = false;
 	memset(&job->first, 0, sizeof(job->first));
 	memset(&job->second, 0, sizeof(job->second));
@@ -940,6 +1117,7 @@ static bool dual_take(dual_job_t *job, cover_image_t *first, cover_image_t *seco
 		}
 	}
 
+
 	// Handed over: the job keeps nothing. Freed rather than merely zeroed when
 	// nothing was handed over, the same way dual_discard() does it -- a job that
 	// reported failure can still have filled the second image, which at
@@ -961,12 +1139,85 @@ static bool dual_take(dual_job_t *job, cover_image_t *first, cover_image_t *seco
 	return found;
 }
 
+// Staged take for the player and its neighbour: the cover (or the news that
+// there is none) arrives as soon as it is decoded, with `finished` false while
+// the backdrop is still being built. The following call hands over the
+// backdrop alone with `finished` true; when both were ready together the same
+// call returns the pair. Returns whether the cover was handed over this time.
+static bool dual_take_staged(dual_job_t *job, cover_image_t *cover, cover_image_t *backdrop, bool *finished) {
+	if (finished) {
+		*finished = false;
+	}
+	if (!cover || !backdrop) {
+		return false;
+	}
+
+	pthread_mutex_lock(&lock);
+
+	if (job->cover_done && !job->cover_taken) {
+		bool found = job->found;
+		if (found && job->first.pixels) {
+			*cover = job->first;
+			cover->dsc.data = cover->pixels;
+			memset(&job->first, 0, sizeof(job->first));
+		} else {
+			found = false;
+		}
+		job->cover_done = false;
+		job->cover_taken = true;
+		if (job->done) {
+			if (job->second.pixels) {
+				*backdrop = job->second;
+				backdrop->dsc.data = backdrop->pixels;
+				memset(&job->second, 0, sizeof(job->second));
+			}
+			if (job->preview.pixels) {
+				cover_free(&job->preview);
+			}
+			job->preview_done = false;
+			job->done = false;
+			job->found = false;
+			job->cover_taken = false;
+			if (finished) {
+				*finished = true;
+			}
+		}
+		pthread_mutex_unlock(&lock);
+		return found;
+	}
+
+	if (job->done && job->cover_taken) {
+		bool found = job->found;
+		if (found && job->second.pixels) {
+			*backdrop = job->second;
+			backdrop->dsc.data = backdrop->pixels;
+			memset(&job->second, 0, sizeof(job->second));
+		}
+		if (job->preview.pixels) {
+			cover_free(&job->preview);
+		}
+		job->preview_done = false;
+		job->done = false;
+		job->found = false;
+		job->cover_done = false;
+		job->cover_taken = false;
+		if (finished) {
+			*finished = true;
+		}
+		pthread_mutex_unlock(&lock);
+		return false;
+	}
+
+	pthread_mutex_unlock(&lock);
+	return false;
+}
+
 void coverloader_request_player(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h) {
 	dual_request(&player_job, path, cover_w, cover_h, backdrop_w, backdrop_h);
 }
 
 bool coverloader_take_player(cover_image_t *cover, cover_image_t *backdrop, bool *finished) {
-	return dual_take(&player_job, cover, backdrop, finished);
+	return dual_take_staged(&player_job, cover, backdrop, finished);
 }
 
 bool coverloader_take_player_preview(cover_image_t *out) {
@@ -1023,24 +1274,35 @@ void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {
 	pthread_mutex_lock(&lock);
 	int slot = -1;
 	for (int i = 0; i < PREFETCH_MAX; i++) {
-		if (prefetch_jobs[i].pending && strcmp(prefetch_jobs[i].path, path) == 0) {
+		if (prefetch_jobs[i].path[0] && strcmp(prefetch_jobs[i].path, path) == 0) {
 			slot = i;
 			break;
 		}
-		if (slot < 0 && !prefetch_jobs[i].pending) {
+		if (slot < 0 && !prefetch_jobs[i].path[0]) {
 			slot = i;
 		}
 	}
 	if (slot < 0) {
-		// Full: drop the oldest waiting guess and append the new one.
+		// Only the two neighbours exist: drop the oldest guess for the new one.
 		memmove(&prefetch_jobs[0], &prefetch_jobs[1], (PREFETCH_MAX - 1) * sizeof(prefetch_jobs[0]));
 		slot = PREFETCH_MAX - 1;
 	}
 	snprintf(prefetch_jobs[slot].path, sizeof(prefetch_jobs[slot].path), "%s", path);
 	prefetch_jobs[slot].w = cover_w;
 	prefetch_jobs[slot].h = cover_h;
-	prefetch_jobs[slot].pending = true;
+	prefetch_jobs[slot].preview_pending = true;
+	prefetch_jobs[slot].full_pending = true;
 	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_discard_prefetch(void) {
+	pthread_mutex_lock(&lock);
+	for (int i = 0; i < PREFETCH_MAX; i++) {
+		prefetch_jobs[i].path[0] = '\0';
+		prefetch_jobs[i].preview_pending = false;
+		prefetch_jobs[i].full_pending = false;
+	}
 	pthread_mutex_unlock(&lock);
 }
 
@@ -1071,7 +1333,24 @@ void coverloader_request_player_neighbour(const char *path, int cover_w, int cov
 }
 
 bool coverloader_take_player_neighbour(cover_image_t *cover, cover_image_t *backdrop, bool *finished) {
-	return dual_take(&neighbour_job, cover, backdrop, finished);
+	return dual_take_staged(&neighbour_job, cover, backdrop, finished);
+}
+
+bool coverloader_take_player_neighbour_preview(cover_image_t *out) {
+	if (!out) {
+		return false;
+	}
+	pthread_mutex_lock(&lock);
+	if (!neighbour_job.preview_done || !neighbour_job.preview.pixels) {
+		pthread_mutex_unlock(&lock);
+		return false;
+	}
+	*out = neighbour_job.preview;
+	out->dsc.data = out->pixels;
+	memset(&neighbour_job.preview, 0, sizeof(neighbour_job.preview));
+	neighbour_job.preview_done = false;
+	pthread_mutex_unlock(&lock);
+	return true;
 }
 
 void coverloader_release_player_neighbour(void) {
