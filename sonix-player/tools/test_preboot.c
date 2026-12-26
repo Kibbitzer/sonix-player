@@ -1,6 +1,7 @@
 // Host harness for PLAN.md Rev52 Fase 3: pre-boot Sonix OS/Rockbox selector.
 // Covers .rockbox detection, persisted last choice, timeout fallback,
-// navigation, key mapping, touch hit testing and timeout activity reset.
+// navigation, key mapping, key device name matching, touch hit testing,
+// touch axis range fallback and timeout activity reset.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -165,6 +166,33 @@ int main(void) {
 	CHECK(preboot_touch_choice(224, 640) == PREBOOT_SONIX_OS, "320x640 Sonix row");
 	CHECK(preboot_touch_choice(416, 640) == PREBOOT_ROCKBOX, "320x640 Rockbox row");
 	CHECK(preboot_touch_choice(0, 0) == -1, "zero height touch");
+
+	// Touch axis range: undeclared or invalid declared falls back to 0..size-1.
+	int lo, hi;
+	preboot_touch_axis_range(480, false, 0, 0, &lo, &hi);
+	CHECK(lo == 0 && hi == 479, "undeclared 480 default range %d..%d", lo, hi);
+	preboot_touch_axis_range(320, false, 10, 20, &lo, &hi);
+	CHECK(lo == 0 && hi == 319, "undeclared 320 ignores declared values %d..%d", lo, hi);
+	preboot_touch_axis_range(480, true, 12, 467, &lo, &hi);
+	CHECK(lo == 12 && hi == 467, "declared valid override %d..%d", lo, hi);
+	preboot_touch_axis_range(320, true, 0, 319, &lo, &hi);
+	CHECK(lo == 0 && hi == 319, "declared full-range override %d..%d", lo, hi);
+	preboot_touch_axis_range(480, true, 479, 479, &lo, &hi);
+	CHECK(lo == 0 && hi == 479, "declared equal max/min not fallback %d..%d", lo, hi);
+	preboot_touch_axis_range(320, true, 300, 100, &lo, &hi);
+	CHECK(lo == 0 && hi == 319, "declared inverted not fallback %d..%d", lo, hi);
+
+	// Key device name matching: exact-match allowlist only.
+	CHECK(preboot_input_is_key_device("md-gpio-keys"), "md-gpio-keys is key device");
+	CHECK(preboot_input_is_key_device("jz adc keyboard"), "jz adc keyboard is key device");
+	CHECK(!preboot_input_is_key_device(NULL), "NULL is not key device");
+	CHECK(!preboot_input_is_key_device(""), "empty name is not key device");
+	CHECK(!preboot_input_is_key_device("gpio-keys"), "short name is not key device");
+	CHECK(!preboot_input_is_key_device("MD-GPIO-KEYS"), "uppercase is not key device");
+	CHECK(!preboot_input_is_key_device("md-gpio-keys "), "trailing space is not key device");
+	CHECK(!preboot_input_is_key_device("jz-adc-keyboard"), "dashed adc name is not key device");
+	CHECK(!preboot_input_is_key_device("jz adc  keyboard"), "double-space adc name is not key device");
+	CHECK(!preboot_input_is_key_device("PowerButton"), "power button is not key device");
 
 	// Host no-op entry point.
 	preboot_run_if_wanted();

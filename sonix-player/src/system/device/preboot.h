@@ -46,6 +46,8 @@ bool preboot_state_key(preboot_state_t *state, preboot_action_t action, uint32_t
 bool preboot_state_expired(const preboot_state_t *state, uint32_t now_ms);
 preboot_choice_t preboot_state_timeout_choice(const preboot_state_t *state);
 int preboot_touch_choice(int y, int height);
+void preboot_touch_axis_range(int size, bool declared, int lo, int hi, int *out_min, int *out_max);
+bool preboot_input_is_key_device(const char *name);
 
 // Target entry point. No-op on the host build; on the device shows the menu
 // when Rockbox is present and may replace this process with Rockbox.
