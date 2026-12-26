@@ -2,9 +2,11 @@
 
 Escopo: somente `/home/lucas/Projetos/sonix-player`. Não tocar em `hiby-sonix-ytm`. Sem deps novas. Host: `make host` em `sonix-player/`.
 
-## Ordem de execução vigente (refatorada 2026-12-22)
+## Ordem de execução vigente (atualizada 2026-12-24)
 
-Ordem aprovada pelo usuário para o que falta (do primeiro ao último):
+**Estado em 2026-12-24:** Revs 48–51 concluídas. Rev 52 implementada (6 features com toggles + seletor pré-boot Sonix OS/Rockbox); pack `r1.upt` gerado; cópia para SD pendente de cartão HiBy montado.
+
+**Histórico (ordem aprovada em 2026-12-22):**
 
 0. **Notas e review das Revs 7-16** — FEITO 2026-12-22 (ver Rev 27 no fim).
 1. **YTM via porte ap80** — Rev 18 (primeiro).
@@ -1357,3 +1359,68 @@ Verificação por item: `make host` 0 warnings novos, `make target -j12` + `make
 Gate: `src/gui/shell/theme.{c,h}` (`THEME_MODE_SIMPLE_DARK`, `theme_set_mode`, `refresh_all`, `apply_palette`), `src/gui/settings/appearance.c` (`pick_cb`, `refresh_buttons`, `btn_simple_dark`), `src/gui/shell/gridpage.c` (`simple_dark_mode`, `grid_gap_now`, `simple_dark_padding`, `simple_dark_apply`/relayout/flex, radii), `src/gui/shell/topbar.c`, `src/gui/shell/icons.{c,h}` (ícones `simpledark-*`/`home-*`/`icon_ipod`, descritores/dados ~2.4MB). Suspeitas: loop/recursão de relayout/eventos ao trocar tema, redraw/caminhada pesada, uso de `theme_set_radius`/`lv_obj_set_size` em callback causando re-trigger, ícone/descritor inválido ou decode pesado, deadlock/config; reproduzir ao vivo no host (selecionar SimpleDark via UI/harness) medindo CPU/backtrace.
 
 Critério: selecionar SimpleDark aplica tema/grade/ícones sem travar, alterna ida e volta Dark/Light/Metro/SimpleDark, persiste `[ui] theme=3`, 480x800 e 320x640, preserva Rev48 visualizer/SimpleDark/iPod e demais. Verificar host/target/ABI glibc 2.22/diff/smoke; sem commit/push.
+
+## Revisão 50 — SimpleDark: grade quebrada (Settings inalcançável) e ícones Metro (2026-12-24)
+
+**Status:** reportado no device: grade SimpleDark quebrava para uma coluna à esquerda e escondia Settings; com estilo de ícones Metro, ícones brancos Metro apareciam no lugar dos coloridos SimpleDark.
+
+- Causa raiz: `track_extent()` em `src/gui/shell/gridpage.c` ignorava os gaps (480px: 2×220 + gap 20 > 440 úteis), fazendo o flex quebrar; `simple_icons[]` era indexado só pelos ponteiros originais, então entradas com `icon_menu_metro_*` não casavam no mapeamento SimpleDark.
+- Correção: `track_extent()` subtrai `(tracks - 1) * gap` antes de distribuir e os chamadores passam o gap ativo; tabela/mapeamento de ícones cobre original + Metro mantendo SimpleDark colorido em ambos os estilos, preservando Dark/Light/Metro.
+- Arquivos: `src/gui/shell/gridpage.c`, `tools/test_home_text.c` (cobertura SimpleDark 480x800 e 320x640, 6 tiles 2x3 dentro da grade, Settings alcançável, seleção de ícones sob estilo Metro).
+- Verificação: `make host`, `make test-home-text` (789 checks, 0 falhas), `make target`, `make check-abi` (glibc 2.22), screenshot host corrigido 2x3 com os seis tiles, `git diff --check` limpo.
+- Pack com `sonix_firmware_packer.sh --strip-debug-tools`: `r1.upt` 47.941.632 B sha256 `554e1d4e931e6e6e2c1073eb137d67a6efe8e15e4e3f74570ed47c8650a376f1`; `sonix_player` 15.728.444 B sha256 `98f081a4ef1a83ba7853b5593298242c2dbc20d75adb9f499a0d8d2c0cf30bfe`; copiados e verificados por sha256 em `/run/media/lucas/HiBy`. Sem commit.
+
+## Revisão 51 — SimpleDark: inset à esquerda nas legendas dos tiles (2026-12-24)
+
+**Status:** texto das legendas muito colado ao canto inferior esquerdo dos tiles no SimpleDark.
+
+- Adicionado `SIMPLE_DARK_CAPTION_INSET 6` em `src/gui/shell/gridpage.c`; `pad_left` de 6 px aplicado só às legendas de tiles quando SimpleDark está ativo. Outros temas e ajuste de ícones inalterados.
+- Cobertura de regressão em `tools/test_home_text.c`: inset presente nos 6 tiles SimpleDark e ausente fora do SimpleDark.
+- Verificação: `make host`, `make test-home-text` (813 checks, 0 falhas), `make target`, `make check-abi` (glibc 2.22), `git diff --check` limpo.
+- Pack: `r1.upt` 47.941.632 B sha256 `243413d781f6ae65e3529ba9a17f15bac99525592b4cb6e31fac3f8a2a4d5727`; `sonix_player` 15.728.444 B sha256 `5ea5e960b9c0fd842f6ce23b9932aae3043f5e9fbe1297a8b0b7a11ef17b0381`; copiados e verificados por sha256 em `/run/media/lucas/HiBy`. Sem commit.
+
+## Revisão 52 — Porte seletivo Rage-os (6 features com toggles) + seletor pré-boot Sonix OS/Rockbox (2026-12-24)
+
+### Decisão de base
+- Manter o fork atual (`Tartarus6/sonix-player` v1.3.4, commit `04680a1` + 139 commits, HEAD `30be934`) e fazer porte **seletivo** do Rage-os (`hkhrithik007/sonix-playerR1`, branch `Rage-os`, commit `b48d460`, base comum `a780280`), sem rebase completo. Refs locais: `/tmp/opencode/Rage-os` e `/tmp/opencode/sonix-playerR1`.
+- Levantamento: Rage tem 433 arquivos alterados vs base; 130 sobrepõem os nossos 226; não possui nosso YTM/GBA/SimpleDark/escala de brilho. Não importar regressões nem substituir árvore.
+
+### 6 features com toggles independentes
+- **Visualizer**, **Home screen**, **Quick Settings**, **iPod mode**, **Now Playing layout** e **mini-player**.
+- Cada toggle persistido em `/usr/data/device_config.ini` (seção/config existente no projeto; default off). Todos off = Sonix OS original.
+- Ação **“Restaurar padrões Sonix OS”** desliga todos os toggles e volta ao comportamento original.
+- Mapear cada feature antes de codar; pular partes já implementadas no fork; sem dependências pesadas; mudanças reversíveis e isoladas.
+
+### Seletor pré-boot Sonix OS/Rockbox
+- Mostrar somente se `/mnt/sd_0/.rockbox` existir; sem Rockbox, boot direto no Sonix OS.
+- Opções `Sonix OS` e `Rockbox`; Volume+/Volume− navega, Power confirma; toque simples se viável.
+- Timeout de 5 s escolhe a última escolha salva ou Sonix OS.
+- Antes de iniciar Rockbox, liberar framebuffer/input/áudio.
+- Não alterar kernel/bootloader; usar fluxo do packer/launcher/scripts stock (ex.: hook em `S92_03_start_music_player`), sem `docker/build.sh`; referência workflow `.github/workflows/rage-os-beta.yml`.
+
+### Recursos, i18n e regras
+- Mudanças de resource nas 3 árvores: `sonix-player/usr/resource/sonix`, `sonix-packer/assets/R1/...`, `sonix-packer/assets/R3PII/...`.
+- i18n: 14 idiomas × 3 árvores + `tools/check-languages.py`.
+- Tags YTM embutidas, sem sidecars; sem teclado landscape (manter landscape legítimo GBA).
+
+### Fases e referências
+1. **Fase 1 — mapeamento (concluído):** comparar Rage vs base/fork, listar features e pontos de código.
+2. **Fase 2 — toggles + porte seletivo:** implementar os 6 toggles e adaptar somente o necessário do Rage.
+3. **Fase 3 — seletor pré-boot:** detecção `.rockbox`, UI/controles/timeout e handoff limpo para Rockbox.
+4. **Fase 4 — validação/pack/SD:** builds, testes, pack e verificação no SD.
+- Pontos de código de referência: GUI `src/gui/shell/gui.c:585`; settings `src/system/core/config.{c,h}`; áudio `src/system/audio/audio.c:2310-2330`; launcher/packer.
+
+### Validação / aceite
+- `make host`, `make target`, `make check-abi` (glibc 2.22), `tools/check-languages.py` se houver i18n, `git diff --check`.
+- Empacotar `r1.upt` e copiar para SD com sha256 verificado.
+- Relatório final: arquivos alterados, limitações/conflitos, comandos exatos e se o teste precisa de binário dev na SD (`/usr/data/copy-from-sd0`) ou reflash completo `r1.upt`.
+- Todos off = Sonix OS original; cada toggle liga/desliga isoladamente; preferências sobrevivem reboot; sem crash/vazamento; 480x800 e 320x640. Sem commit/push.
+
+### Status Rev52 (2026-12-24)
+- **Fase 2 (concluída):** `rageos.{c,h}` + Telas/Ajustes; 6 toggles em `device_config.ini` `[rageos]` (default off), ação “Restaurar padrões Sonix OS”; i18n 14 idiomas nas 3 árvores; `test-rageos` 209 checks, `test-home-text` 845 (480x800 e 320x640), `test-quickpanel-art` 505.
+- **Fase 3 (concluída):** `sonix-player/src/system/device/preboot.{c,h}` + `tools/test_preboot.c` + target `test-preboot` (58 checks). Em `main.c`, depois de `config_init`/chargescreen/factoryreset e antes de LVGL/input/áudio: monta SD via `storage_mount_card_early()`, só mostra menu se `/mnt/sd_0/.rockbox` existir; Volume+/Volume− navega (wrap), Power confirma, toque simples nas linhas, timeout 5 s volta à última escolha salva (`[preboot] last_choice=sonix|rockbox`, default Sonix OS). Antes do Rockbox: fecha fb/input/FreeType (áudio ainda não iniciado), copia `rockbox.r1`/`rockbox.r3proii` para `/tmp`, `bt_suspend` se existir, exec com `LD_LIBRARY_PATH=/mnt/sd_0/.rockbox`; falha de cópia/exec cai no Sonix OS. Sem alterar kernel/bootloader; usa binário/launcher stock. Limitações: UI em inglês e depende de FreeType/fontes do resource (sem fonte, texto não desenha); só reconhece `.rockbox` no cartão já montável; timeout não mostra contagem.
+- **Fase 4 (parcial):** validação completa abaixo OK; `r1.upt` empacotado; **cópia SD pendente**, `/dev/sda` HiBy não montado (`findmnt` sem linha HiBy; não tocar `/dev/sda1`/`/dev/sda2`).
+- **Arquivos alterados/novos na Rev52:** `sonix-player/src/gui/settings/rageos.{c,h}`, `sonix-player/src/system/device/preboot.{c,h}`, `sonix-player/src/system/device/system.{c,h}`, `sonix-player/src/main.c`, `sonix-player/Makefile`, `sonix-player/tools/test_preboot.c`, `test_rageos.c`, `test_home_text.c`, `test_quickpanel_art.c`, features em `src/gui/**`, INIs R1/R3PII, `PLAN.md`. (Mantidas as alterações não commitadas Rev50/51/52; sem commit/push.)
+- **Validação executada (2026-12-24):** `make host -j12` OK; `make test-preboot` 58/0; `make test-rageos` 209/0; `make test-home-text` 845/0; `make test-quickpanel-art` 505 OK; `make target -j12` OK; `make check-abi` OK (glibc 2.22); `git diff --check` OK; `python3 tools/check-languages.py` OK (R1/R3PII 1418 chaves, host 14 arquivos espelhando R1). Todos off = Sonix OS original.
+- **Pack (`--strip-debug-tools`):** `sonix-packer/r1.upt` 47.953.920 B, sha256 `b04a825b0d15f5e27c8769b049d3c0155ab3fd82fed2f63260bdd1f4d85168dc`; `sonix-packer/sonix_player` 15.739.704 B, sha256 `f6ff3e6f05bc956905bfa7508f187efc69d206a940d7c0c9c3aa195e91ca9f9e`; `sonix-packer/sonix_launch` 1.952 B, sha256 `7da1c42624d3d3dcc7229af000d7f0a37fe939de1f0cc5918b7e5bb0bc814785`; rootfs.squashfs 44.593.152 B (limite 47.185.920 B); `build_version dev-30be934-dirty-241220262120`. Packer avisou que `sonix_player.sh` tem 0 linhas exatas `/usr/bin/sonix_player` (linha indentada) e não instalou `sonix_launch`; fluxo stock script continua executando o player e rebootando após saída.
+- **Teste no dispositivo:** requer reflash completo de `r1.upt` (o seletor está no binário `sonix_player` empacotado); alternativa dev `copy-from-sd0` via `/mnt/sd_0/sonix_player` também carrega o binário novo, sem depender de `r1.upt` se o flag já estiver habilitado. SD ainda não copiado.

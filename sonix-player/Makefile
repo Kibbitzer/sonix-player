@@ -279,7 +279,7 @@ TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=buil
 			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
-.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytm-albums test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio
+.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytm-albums test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio test-rageos test-preboot test-medialist-window test-cover-warmup test-flow-sleeves
 
 all: host compile_commands.json
 
@@ -409,6 +409,80 @@ $(HOME_TEXT_TEST): build_host/test_home_text.o \
 
 build_host/test_home_text.o: tools/test_home_text.c src/gui/shell/gridpage.c src/gui/shell/gridpage.h \
 		src/gui/shell/main_menu.h src/gui/shell/motion.h src/gui/nowplaying/coverloader.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# R52 Onda 0: six persistent Rage-os feature toggles, restore defaults and the
+# settings-page switch/action callbacks.
+RAGEOS_TEST = build_host/test_rageos
+test-rageos: $(RAGEOS_TEST)
+	./$(RAGEOS_TEST)
+
+$(RAGEOS_TEST): build_host/test_rageos.o \
+		$(filter-out build_host/main.o build_host/gui/settings/rageos.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_rageos.o: tools/test_rageos.c src/gui/settings/rageos.c src/gui/settings/rageos.h \
+		src/gui/shell/settingsrow.h src/system/core/config.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# R52 Fase 3: pre-boot Sonix OS/Rockbox selector decision logic, persistence,
+# timeout, navigation, keys and touch hit testing.
+PREBOOT_TEST = build_host/test_preboot
+test-preboot: $(PREBOOT_TEST)
+	./$(PREBOOT_TEST)
+
+$(PREBOOT_TEST): build_host/test_preboot.o \
+		$(filter-out build_host/main.o build_host/system/device/preboot.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_preboot.o: tools/test_preboot.c src/system/device/preboot.c src/system/device/preboot.h \
+		src/system/core/config.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# Medialist query window: a window wider than WINDOW_ROWS (album grid 56 rows)
+# fills its full capacity instead of truncating at 48.
+MEDIALIST_WINDOW_TEST = build_host/test_medialist_window
+test-medialist-window: $(MEDIALIST_WINDOW_TEST)
+	./$(MEDIALIST_WINDOW_TEST)
+
+$(MEDIALIST_WINDOW_TEST): build_host/test_medialist_window.o \
+		$(filter-out build_host/main.o build_host/gui/library/medialist.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_medialist_window.o: tools/test_medialist_window.c src/gui/library/medialist.c \
+		src/gui/library/medialist.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# Cover warm-up/preview: one decode fills the common thumbnail sizes, the
+# rows persist across a cache reopen, and a cached thumbnail gives an instant
+# player preview.
+COVER_WARMUP_TEST = build_host/test_cover_warmup
+test-cover-warmup: $(COVER_WARMUP_TEST)
+	./$(COVER_WARMUP_TEST)
+
+# Sleeves Cover Flow: packed 164 px format, LRU/versioned cache, canvas render
+# timing and band geometry in row and column modes.
+FLOW_SLEEVES_TEST = build_host/test_flow_sleeves
+test-flow-sleeves: $(FLOW_SLEEVES_TEST)
+	./$(FLOW_SLEEVES_TEST)
+
+$(FLOW_SLEEVES_TEST): build_host/test_flow_sleeves.o $(filter-out build_host/main.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_flow_sleeves.o: tools/test_flow_sleeves.c src/gui/nowplaying/flow.h \
+		src/gui/nowplaying/sleeves.h src/gui/nowplaying/cover.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+$(COVER_WARMUP_TEST): build_host/test_cover_warmup.o \
+		$(filter-out build_host/main.o build_host/gui/nowplaying/cover.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_cover_warmup.o: tools/test_cover_warmup.c src/gui/nowplaying/cover.c src/gui/nowplaying/cover.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
 

@@ -1,9 +1,13 @@
 #include "coverloader.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "src/system/device/power.h"
 #include "src/system/core/utils.h"
@@ -25,6 +29,8 @@ typedef struct {
 	uint32_t generation; // bumped by every request and every release
 	bool pending;		 // asked for, not started
 	bool running;		 // the worker is on it now
+	bool flow;			 // Cover Flow's sharp request pool
+	int rank;			 // lower is picked first
 
 	bool done;	// a result is waiting to be collected
 	bool found; // ... and whether that result is a picture or "no artwork"
@@ -50,6 +56,10 @@ typedef struct {
 	bool found;
 	cover_image_t first;
 	cover_image_t second;
+	// The player's quick preview: a cached thumbnail scaled to the cover box,
+	// handed over while the full decode and backdrop are still being made.
+	bool preview_done;
+	cover_image_t preview;
 } dual_job_t;
 
 typedef bool (*dual_loader_t)(const char *path, int w, int h, cover_image_t *first_out, int second_w,
@@ -75,13 +85,14 @@ typedef struct {
 
 static id_job_t player_id_job;
 
-// The next track's cover, made only to be kept in the cache. No generation and
-// no result: a newer request just replaces the path while it waits.
+// The next/previous track's cover, made only to be kept in the cache. No
+// generation and no result: a newer request replaces the oldest waiting one.
+#define PREFETCH_MAX 4
 static struct {
 	char path[512];
 	int w, h;
 	bool pending;
-} prefetch_job;
+} prefetch_jobs[PREFETCH_MAX];
 
 static dual_job_t player_job;
 static dual_job_t neighbour_job;
@@ -101,6 +112,18 @@ typedef struct {
 
 static album_job_t album_job;
 
+// Background warm-up of every album's common thumbnails. The walk itself runs
+// on the worker, one album at a time and only when no visible/player job is
+// waiting. Preferred paths (the playing track, its neighbours, visible rows)
+// go before the walk.
+#define WARM_PREFER_MAX 16
+static const int warm_sizes[] = {256, 210, 164, 134, 72, 64};
+static struct {
+	bool started;
+	char prefer[WARM_PREFER_MAX][512];
+	int n_prefer;
+} warm;
+
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wakeup = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t id_wakeup = PTHREAD_COND_INITIALIZER;
@@ -111,20 +134,51 @@ static bool started;
 // The slot coverflow has put in front of the others, or -1. Read while
 // picking the next job, so a scroll only ever costs one call.
 static int priority_slot = -1;
+static bool flow_fast_motion;
 
 // Picks up the next slot waiting to be decoded. Called with the lock held.
 static int next_pending(void) {
 	// What is on screen goes first: coverflow marks the record nearest the
 	// middle, and a scroll queues every place it passes.
-	if (priority_slot >= 0 && slots[priority_slot].pending && !slots[priority_slot].running) {
+	if (priority_slot >= 0 && priority_slot < COVERLOADER_SLOTS && slots[priority_slot].pending &&
+		!slots[priority_slot].running && !(slots[priority_slot].flow && flow_fast_motion)) {
 		return priority_slot;
 	}
+	int best = -1, best_rank = INT_MAX;
 	for (int i = 0; i < COVERLOADER_SLOTS; i++) {
-		if (slots[i].pending && !slots[i].running) {
-			return i;
+		if (!slots[i].pending || slots[i].running) {
+			continue;
+		}
+		if (slots[i].flow && flow_fast_motion) {
+			continue; // the row is moving fast: sharp covers wait
+		}
+		int rank = slots[i].flow ? slots[i].rank : 1000000 + i;
+		if (best < 0 || rank < best_rank || (rank == best_rank && i < best)) {
+			best = i;
+			best_rank = rank;
 		}
 	}
-	return -1;
+	return best;
+}
+
+// Whether any job the user can see is waiting. Called with the lock held.
+static bool urgent_pending_locked(void) {
+	if (next_pending() >= 0) {
+		return true;
+	}
+	if (id_on_worker && player_id_job.pending && !player_id_job.running) {
+		return true;
+	}
+	if ((player_job.pending && !player_job.running) || (neighbour_job.pending && !neighbour_job.running) ||
+		(album_job.pending && !album_job.running) || (saver_job.pending && !saver_job.running)) {
+		return true;
+	}
+	for (int i = 0; i < PREFETCH_MAX; i++) {
+		if (prefetch_jobs[i].pending) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // Runs one dual job. Called with the lock held; drops it for the decode and
@@ -142,6 +196,28 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 	job->pending = false;
 	job->running = true;
 	pthread_mutex_unlock(&lock);
+
+	// The player's cover can show a cached thumbnail immediately while the
+	// full picture and its backdrop decode. Published under the lock only if
+	// this request is still the current one.
+	if (job == &player_job && fw > 0 && fh > 0) {
+		cover_image_t preview;
+		int side = fw > fh ? fw : fh;
+		if (cover_load_player_preview(path, side, &preview)) {
+			pthread_mutex_lock(&lock);
+			if (job->generation == generation) {
+				if (job->preview.pixels) {
+					cover_free(&job->preview);
+				}
+				job->preview = preview;
+				job->preview.dsc.data = job->preview.pixels;
+				job->preview_done = true;
+			} else {
+				cover_free(&preview);
+			}
+			pthread_mutex_unlock(&lock);
+		}
+	}
 
 	cover_image_t first, second;
 	bool found = load(path, fw, fh, &first, sw, sh, &second);
@@ -257,12 +333,92 @@ static void run_album_job(void) {
 	free(tmp);
 }
 
+// One album's worth of background warm-up. Runs on the worker with the lock
+// dropped; returns true when it did work (or has more to do), false when the
+// walk is finished or the library is not open yet.
+static library_index_t *warm_ix;
+static unsigned warm_revision;
+static int warm_index;
+static bool warm_done;
+
+typedef struct {
+	char path[512];
+	bool found;
+} warm_row_t;
+
+static bool warm_row_cb(const char *name, const char *path, const char *artist, void *user) {
+	(void)name;
+	(void)artist;
+	warm_row_t *row = user;
+	if (path && path[0]) {
+		snprintf(row->path, sizeof(row->path), "%s", path);
+		row->found = true;
+	}
+	return false;
+}
+
+static bool warm_step(void) {
+	if (!warm.started || !library_is_open()) {
+		return false;
+	}
+	unsigned rev = library_revision(LIBRARY_LIST_ALBUMS);
+	if (!warm_ix || rev != warm_revision) {
+		if (warm_ix) {
+			library_index_close(warm_ix);
+			warm_ix = NULL;
+		}
+		warm_ix = library_index_open(LIBRARY_LIST_ALBUMS, LIBRARY_FILTER_NONE, NULL, LIBRARY_ORDER_DEFAULT, false);
+		warm_revision = rev;
+		warm_index = 0;
+		warm_done = false;
+		if (!warm_ix) {
+			return false;
+		}
+	}
+	// Preferred paths first: the playing track, its neighbours, visible rows.
+	char path[512] = "";
+	pthread_mutex_lock(&lock);
+	if (warm.n_prefer > 0) {
+		snprintf(path, sizeof(path), "%s", warm.prefer[0]);
+		memmove(warm.prefer[0], warm.prefer[1], (size_t)(warm.n_prefer - 1) * sizeof(warm.prefer[0]));
+		warm.n_prefer--;
+	}
+	pthread_mutex_unlock(&lock);
+	if (path[0]) {
+		cover_thumb_warm(path, warm_sizes, (int)(sizeof(warm_sizes) / sizeof(warm_sizes[0])));
+		return true;
+	}
+	if (warm_done) {
+		return false;
+	}
+	int count = library_index_count(warm_ix);
+	if (warm_index >= count) {
+		warm_done = true;
+		return false;
+	}
+	warm_row_t row;
+	memset(&row, 0, sizeof(row));
+	int got = library_index_window(warm_ix, warm_index, 1, warm_row_cb, &row);
+	warm_index++;
+	if (got <= 0) {
+		// The library changed under the handle: reopen on the next step.
+		library_index_close(warm_ix);
+		warm_ix = NULL;
+		return true;
+	}
+	if (row.found) {
+		cover_thumb_warm(row.path, warm_sizes, (int)(sizeof(warm_sizes) / sizeof(warm_sizes[0])));
+	}
+	return true;
+}
+
 static void *worker(void *arg) {
 	(void)arg;
 
 	// One core, so it stays below the interface -- but how far below depends on
 	// whether anybody is looking. See the note above the loop.
 	thread_be_low_priority("coverloader");
+	bool warm_ready = false;
 
 	for (;;) {
 		// Where in the background this thread sits, decided again before every
@@ -282,12 +438,19 @@ static void *worker(void *arg) {
 
 		pthread_mutex_lock(&lock);
 
-		while (next_pending() < 0 && !(id_on_worker && player_id_job.pending && !player_id_job.running) &&
-			   !(player_job.pending && !player_job.running) && !(neighbour_job.pending && !neighbour_job.running) &&
-			   !(album_job.pending && !album_job.running) && !(saver_job.pending && !saver_job.running) &&
-			   !prefetch_job.pending) {
+		while (!urgent_pending_locked() && !warm_ready) {
+			if (warm.started) {
+				// Warm-up is still to do (or the library may have changed):
+				// wake periodically to check, but stay asleep otherwise.
+				struct timespec ts;
+				clock_gettime(CLOCK_REALTIME, &ts);
+				ts.tv_sec += 1;
+				pthread_cond_timedwait(&wakeup, &lock, &ts);
+				break;
+			}
 			pthread_cond_wait(&wakeup, &lock);
 		}
+		warm_ready = false;
 
 		// First of all, when it is the worker's: the question that can spare
 		// every other piece of work on this list.
@@ -325,20 +488,35 @@ static void *worker(void *arg) {
 			run_dual_job(&saver_job, cover_load_screensaver_images); // returns unlocked
 			continue;
 		}
-		if (index < 0 && prefetch_job.pending) {
-			// Last of all: a guess at what comes next, wanted by nobody yet.
-			char path[sizeof(prefetch_job.path)];
-			memcpy(path, prefetch_job.path, sizeof(path));
-			int w = prefetch_job.w, h = prefetch_job.h;
-			prefetch_job.pending = false;
-			pthread_mutex_unlock(&lock);
-			cover_prefetch_player(path, w, h);
-			continue;
-		}
 		if (index < 0) {
-			// Cannot happen while the lock is held from the wait above, but a
-			// negative index here would index before the array.
+			int pj = -1;
+			for (int i = 0; i < PREFETCH_MAX; i++) {
+				if (prefetch_jobs[i].pending) {
+					pj = i;
+					break;
+				}
+			}
+			if (pj >= 0) {
+				// Last of all: a guess at what comes next, wanted by nobody yet.
+				char path[sizeof(prefetch_jobs[pj].path)];
+				memcpy(path, prefetch_jobs[pj].path, sizeof(path));
+				int w = prefetch_jobs[pj].w, h = prefetch_jobs[pj].h;
+				prefetch_jobs[pj].pending = false;
+				pthread_mutex_unlock(&lock);
+				cover_prefetch_player(path, w, h);
+				continue;
+			}
+			// Nothing visible is waiting: warm one album in the background,
+			// unless Cover Flow is moving fast and wants the card for its own frames.
+			if (flow_fast_motion) {
+				pthread_mutex_unlock(&lock);
+				usleep(20000);
+				continue;
+			}
 			pthread_mutex_unlock(&lock);
+			if (warm_step()) {
+				warm_ready = true;
+			}
 			continue;
 		}
 
@@ -429,6 +607,7 @@ void coverloader_start(void) {
 		return;
 	}
 	started = true;
+	warm.started = true;
 	pthread_mutex_unlock(&lock);
 
 	pthread_t thread;
@@ -482,9 +661,40 @@ void coverloader_request(int slot_index, const char *path, int size) {
 	slot->share_h = 0;
 	slot->art_w = 0;
 	slot->art_h = 0;
+	slot->flow = false;
+	slot->rank = 0;
 	slot->pending = true;
 
 	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_request_flow(int slot_index, const char *path, int size, int rank) {
+	if (slot_index < 0 || slot_index >= COVERLOADER_SLOTS || !path) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	slot_t *slot = &slots[slot_index];
+	discard(slot);
+	snprintf(slot->path, sizeof(slot->path), "%s", path);
+	slot->size = size;
+	slot->share_w = 0;
+	slot->share_h = 0;
+	slot->art_w = 0;
+	slot->art_h = 0;
+	slot->flow = true;
+	slot->rank = rank;
+	slot->pending = true;
+	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_set_flow_motion(bool fast) {
+	pthread_mutex_lock(&lock);
+	if (flow_fast_motion != fast) {
+		flow_fast_motion = fast;
+		pthread_cond_signal(&wakeup);
+	}
 	pthread_mutex_unlock(&lock);
 }
 
@@ -513,6 +723,8 @@ void coverloader_request_shared(int slot_index, const char *path, int size, int 
 	slot->share_h = player_h;
 	slot->art_w = 0;
 	slot->art_h = 0;
+	slot->flow = false;
+	slot->rank = 0;
 	slot->pending = true;
 
 	pthread_cond_signal(&wakeup);
@@ -536,6 +748,8 @@ void coverloader_request_quickpanel_art(int slot_index, const char *path, int pl
 	slot->share_h = player_h;
 	slot->art_w = out_w;
 	slot->art_h = out_h;
+	slot->flow = false;
+	slot->rank = 0;
 	slot->pending = true;
 
 	pthread_cond_signal(&wakeup);
@@ -600,8 +814,12 @@ static void dual_discard(dual_job_t *job) {
 		cover_free(&job->first);
 		cover_free(&job->second);
 	}
+	if (job->preview.pixels) {
+		cover_free(&job->preview);
+	}
 	job->done = false;
 	job->found = false;
+	job->preview_done = false;
 	memset(&job->first, 0, sizeof(job->first));
 	memset(&job->second, 0, sizeof(job->second));
 }
@@ -663,6 +881,10 @@ static bool dual_take(dual_job_t *job, cover_image_t *first, cover_image_t *seco
 		cover_free(&job->first);
 		cover_free(&job->second);
 	}
+	if (job->preview.pixels) {
+		cover_free(&job->preview);
+	}
+	job->preview_done = false;
 	job->done = false;
 	job->found = false;
 	memset(&job->first, 0, sizeof(job->first));
@@ -678,6 +900,23 @@ void coverloader_request_player(const char *path, int cover_w, int cover_h, int 
 
 bool coverloader_take_player(cover_image_t *cover, cover_image_t *backdrop, bool *finished) {
 	return dual_take(&player_job, cover, backdrop, finished);
+}
+
+bool coverloader_take_player_preview(cover_image_t *out) {
+	if (!out) {
+		return false;
+	}
+	pthread_mutex_lock(&lock);
+	if (!player_job.preview_done || !player_job.preview.pixels) {
+		pthread_mutex_unlock(&lock);
+		return false;
+	}
+	*out = player_job.preview;
+	out->dsc.data = out->pixels;
+	memset(&player_job.preview, 0, sizeof(player_job.preview));
+	player_job.preview_done = false;
+	pthread_mutex_unlock(&lock);
+	return true;
 }
 
 void coverloader_request_player_id(const char *path) {
@@ -715,10 +954,46 @@ void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {
 		return;
 	}
 	pthread_mutex_lock(&lock);
-	snprintf(prefetch_job.path, sizeof(prefetch_job.path), "%s", path);
-	prefetch_job.w = cover_w;
-	prefetch_job.h = cover_h;
-	prefetch_job.pending = true;
+	int slot = -1;
+	for (int i = 0; i < PREFETCH_MAX; i++) {
+		if (prefetch_jobs[i].pending && strcmp(prefetch_jobs[i].path, path) == 0) {
+			slot = i;
+			break;
+		}
+		if (slot < 0 && !prefetch_jobs[i].pending) {
+			slot = i;
+		}
+	}
+	if (slot < 0) {
+		// Full: drop the oldest waiting guess and append the new one.
+		memmove(&prefetch_jobs[0], &prefetch_jobs[1], (PREFETCH_MAX - 1) * sizeof(prefetch_jobs[0]));
+		slot = PREFETCH_MAX - 1;
+	}
+	snprintf(prefetch_jobs[slot].path, sizeof(prefetch_jobs[slot].path), "%s", path);
+	prefetch_jobs[slot].w = cover_w;
+	prefetch_jobs[slot].h = cover_h;
+	prefetch_jobs[slot].pending = true;
+	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_warm_prefer(const char *path) {
+	if (!path || !path[0]) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	for (int i = 0; i < warm.n_prefer; i++) {
+		if (strcmp(warm.prefer[i], path) == 0) {
+			pthread_mutex_unlock(&lock);
+			return;
+		}
+	}
+	if (warm.n_prefer == WARM_PREFER_MAX) {
+		warm.n_prefer--;
+	}
+	memmove(warm.prefer[1], warm.prefer[0], (size_t)warm.n_prefer * sizeof(warm.prefer[0]));
+	snprintf(warm.prefer[0], sizeof(warm.prefer[0]), "%s", path);
+	warm.n_prefer++;
 	pthread_cond_signal(&wakeup);
 	pthread_mutex_unlock(&lock);
 }

@@ -57,6 +57,14 @@ void cover_accent_method_set(cover_accent_method_t method);
 // Passing NULL, or a directory that cannot be written to, falls back to /tmp.
 void cover_set_cache_dir(const char *sd_root);
 
+// Where the open thumbnail cache lives, so sibling caches (Sleeves) sit in
+// the same .local directory. Empty when no cache could be opened.
+void cover_cache_root(char *out, size_t out_size);
+
+// A stamp for the artwork source of `path`: the file's own size/mtime plus
+// the folder's cover files, so replacing cover.jpg changes it too.
+uint64_t cover_art_stamp(const char *path);
+
 // Opens the cache again in the same place when its file was deleted or
 // replaced under the open handle; covers cached in memory stay until they are
 // recycled.
@@ -313,11 +321,26 @@ void cover_set_backdrop_upright(bool upright);
 // Returns false when there is no artwork for this path.
 bool cover_thumb_load(const char *path, bool is_dir, int size, cover_image_t *out);
 
+// Rebuilds a thumbnail ignoring an existing cached copy (the artwork source
+// changed though the track's own path/time/size did not).
+bool cover_thumb_refresh(const char *path, bool is_dir, int size, cover_image_t *out);
+
 // Like cover_thumb_load, but only looks in the on-disk thumbnail cache --
 // never decodes. For pages that want covers instantly or not at all: the queue
 // list builds a hundred rows in one go, where a hundred small cache reads are
 // affordable and a hundred decodes are not.
 bool cover_thumb_cached(const char *path, int size, cover_image_t *out);
+
+// Makes every requested thumbnail size for `path` in one source decode and
+// keeps them in the on-disk cache. Sizes already cached (including a cached
+// "no artwork") are skipped. The background warm-up calls this on the loader
+// worker; it never touches the interface thread.
+bool cover_thumb_warm(const char *path, const int *sizes, int count);
+
+// A quick, decode-free preview of a track's artwork at `size` x `size`, made
+// from the largest cached thumbnail available and scaled on the caller's
+// thread (the loader worker). False when no thumbnail is cached yet.
+bool cover_load_player_preview(const char *path, int size, cover_image_t *out);
 
 // ---------------------------------------------------------------------------
 // Book covers

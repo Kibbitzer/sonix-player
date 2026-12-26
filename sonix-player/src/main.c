@@ -65,6 +65,7 @@
 #include "src/system/playback/playlist.h"
 #include "src/system/library/playlists.h"
 #include "src/system/device/brightnessschedule.h"
+#include "src/system/device/preboot.h"
 #include "src/system/device/power.h"
 #include "src/system/streaming/radio.h"
 #include "src/system/device/screenshot.h"
@@ -2128,6 +2129,10 @@ int main(int argc, char **argv) {
 	// Before the card is mounted and before either radio starts.
 	factoryreset_clear_stock_data(first_start);
 #endif
+
+	// Before the interface, the input threads and the audio are started: if
+	// the card carries Rockbox, choose between it and Sonix OS first.
+	preboot_run_if_wanted();
 
 	// The reader's own file, beside the settings. SONIX_EBOOK_CONFIG moves it for
 	// the host build the same way SONIX_CONFIG moves the other one; with neither

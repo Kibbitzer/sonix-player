@@ -32,7 +32,11 @@
 // 189..204 on one artist's records; the playlists' grid takes 205..216; the
 // main-menu text backdrop takes 217..221; and the iPod CoverFlow takes 222..230
 // -- so the pools never trample each other's requests.
-#define COVERLOADER_SLOTS 231
+#define COVERLOADER_SLOTS 279
+// Sleeves/Cover Flow sharp requests: 48 slots used as a pool by the carousel, ranked
+// nearest-first. They never block the player's own artwork and pause on fast motion.
+#define COVERLOADER_FLOW_BASE 231
+#define COVERLOADER_FLOW_COUNT 48
 #define COVERLOADER_IPOD_BASE 222
 #define COVERLOADER_IPOD_COUNT 9
 #define COVERLOADER_QUICKPANEL 108
@@ -72,11 +76,22 @@ void coverloader_start(void);
 // immediately. Any earlier request on this slot is abandoned.
 void coverloader_request(int slot, const char *path, int size);
 
+// Cover Flow's own pool of sharp requests: `rank` is the draw priority (0 is
+// the album under the eye, larger numbers are further away). The worker takes
+// the lowest rank first, and never while fast motion is in progress.
+void coverloader_request_flow(int slot, const char *path, int size, int rank);
+void coverloader_set_flow_motion(bool fast);
+
 // Marks a slot as the one the user is looking at: the worker picks it before
 // any other slot waiting. Coverflow asks for the record nearest the middle, so
 // the sleeve under the eye arrives before the ones being scrolled past. A
 // preference only: an idle slot is simply ignored.
 void coverloader_prioritize(int slot);
+
+// Puts `path` at the front of the background warm-up queue: the playing track,
+// its neighbours, or a row the user is looking at. The walk over every album
+// still runs behind it, one album at a time, only when no visible job waits.
+void coverloader_warm_prefer(const char *path);
 
 // The same, with the picture made from the player's own cover of the file at
 // player_w x player_h and scaled to `size` (cover_load_shared): the player's
@@ -120,6 +135,11 @@ void coverloader_request_player(const char *path, int cover_w, int cover_h, int 
 // the return value says whether there was artwork. The backdrop can be empty
 // even when the cover is not.
 bool coverloader_take_player(cover_image_t *cover, cover_image_t *backdrop, bool *finished);
+
+// Collects the quick preview made from a cached thumbnail while the full
+// player cover/backdrop are still decoding. Does not finish the request: the
+// full pair still arrives through coverloader_take_player().
+bool coverloader_take_player_preview(cover_image_t *out);
 
 // Asks only WHAT the artwork of `path` is, without decoding any of it: the
 // answer is cover_source_id()'s number, and the player compares it with the one

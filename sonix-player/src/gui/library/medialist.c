@@ -658,11 +658,12 @@ static int row_at_y(const panel_t *p, int y);
 typedef struct {
 	panel_t *panel;
 	int filled;
+	int capacity;
 } window_fill_t;
 
 static bool window_fill_cb(const char *name, const char *path, const char *artist, void *user) {
 	window_fill_t *fill = user;
-	if (fill->filled >= WINDOW_ROWS) {
+	if (fill->filled >= fill->capacity) {
 		return false;
 	}
 	winrow_t *row = &fill->panel->window[fill->filled++];
@@ -713,6 +714,10 @@ static void panel_refresh_stale(panel_t *p) {
 // Brings `index` into the cached band, reading a windowful around it. The band
 // is placed a few rows before the wanted one so that scrolling back up does not
 // refetch on every row.
+static int window_rows_for(const panel_t *p) {
+	return p->pool_cap * 2 > WINDOW_ROWS ? p->pool_cap * 2 : WINDOW_ROWS;
+}
+
 static bool window_cover(panel_t *p, int index) {
 	if (!p->ix || index < 0 || index >= p->count) {
 		return false;
@@ -720,7 +725,7 @@ static bool window_cover(panel_t *p, int index) {
 	// The window opens a pool's length above the row that missed, so it has to
 	// be at least two pools long: scrolling up, the miss is the top of the pool
 	// and the whole pool is under it.
-	int rows = p->pool_cap * 2 > WINDOW_ROWS ? p->pool_cap * 2 : WINDOW_ROWS;
+	int rows = window_rows_for(p);
 	if (!p->window || p->window_rows < rows) {
 		// Bought once per panel and kept: two of these for the life of the
 		// process is tens of kilobytes, against an allocation per row bound.
@@ -753,7 +758,7 @@ static bool window_cover(panel_t *p, int index) {
 	// is going to show it: two subqueries a row that a list of names does not
 	// need.
 	library_index_set_covers(p->ix, p->grid);
-	window_fill_t fill = {.panel = p, .filled = 0};
+	window_fill_t fill = {.panel = p, .filled = 0, .capacity = p->window_rows};
 	library_index_window(p->ix, first, p->window_rows, window_fill_cb, &fill);
 	p->window_first = first;
 	p->window_count = fill.filled;
@@ -2033,6 +2038,9 @@ static void thumbs_update(panel_t *p) {
 					continue;
 				}
 				coverloader_request(row_slot(p, row), source, p->grid ? p->grid_cover : THUMB_SIZE);
+				if (on_screen) {
+					coverloader_warm_prefer(source);
+				}
 				row->thumb_requested = true;
 				snprintf(row->thumb_path, sizeof(row->thumb_path), "%s", source);
 			}

@@ -61,6 +61,11 @@ void system_start_services(system_config_t *cfg, system_notification_cb_t notifi
 // system_start_services() has returned. This is what the file browser should
 // read: hardcoding a path guesses wrong on firmwares that arrange the
 // /mnt -> /data/mnt -> /usr/data/mnt symlinks differently.
+// Mounts the card once before the player sets up its services: the pre-boot
+// selector has to look for /.rockbox on the card before the GUI starts.
+// Returns 0 when the card is mounted, -1 otherwise.
+int storage_mount_card_early(void);
+
 const char *storage_sd_root(void);
 
 // Whether the card can be written to. False for a card mounted read-only -- an

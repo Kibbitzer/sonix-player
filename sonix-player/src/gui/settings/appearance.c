@@ -29,6 +29,7 @@ static lv_obj_t *btn_clock[4]; // left / centre / right / hidden
 static lv_obj_t *btn_accent[THEME_ACCENT_COUNT]; // the coloured circles
 static lv_obj_t *theme_auto_toggle;
 static lv_obj_t *tint_toggle;
+static lv_obj_t *amoled_toggle;
 static lv_obj_t *quickpanel_art_toggle;
 static lv_obj_t *battery_percent_toggle;
 static lv_obj_t *statusbar_always_toggle;
@@ -67,6 +68,11 @@ static void rounded_corners_cb(lv_event_t *e) {
 static void dynamic_tint_cb(lv_event_t *e) {
 	(void)e;
 	theme_set_dynamic_tint(lv_obj_has_state(tint_toggle, LV_STATE_CHECKED));
+}
+
+static void amoled_black_cb(lv_event_t *e) {
+	(void)e;
+	theme_set_amoled_black(lv_obj_has_state(amoled_toggle, LV_STATE_CHECKED));
 }
 
 static void theme_auto_cb(lv_event_t *e) {
@@ -424,6 +430,18 @@ void appearance_init(gui_config_t *cfg) {
 	lv_obj_add_style(tint_note, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(tint_note, &font_ui_22, 0);
 	lv_label_set_text(tint_note, tr("appearance_dynamic_tint_note"));
+
+	// Pure black page background on the dark themes, for AMOLED panels.
+	settingsrow_toggle(container, "appearance_amoled_black", &amoled_toggle, amoled_black_cb);
+	if (theme_amoled_black()) {
+		lv_obj_add_state(amoled_toggle, LV_STATE_CHECKED);
+	}
+	lv_obj_t *amoled_note = lv_label_create(container);
+	lv_label_set_long_mode(amoled_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(amoled_note, lv_pct(100));
+	lv_obj_add_style(amoled_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(amoled_note, &font_ui_22, 0);
+	lv_label_set_text(amoled_note, tr("appearance_amoled_black_note"));
 
 	// The control centre's now-playing card, optionally filled with the sleeve:
 	// blurred luminance-toned gradient on the left, original art on the right,

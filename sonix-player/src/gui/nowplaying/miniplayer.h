@@ -9,6 +9,7 @@
 // the track title and play/pause. It shows while a track is loaded and the Now
 // Playing sheet is closed, and gets out of the way for overlays, full-screen
 // modes and onboarding. Tap it to reopen the player.
+bool miniplayer_enabled(void);
 void miniplayer_init(gui_config_t *cfg);
 
 // Re-reads the loaded track and the overlays, and shows or hides the bar. The

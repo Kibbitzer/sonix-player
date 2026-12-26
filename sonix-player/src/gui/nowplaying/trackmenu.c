@@ -12,6 +12,7 @@
 #include "src/gui/shell/icons.h"
 #include "src/gui/library/medialist.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/nowplaying/ipodmode.h"
 #include "src/gui/nowplaying/visualiser.h"
 #include "src/gui/library/playlistpage.h"
 #include "src/gui/streaming/qobuzpage.h"
@@ -19,6 +20,7 @@
 #include "src/gui/streaming/ytmpage.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/settings/musicsettings.h"
+#include "src/gui/settings/rageos.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
@@ -1706,6 +1708,11 @@ static void open_visualiser_cb(void *user) {
 	visualiser_open(g_cfg);
 }
 
+static void open_ipod_cb(void *user) {
+	(void)user;
+	ipod_mode_open(g_cfg);
+}
+
 static void open_queue_cb(void *user) {
 	(void)user;
 	trackmenu_open_queue();
@@ -2007,6 +2014,7 @@ void trackmenu_open(lv_obj_t *anchor) {
 	static const popover_item_t ITEMS[] = {
 		{"trackmenu_queue", open_queue_cb, NULL},
 		{"trackmenu_visualiser", open_visualiser_cb, NULL},
+		{"rageos_ipod_mode", open_ipod_cb, NULL},
 		{"add_to_playlist", add_to_playlist_cb, NULL},
 		{"show_album", open_album_cb, NULL},
 		{"show_artist", open_artist_cb, NULL},
@@ -2072,6 +2080,12 @@ void trackmenu_open(lv_obj_t *anchor) {
 			continue;
 		}
 		if (ITEMS[i].action == open_sleep_cb && !has_sleep) {
+			continue;
+		}
+		if (ITEMS[i].action == open_visualiser_cb && !visualiser_enabled()) {
+			continue;
+		}
+		if (ITEMS[i].action == open_ipod_cb && !ipod_mode_enabled()) {
 			continue;
 		}
 		shown[count] = ITEMS[i];

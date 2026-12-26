@@ -18,6 +18,7 @@
 #include "src/gui/shell/motion.h"
 #include "src/gui/library/music.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/shell/theme.h"
 #include "src/gui/shell/topbar.h"
 #include "src/gui/nowplaying/trackmenu.h"
@@ -559,6 +560,7 @@ static void load_screen(lv_obj_t *target_screen, int dir) {
 	lv_obj_t *before = lv_screen_active();
 	bool changed = target_screen != before;
 	lv_screen_load(target_screen);
+	miniplayer_refresh();
 	// A page of the text menu brings its own entrance; every other page glides.
 	if (changed && !gridpage_text_enter(target_screen, back_swipe_landing ? 0 : dir) && !back_swipe_landing) {
 		motion_page_enter(target_screen, dir);

@@ -14,6 +14,7 @@
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/shell/volume_overlay.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/settings/rageos.h"
 #include "src/gui/settings/language.h"
 #include "src/gui/settings/screensaver.h"
 #include "src/gui/settings/screensavergrid.h"
@@ -61,6 +62,7 @@ static const lv_image_dsc_t *shown_glyph;
 static const lv_image_dsc_t *shown_backdrop;
 static uint32_t backdrop_fg;
 static bool colours_dirty;
+static lv_obj_t *layout_home_screen;
 
 static scroll_inset_t scrolls[MINI_MAX_SCROLLS];
 static int scroll_count;
@@ -77,8 +79,10 @@ static void miniplayer_apply_insets(void) {
 	}
 }
 
+bool miniplayer_enabled(void) { return rageos_feature_get(RAGEOS_FEATURE_MINI_PLAYER); }
+
 int miniplayer_inset_h(void) {
-	if (!visible) {
+	if (!visible || !miniplayer_enabled()) {
 		return 0;
 	}
 	return MINI_HEIGHT;
@@ -111,12 +115,12 @@ static bool blocked(void) {
 		return true;
 	}
 	lv_obj_t *active = lv_screen_active();
-	// The bar belongs on the track lists only -- album, playlist and artist
-	// tracks all live on medialist_tracks_screen. Home, the music menu, name
+	// The bar belongs on the track lists and on Home -- album, playlist and
+	// artist tracks all live on medialist_tracks_screen. The music menu, name
 	// lists, the artist's album list, the playlist browser and every other
 	// page keep it hidden. YouTube Music keeps its own lists on ytm_list_screen
 	// and its home on ytm_screen, so those are the track lists for a YTM track.
-	if (active == medialist_tracks_screen) {
+	if (active == medialist_tracks_screen || active == main_menu_screen) {
 		return false;
 	}
 	if (active == ytm_list_screen || active == ytm_screen) {
@@ -180,6 +184,19 @@ static void apply_panel_colours(void) {
 	}
 }
 
+static void home_layout_sync(bool force) {
+	lv_obj_t *active = lv_screen_active();
+	if (active != main_menu_screen) {
+		layout_home_screen = NULL;
+		return;
+	}
+	if (!force && layout_home_screen == active) {
+		return;
+	}
+	layout_home_screen = active;
+	main_menu_refresh();
+}
+
 static void hide_panel(void) {
 	if (!panel || !visible) {
 		return;
@@ -188,6 +205,7 @@ static void hide_panel(void) {
 	lv_obj_set_hidden(panel, true);
 	visible = false;
 	miniplayer_apply_insets();
+	home_layout_sync(true);
 }
 
 static void show_panel(void) {
@@ -211,6 +229,7 @@ static void show_panel(void) {
 	lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
 	lv_anim_start(&a);
 	miniplayer_apply_insets();
+	home_layout_sync(true);
 }
 
 void miniplayer_cover_release(void) {
@@ -244,7 +263,8 @@ void miniplayer_refresh(void) {
 	}
 
 	bool show = false;
-	if (has_track && player_sheet_is_minimized() && !blocked()) {
+	if (has_track && miniplayer_enabled() && !blocked() &&
+		(player_sheet_is_minimized() || lv_screen_active() == main_menu_screen)) {
 		show = true;
 	}
 
@@ -315,6 +335,7 @@ void miniplayer_refresh(void) {
 	} else {
 		hide_panel();
 	}
+	home_layout_sync(false);
 }
 
 static void scroll_deleted_cb(lv_event_t *e) {
@@ -364,7 +385,7 @@ void miniplayer_scroll_set_base(lv_obj_t *obj, int base) {
 	}
 }
 
-bool miniplayer_is_visible(void) { return visible; }
+bool miniplayer_is_visible(void) { return visible && miniplayer_enabled(); }
 
 static void visibility_tick_cb(lv_timer_t *timer) {
 	(void)timer;

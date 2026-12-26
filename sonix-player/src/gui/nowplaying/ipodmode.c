@@ -8,6 +8,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/nowplaying/coverloader.h"
+#include "src/gui/settings/rageos.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/motion.h"
 #include "src/gui/shell/switcher.h"
@@ -1000,7 +1001,12 @@ static void unloaded(lv_event_t *e) {
 	back_btn_hide_on_screen(screen, false);
 }
 
+bool ipod_mode_enabled(void) { return rageos_feature_get(RAGEOS_FEATURE_IPOD_MODE); }
+
 void ipod_mode_open(gui_config_t *cfg) {
+	if (!ipod_mode_enabled()) {
+		return;
+	}
 	if (!screen) {
 		scale_w = LV_MIN((int)cfg->screen_width, (int)cfg->screen_height * DESIGN_W / DESIGN_H);
 		screen = lv_obj_create(NULL);

@@ -125,6 +125,12 @@ void theme_set_dark(bool dark);
 bool theme_dynamic_tint(void);
 void theme_set_dynamic_tint(bool on);
 
+// AMOLED black (Appearance): makes the dark themes' page background pure
+// #000000. Off by default, persisted in [ui] amoled_black. Light themes are
+// unaffected; Metro is already black. Dynamic tint never lifts it off black.
+bool theme_amoled_black(void);
+void theme_set_amoled_black(bool on);
+
 // Highlight from cover (Appearance, when its switch exists): the accent the
 // whole UI wears follows the playing sleeve's derived colour
 // (cover_accent_of()) instead of the preset one. Off by default

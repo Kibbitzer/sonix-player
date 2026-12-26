@@ -11,6 +11,7 @@
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/settings/rageos.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
@@ -1733,7 +1734,12 @@ static bool prepare_picture(void) {
 	return true;
 }
 
+bool visualiser_enabled(void) { return rageos_feature_get(RAGEOS_FEATURE_VISUALIZER); }
+
 void visualiser_open(gui_config_t *cfg) {
+	if (!visualiser_enabled()) {
+		return;
+	}
 	if (!screen) {
 		build(cfg);
 	}

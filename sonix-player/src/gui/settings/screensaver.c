@@ -39,6 +39,7 @@ static lv_obj_t *artist_label;
 static lv_obj_t *clock_label;
 static lv_obj_t *chevron_icon;
 static lv_timer_t *clock_timer;
+static lv_timer_t *prepare_timer;
 
 static bool enabled;
 static int screen_w, screen_h;
@@ -179,6 +180,22 @@ static void collect_next(void) {
 	next_pic = pic;
 	next_strip = strip;
 	next_ready = true;
+}
+
+// While the screen is on and the user has paused, prepare the next picture
+// before the panel goes dark: the decode then happens over a screen nobody is
+// looking at, and the wake is a pointer swap.
+static void prepare_tick_cb(lv_timer_t *timer) {
+	(void)timer;
+	if (!saver || !enabled || screensaver_is_visible() || !power_screen_is_on() ||
+		source != SCREENSAVER_SOURCE_IMAGES) {
+		return;
+	}
+	if (power_get_input_idle_ms() < 1500) {
+		return;
+	}
+	collect_next();
+	request_next();
 }
 
 static void drop_next(void) {
@@ -742,4 +759,6 @@ void screensaver_init(gui_config_t *cfg) {
 	// on it -- but with the panel off nothing is scanned out, so ticking it
 	// once a second all night buys nothing.
 	power_pause_in_standby(clock_timer);
+	prepare_timer = lv_timer_create(prepare_tick_cb, 1000, NULL);
+	power_pause_in_standby(prepare_timer);
 }

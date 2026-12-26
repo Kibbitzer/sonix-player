@@ -3892,17 +3892,41 @@ static void cover_request_size(int *w, int *h) {
 // that skipping to it, or reaching it, finds it ready instead of decoding it
 // then. Only with the screen on: with it off nobody sees the cover arrive, and
 // the decode would be battery spent on a guess.
+static void prefetch_cover_path(const char *path) {
+	if (!path || !path[0] || strcmp(path, cover_shown_path) == 0) {
+		return;
+	}
+	int w, h;
+	cover_request_size(&w, &h);
+	coverloader_prefetch_player(path, w, h);
+	coverloader_warm_prefer(path);
+}
+
 static void prefetch_next_cover(void) {
 	if (!power_screen_is_on() || live_mode) {
 		return;
 	}
 	char next[512];
-	if (!playlist_peek_auto(next, sizeof(next)) || strcmp(next, cover_shown_path) == 0) {
-		return;
+	if (playlist_peek_auto(next, sizeof(next))) {
+		prefetch_cover_path(next);
 	}
-	int w, h;
-	cover_request_size(&w, &h);
-	coverloader_prefetch_player(next, w, h);
+	// The previous track too, unless prev would restart this one.
+	device_state_t state;
+	device_state_get(&state);
+	if (state.progress_current_secs <= 3.0) {
+		int count = playlist_count();
+		int index = playlist_current_index();
+		char prev[512];
+		if (count > 1 && index > 0 && playlist_path_at(index - 1, prev, sizeof(prev))) {
+			prefetch_cover_path(prev);
+		} else if (count > 1 && index == 0 && !device_state_album_chaining() &&
+				   !device_state_folder_chaining() && playlist_path_at(count - 1, prev, sizeof(prev))) {
+			prefetch_cover_path(prev);
+		}
+	}
+	if (cover_shown_path[0]) {
+		coverloader_warm_prefer(cover_shown_path);
+	}
 }
 // The sleeve's colour the alternative layout and the waveform are drawn in:
 // the sleeve's accent under the method in force (cover_accent_of(), the same
@@ -4963,6 +4987,9 @@ static void refresh_cover(const char *filepath) {
 	}
 
 	snprintf(cover_shown_path, sizeof(cover_shown_path), "%s", filepath ? filepath : "");
+	if (filepath && filepath[0]) {
+		coverloader_warm_prefer(filepath);
+	}
 	// Every track change brings a new "next track", including the same-picture
 	// case below that never lands a cover. Keep the next cover's id and picture
 	// warm so the following change does not wait for an extraction or decode.
@@ -5017,12 +5044,42 @@ static void apply_cover_id_result(void) {
 	reload_cover(cover_shown_path);
 }
 
+// Shows the cached-thumbnail preview while the full cover/backdrop decode is
+// still running. Keeps the request outstanding and leaves the backdrop, tone
+// and chrome for the full result.
+static void apply_cover_preview(void) {
+	if (!cover_request_outstanding || cover_id_state != COVER_ID_IDLE || cover_neighbour_promote ||
+		current_cover.pixels) {
+		return;
+	}
+	cover_image_t preview;
+	memset(&preview, 0, sizeof(preview));
+	if (!coverloader_take_player_preview(&preview)) {
+		return;
+	}
+	current_cover = preview;
+	current_cover.dsc.data = current_cover.pixels;
+	lv_image_set_src(cover_img, &current_cover.dsc);
+	lv_obj_set_size(cover_img, current_cover.dsc.header.w, current_cover.dsc.header.h);
+	lv_obj_center(cover_img);
+	cover_show(true);
+	if (layout_studio_now) {
+		studio_refresh_cover();
+	} else if (layout_alt_now) {
+		full_backdrop_refresh();
+	}
+	bar_over_player_update();
+	lv_obj_invalidate(cover_panel);
+	miniplayer_refresh();
+}
+
 // Picks up the worker's finished artwork, if any. Runs on the UI thread from
 // the progress timer, so touching widgets here is allowed.
 static void apply_cover_result(void) {
 	if (!cover_request_outstanding) {
 		return;
 	}
+	apply_cover_preview();
 
 	cover_image_t new_cover, new_backdrop;
 	memset(&new_cover, 0, sizeof(new_cover));
@@ -5108,6 +5165,13 @@ static void apply_cover_result(void) {
 			cover_poll_start();
 		}
 
+		if (current_cover.pixels) {
+			lv_image_set_src(cover_img, NULL);
+			if (studio_cover) {
+				lv_image_set_src(studio_cover, NULL);
+			}
+			cover_free(&current_cover);
+		}
 		current_cover = new_cover;
 		current_cover.dsc.data = current_cover.pixels; // struct moved, buffer didn't
 

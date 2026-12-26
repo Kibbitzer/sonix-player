@@ -2725,7 +2725,7 @@ void cover_free(cover_image_t *img) {
 // re-decoded every cover on every visit would be the one page that never got
 // cheaper the second time. An entry at that size is worth keeping for the few
 // hundred albums a card holds, but not for anything larger.
-#define THUMB_DISK_MAX_SIZE 216
+#define THUMB_DISK_MAX_SIZE 256
 #define THUMB_WAV_EPOCH "|w2"
 
 // A cached "no artwork here" is a row with no width, and its height carries
@@ -2955,9 +2955,71 @@ void cover_set_cache_dir(const char *sd_root) {
 			decode_budget_bytes() / 1024);
 }
 
+void cover_cache_root(char *out, size_t out_size) {
+	if (!out || out_size == 0) {
+		return;
+	}
+	pthread_mutex_lock(&thumb_db_lock);
+	snprintf(out, out_size, "%s", thumb_db_base);
+	pthread_mutex_unlock(&thumb_db_lock);
+}
+
 // FNV-1a. The cache key has to change when the source does, so the file's size
 // and timestamp go into it: replacing a cover.jpg invalidates the thumbnail
 // without anybody having to clear the cache.
+static uint64_t stamp_fnv(uint64_t h, const char *text, size_t len) {
+	for (size_t i = 0; i < len; i++) {
+		h ^= (uint8_t)text[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+uint64_t cover_art_stamp(const char *path) {
+	uint64_t h = 1469598103934665603ULL;
+	if (!path || !path[0]) {
+		return h;
+	}
+	struct stat st;
+	if (stat(path, &st) == 0) {
+		char buf[96];
+		int n = snprintf(buf, sizeof(buf), "%lld|%lld", (long long)st.st_mtime, (long long)st.st_size);
+		h = stamp_fnv(h, buf, (size_t)n);
+	}
+	char dir[512];
+	snprintf(dir, sizeof(dir), "%s", path);
+	char *slash = strrchr(dir, '/');
+	if (slash) {
+		if (slash == dir) {
+			slash[1] = '\0';
+		} else {
+			*slash = '\0';
+		}
+	} else {
+		snprintf(dir, sizeof(dir), ".");
+	}
+	static const char *const stems[] = {"cover", "folder", "front"};
+	static const char *const exts[] = {".jpg", ".jpeg", ".png"};
+	for (size_t i = 0; i < sizeof(stems) / sizeof(stems[0]); i++) {
+		for (size_t k = 0; k < sizeof(exts) / sizeof(exts[0]); k++) {
+			char file[640];
+			snprintf(file, sizeof(file), "%s/%s%s", dir, stems[i], exts[k]);
+			if (stat(file, &st) == 0) {
+				char buf[160];
+				int n = snprintf(buf, sizeof(buf), "|%s%s|%lld|%lld", stems[i], exts[k], (long long)st.st_mtime,
+								 (long long)st.st_size);
+				h = stamp_fnv(h, buf, (size_t)n);
+			}
+		}
+	}
+	if (stat(dir, &st) == 0) {
+		char buf[64];
+		int n = snprintf(buf, sizeof(buf), "|d%lld", (long long)st.st_mtime);
+		h = stamp_fnv(h, buf, (size_t)n);
+	}
+	return h;
+}
+
 static uint64_t thumb_hash(const char *path, int box, bool is_dir) {
 	struct stat st;
 	uint64_t h = 1469598103934665603ULL;
@@ -3214,6 +3276,23 @@ bool cover_thumb_cached(const char *path, int size, cover_image_t *out) {
 	return false;
 }
 
+// Rebuilds a thumbnail even when its cached key is still there (a folder cover
+// changed beside a track whose own size and time did not). Used by the Sleeves
+// packer when the artwork stamp changed.
+bool cover_thumb_refresh(const char *path, bool is_dir, int size, cover_image_t *out) {
+	memset(out, 0, sizeof(*out));
+	if (!path || !path[0] || size <= 0) {
+		return false;
+	}
+	char key[32];
+	bool cacheable = thumb_key(key, sizeof(key), path, size, is_dir);
+	cover_build_t built = thumb_load_uncached(path, is_dir, size, out);
+	if (cacheable && built != COVER_BUILD_FAILED) {
+		thumb_db_store(key, out, built == COVER_BUILD_OK);
+	}
+	return built == COVER_BUILD_OK;
+}
+
 bool cover_thumb_load(const char *path, bool is_dir, int size, cover_image_t *out) {
 	memset(out, 0, sizeof(*out));
 
@@ -3251,6 +3330,158 @@ bool cover_thumb_load(const char *path, bool is_dir, int size, cover_image_t *ou
 	}
 
 	return built == COVER_BUILD_OK;
+}
+
+// ---------------------------------------------------------------------------
+// background warm-up
+// ---------------------------------------------------------------------------
+
+// One source decode makes every missing size at once, so the background walk
+// does not decode the same album once per list/grid size. The picture keys
+// still let an already-made size be shared with any other track carrying the
+// same bytes.
+typedef struct {
+	const int *sizes;
+	int count;
+	char file_keys[8][32];
+	bool file_keyed[8];
+	uint64_t id;
+	bool have_id;
+} warm_ctx_t;
+
+static bool warm_lookup(void *ctx, const albumart_t *art, cover_image_t *outs) {
+	warm_ctx_t *w = ctx;
+	if (!art->size) {
+		return false;
+	}
+	uint64_t id = bytes_id(art->data, art->size);
+	if (albumart_faulted(art)) {
+		return false;
+	}
+	w->id = id;
+	w->have_id = true;
+	for (int i = 0; i < w->count; i++) {
+		char key[40];
+		thumb_picture_key(key, sizeof(key), id, w->sizes[i]);
+		bool has_image = false;
+		if (!thumb_db_load(key, &outs[i], &has_image) || !has_image) {
+			for (int j = 0; j < i; j++) {
+				cover_free(&outs[j]);
+			}
+			return false;
+		}
+	}
+	for (int i = 0; i < w->count; i++) {
+		if (w->file_keyed[i]) {
+			thumb_db_store(w->file_keys[i], &outs[i], true);
+		}
+	}
+	return true;
+}
+
+static void warm_store(void *ctx, const cover_image_t *outs) {
+	warm_ctx_t *w = ctx;
+	for (int i = 0; i < w->count; i++) {
+		if (!outs[i].pixels) {
+			continue;
+		}
+		// The picture key is shared by every track carrying the same bytes,
+		// so a later request at another size can derive from this one without
+		// decoding the source again. The file key is what cover_thumb_load()
+		// asks for first.
+		if (w->have_id) {
+			char pkey[40];
+			thumb_picture_key(pkey, sizeof(pkey), w->id, w->sizes[i]);
+			thumb_db_store(pkey, &outs[i], true);
+		}
+		if (w->file_keyed[i]) {
+			thumb_db_store(w->file_keys[i], &outs[i], true);
+		}
+	}
+}
+
+bool cover_thumb_warm(const char *path, const int *sizes, int count) {
+	if (!path || !path[0] || !sizes || count <= 0) {
+		return false;
+	}
+	if (count > 8) {
+		count = 8;
+	}
+	int missing[8];
+	int n = 0;
+	warm_ctx_t w;
+	memset(&w, 0, sizeof(w));
+	w.sizes = missing;
+	for (int i = 0; i < count; i++) {
+		int size = sizes[i];
+		if (size <= 0 || size > THUMB_DISK_MAX_SIZE) {
+			continue;
+		}
+		char key[32];
+		if (!thumb_key(key, sizeof(key), path, size, false)) {
+			continue;
+		}
+		cover_image_t cached;
+		memset(&cached, 0, sizeof(cached));
+		bool has_image = false;
+		if (thumb_db_load(key, &cached, &has_image)) {
+			if (has_image) {
+				cover_free(&cached);
+			}
+			continue; // already answered, picture or no-artwork
+		}
+		missing[n] = size;
+		snprintf(w.file_keys[n], sizeof(w.file_keys[n]), "%s", key);
+		w.file_keyed[n] = true;
+		n++;
+	}
+	if (n == 0) {
+		return true;
+	}
+	w.count = n;
+	image_request_t reqs[8];
+	cover_image_t outs[8];
+	memset(outs, 0, sizeof(outs));
+	for (int i = 0; i < n; i++) {
+		reqs[i] = (image_request_t){.w = missing[i], .h = missing[i], .fit = COVER_FIT_CONTAIN, .backdrop = false};
+	}
+	cover_source_hook_t hook = {.lookup = warm_lookup, .store = warm_store, .ctx = &w};
+	cover_build_t built = build_from_sources_at(path, false, reqs, n, outs, NULL, &hook);
+	if (built == COVER_BUILD_NONE) {
+		for (int i = 0; i < n; i++) {
+			if (w.file_keyed[i]) {
+				thumb_db_store(w.file_keys[i], NULL, false);
+			}
+		}
+	}
+	for (int i = 0; i < n; i++) {
+		cover_free(&outs[i]);
+	}
+	return built == COVER_BUILD_OK;
+}
+
+bool cover_load_player_preview(const char *path, int size, cover_image_t *out) {
+	memset(out, 0, sizeof(*out));
+	if (!path || !path[0] || size <= 0) {
+		return false;
+	}
+	static const int candidates[] = {210, 192, 152, 134, 112, 96, 72, 60, 56};
+	for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+		cover_image_t small;
+		if (!cover_thumb_cached(path, candidates[i], &small)) {
+			continue;
+		}
+		if ((int)small.dsc.header.w == size && (int)small.dsc.header.h == size) {
+			*out = small;
+			return true;
+		}
+		bool ok = cover_scaled_copy(&small, size, out);
+		cover_free(&small);
+		if (ok) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // ---------------------------------------------------------------------------

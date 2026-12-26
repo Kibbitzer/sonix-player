@@ -24,5 +24,6 @@ typedef void (*icon_theme_refresh_cb_t)(void);
 void main_menu_register_icon_refresh(icon_theme_refresh_cb_t cb);
 
 void main_menu_init(gui_config_t *cfg);
+void main_menu_refresh(void);
 
 #endif

@@ -742,6 +742,15 @@ static int mount_sd(storage_config_t *storage_cfg, const system_runtime_t *runti
 	return -1;
 }
 
+int storage_mount_card_early(void) {
+	storage_config_t storage_cfg = {
+		.device = NULL,
+		.mount_point = NULL,
+		.manage_mount = true,
+	};
+	return mount_sd(&storage_cfg, NULL);
+}
+
 static void unmount_sd(storage_config_t *storage_cfg) {
 	if (!storage_cfg->manage_mount || !sd_root[0]) {
 		return;

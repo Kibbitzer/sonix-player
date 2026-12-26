@@ -88,10 +88,15 @@ static bool auto_schedule;
 // -- borrow the accent's hue, the way Material You colours a system from one
 // seed. Off by default, remembered in the config.
 static bool dynamic_tint;
+// AMOLED black: the dark themes' page background becomes pure #000000.
+static bool amoled_black;
 
 // The tinted copy of whichever preset is chosen. Rebuilt on every theme,
 // accent or tint change; `active` points here while the tint is on.
 static theme_palette_t tinted;
+// Copy carrying the AMOLED page background, when the active palette is not
+// already black and must not be mutated in place.
+static theme_palette_t amoled_palette;
 
 static theme_palette_t *active = &palette_dark;
 
@@ -201,6 +206,20 @@ static bool cover_override_active(lv_color_t *out) {
 	return true;
 }
 
+// Keeps the page background pure black on dark themes when AMOLED black is
+// on, after the tint and accent override have had their say.
+static void apply_amoled(void) {
+	if (!amoled_black || !active->dark) {
+		return;
+	}
+	if (active->screen_bg.red == 0 && active->screen_bg.green == 0 && active->screen_bg.blue == 0) {
+		return; // Metro already is black
+	}
+	amoled_palette = *active;
+	amoled_palette.screen_bg = lv_color_black();
+	active = &amoled_palette;
+}
+
 // Points `active` at the chosen preset, or at a tinted copy of it.
 static void rebuild_active(void) {
 	theme_palette_t *base = active_mode == THEME_MODE_LIGHT ? &palette_light
@@ -213,11 +232,13 @@ static void rebuild_active(void) {
 	if (!dynamic_tint || active_mode == THEME_MODE_METRO) {
 		if (!ov) {
 			active = base;
+			apply_amoled();
 			return;
 		}
 		accent_overridden = *base;
 		accent_overridden.accent = override;
 		active = &accent_overridden;
+		apply_amoled();
 		return;
 	}
 
@@ -234,6 +255,7 @@ static void rebuild_active(void) {
 	// Text keeps the plain colours: the monochrome icons are recoloured with
 	// text_primary, and they are meant to come through the tint untouched.
 	active = &tinted;
+	apply_amoled();
 }
 
 // Pushes the active palette into the shared styles.
@@ -315,6 +337,7 @@ void theme_init(void) {
 	palette_light.accent = ACCENT_COLORS[accent_index];
 
 	dynamic_tint = config_get_bool("ui", "dynamic_tint", false);
+	amoled_black = config_get_bool("ui", "amoled_black", false);
 	highlight_from_cover = config_get_bool("ui", "highlight_from_cover", false);
 	auto_schedule = config_get_bool("ui", "theme_auto_schedule", false);
 
@@ -728,6 +751,22 @@ void theme_set_dynamic_tint(bool on) {
 	apply_palette();
 
 	config_set_bool("ui", "dynamic_tint", on);
+	config_save();
+
+	refresh_all();
+}
+
+bool theme_amoled_black(void) { return amoled_black; }
+
+void theme_set_amoled_black(bool on) {
+	if (amoled_black == on) {
+		return;
+	}
+	amoled_black = on;
+	rebuild_active();
+	apply_palette();
+
+	config_set_bool("ui", "amoled_black", on);
 	config_save();
 
 	refresh_all();

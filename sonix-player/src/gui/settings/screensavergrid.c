@@ -116,6 +116,8 @@ static char albums[COVERLOADER_ALBUM_PATHS_MAX][COVERLOADER_ALBUM_PATH_LEN];
 static int8_t album_state[COVERLOADER_ALBUM_PATHS_MAX];
 static int albums_count;
 static bool albums_ready;
+static bool albums_requested;
+static void grid_request_albums(void);
 
 static uint32_t rng_state = 0x9e3779b9u;
 static bool (*charger_hook)(void);
@@ -189,6 +191,9 @@ void screensavergrid_set_mode(screensavergrid_mode_t mode) {
 	config_save();
 	if (mode == SCREENSAVERGRID_OFF && visible) {
 		grid_hide(false);
+	}
+	if (mode != SCREENSAVERGRID_OFF) {
+		grid_request_albums();
 	}
 }
 
@@ -508,6 +513,13 @@ static void grid_place_tiles(void) {
 // albums and tile loading
 // ---------------------------------------------------------------------------
 
+static void grid_request_albums(void) {
+	if (!albums_requested) {
+		albums_requested = true;
+		coverloader_request_album_paths();
+	}
+}
+
 static void grid_assign_initial(void) {
 	for (int i = 0; i < pool_count; i++) {
 		tile_t *t = &tiles[i];
@@ -527,6 +539,7 @@ static void grid_collect_albums(void) {
 	if (!coverloader_take_album_paths(albums, COVERLOADER_ALBUM_PATHS_MAX, &count, &finished) || !finished) {
 		return;
 	}
+	albums_requested = false;
 	if (count < 0) {
 		count = 0;
 	}
@@ -677,8 +690,6 @@ static void grid_show(void) {
 		tile_reset_visual(t);
 	}
 
-	albums_ready = false;
-	albums_count = 0;
 	frac_milli_x = 0;
 	frac_milli_y = 0;
 	pan_pick();
@@ -691,7 +702,15 @@ static void grid_show(void) {
 	if (tick_timer) {
 		lv_timer_set_period(tick_timer, GRID_TICK_MS);
 	}
-	coverloader_request_album_paths();
+	if (albums_ready) {
+		for (int i = 0; i < albums_count; i++) {
+			album_state[i] = GRID_ALBUM_UNKNOWN;
+		}
+		grid_assign_initial();
+	} else {
+		grid_request_albums();
+		grid_collect_albums();
+	}
 }
 
 static void grid_hide(bool notify) {
@@ -708,6 +727,9 @@ static void grid_hide(bool notify) {
 	}
 	if (notify) {
 		power_notify_activity();
+	}
+	if (screensavergrid_mode() != SCREENSAVERGRID_OFF) {
+		grid_request_albums();
 	}
 }
 
@@ -740,6 +762,8 @@ static void grid_tick_cb(lv_timer_t *timer) {
 	if (!visible) {
 		if (can_show) {
 			grid_show();
+		} else if (!albums_ready) {
+			grid_request_albums();
 		}
 		return;
 	}
@@ -795,4 +819,7 @@ void screensavergrid_init(gui_config_t *cfg) {
 
 	tick_timer = lv_timer_create(grid_tick_cb, GRID_HIDDEN_TICK_MS, NULL);
 	power_pause_in_standby(tick_timer);
+	if (screensavergrid_mode() != SCREENSAVERGRID_OFF) {
+		grid_request_albums();
+	}
 }

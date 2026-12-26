@@ -55,6 +55,7 @@
 #include "src/gui/audio/peqsettings.h"
 #include "src/gui/audio/peqautoeq.h"
 #include "src/gui/settings/remap.h"
+#include "src/gui/settings/rageos.h"
 #include "src/gui/audio/msebsettings.h"
 #include "src/gui/settings/musicsettings.h"
 #include "src/gui/nowplaying/miniplayer.h"
@@ -609,6 +610,7 @@ void gui_init(gui_config_t *cfg) {
 	musicsettings_screen = lv_obj_create(NULL);
 	powersettings_screen = lv_obj_create(NULL);
 	appearance_screen = lv_obj_create(NULL);
+	rageos_screen = lv_obj_create(NULL);
 	language_screen = lv_obj_create(NULL);
 	medialist_screen = lv_obj_create(NULL);
 	medialist_tracks_screen = lv_obj_create(NULL);
@@ -717,6 +719,7 @@ void gui_init(gui_config_t *cfg) {
 	// is reached from the same page and has to exist for the same reason.
 	remap_init(cfg);
 	ccsettings_init(cfg);
+	rageos_init(cfg);
 	kblayoutpage_init(cfg); // the keyboard-language row on the same page
 	settings_init(cfg);
 	devoptions_init(cfg);

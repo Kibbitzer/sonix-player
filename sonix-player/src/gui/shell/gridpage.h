@@ -39,6 +39,10 @@ typedef struct {
 	// selected by the Main menu icons setting. NULL keeps `icon` in both
 	// styles.
 	const lv_image_dsc_t *metro_icon;
+
+	// Localised subtitle tag shown under the caption by the Rage-os home
+	// card style. NULL leaves the card with just its label.
+	const char *subtitle;
 } grid_entry_t;
 
 // Fills `screen` with a `columns` x `rows` grid of tiles sized from the config.

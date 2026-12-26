@@ -14,7 +14,9 @@
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/settings/rageos.h"
 #include "src/gui/shell/main_menu.h"
+#include "src/gui/shell/rageos_ui.h"
 #include "src/gui/shell/motion.h"
 #include "src/gui/shell/pulldown.h"
 #include "src/gui/shell/scrolltext.h"
@@ -30,6 +32,7 @@
 #define GRID_GAP 14
 #define TILE_RADIUS 12 // Adwaita card radius
 #define SIMPLE_DARK_TILE_RADIUS 24
+#define SIMPLE_DARK_CAPTION_INSET 6
 #define SIMPLE_DARK_SUBMENU_ICON_HEIGHT 86
 #define TILE_PADDING 8
 
@@ -92,49 +95,50 @@ static const lv_color_t METRO_TILE_COLORS[] = {
 #define METRO_TILE_COLOR_COUNT (sizeof(METRO_TILE_COLORS) / sizeof(METRO_TILE_COLORS[0]))
 
 // SimpleDark's compile-time icon set: the supplied coloured gradient glyphs
-// replace the original/metro artwork while the theme is selected. The table
-// is keyed on the entry's original icon, so it is independent of the icon
-// style setting.
+// replace the original/metro artwork while the theme is selected. Each row
+// names both icon-style sources, so SimpleDark keeps its own artwork whether
+// the Main menu icons setting is Original or Metro.
 static const struct {
 	const lv_image_dsc_t *original;
+	const lv_image_dsc_t *metro;
 	const lv_image_dsc_t *simple;
 } simple_icons[] = {
-	{&icon_menu_music, &icon_home_music},
-	{&icon_menu_streaming, &icon_simpledark_streaming},
-	{&icon_menu_wireless, &icon_home_wireless},
-	{&icon_menu_audiobooks, &icon_home_audiobooks},
-	{&icon_menu_more, &icon_home_more},
-	{&icon_menu_settings, &icon_home_settings},
-	{&icon_menu_all, &icon_simpledark_all_tracks},
-	{&icon_menu_album, &icon_simpledark_albums},
-	{&icon_menu_artist, &icon_simpledark_artists},
-	{&icon_menu_album_artist, &icon_simpledark_album_artists},
-	{&icon_menu_genre, &icon_simpledark_genres},
-	{&icon_menu_year, &icon_simpledark_years},
-	{&icon_menu_favourites, &icon_simpledark_favourites},
-	{&icon_menu_most_played, &icon_simpledark_most_played},
-	{&icon_menu_playlist, &icon_simpledark_playlists},
-	{&icon_menu_explorer, &icon_simpledark_browse},
-	{&icon_menu_wifi_settings, &icon_simpledark_wi_fi},
-	{&icon_menu_bluetooth, &icon_simpledark_bluetooth},
-	{&icon_menu_airplay, &icon_simpledark_airplay},
-	{&icon_menu_wifi_transfer, &icon_simpledark_transfer},
-	{&icon_menu_sonixlink, &icon_simpledark_sonixlink},
-	{&icon_menu_dlna, &icon_simpledark_dlna},
-	{&icon_menu_audiobook_library, &icon_simpledark_library},
-	{&icon_menu_audiobook_series, &icon_simpledark_series},
-	{&icon_menu_audiobook_author, &icon_simpledark_authors},
-	{&icon_menu_audiobook_continue, &icon_simpledark_continue},
-	{&icon_menu_dac, &icon_simpledark_dac},
-	{&icon_menu_books, &icon_simpledark_books},
-	{&icon_menu_gearboy, &icon_simpledark_gearboy},
-	{&icon_menu_file_explorer, &icon_simpledark_file_manager},
-	{&icon_menu_flappy_bird, &icon_simpledark_flappy_bird},
-	{&icon_menu_metronome, &icon_simpledark_metronome},
-	{&icon_menu_tidal, &icon_simpledark_tidal},
-	{&icon_menu_qobuz, &icon_simpledark_qobuz},
-	{&icon_menu_radio, &icon_simpledark_radio},
-	{&icon_menu_podcast, &icon_simpledark_podcasts},
+	{&icon_menu_music, &icon_menu_metro_music, &icon_home_music},
+	{&icon_menu_streaming, &icon_menu_metro_streaming, &icon_simpledark_streaming},
+	{&icon_menu_wireless, &icon_menu_metro_wireless, &icon_home_wireless},
+	{&icon_menu_audiobooks, &icon_menu_metro_audiobooks, &icon_home_audiobooks},
+	{&icon_menu_more, &icon_menu_metro_more, &icon_home_more},
+	{&icon_menu_settings, &icon_menu_metro_settings, &icon_home_settings},
+	{&icon_menu_all, &icon_menu_metro_all, &icon_simpledark_all_tracks},
+	{&icon_menu_album, &icon_menu_metro_album, &icon_simpledark_albums},
+	{&icon_menu_artist, &icon_menu_metro_artist, &icon_simpledark_artists},
+	{&icon_menu_album_artist, &icon_menu_metro_album_artist, &icon_simpledark_album_artists},
+	{&icon_menu_genre, &icon_menu_metro_genre, &icon_simpledark_genres},
+	{&icon_menu_year, &icon_menu_metro_year, &icon_simpledark_years},
+	{&icon_menu_favourites, &icon_menu_metro_favourites, &icon_simpledark_favourites},
+	{&icon_menu_most_played, &icon_menu_metro_most_played, &icon_simpledark_most_played},
+	{&icon_menu_playlist, &icon_menu_metro_playlist, &icon_simpledark_playlists},
+	{&icon_menu_explorer, &icon_menu_metro_explorer, &icon_simpledark_browse},
+	{&icon_menu_wifi_settings, &icon_menu_metro_wifi_settings, &icon_simpledark_wi_fi},
+	{&icon_menu_bluetooth, &icon_menu_metro_bluetooth, &icon_simpledark_bluetooth},
+	{&icon_menu_airplay, &icon_menu_metro_airplay, &icon_simpledark_airplay},
+	{&icon_menu_wifi_transfer, &icon_menu_metro_wifi_transfer, &icon_simpledark_transfer},
+	{&icon_menu_sonixlink, &icon_menu_metro_sonixlink, &icon_simpledark_sonixlink},
+	{&icon_menu_dlna, &icon_menu_metro_dlna, &icon_simpledark_dlna},
+	{&icon_menu_audiobook_library, &icon_menu_metro_audiobook_library, &icon_simpledark_library},
+	{&icon_menu_audiobook_series, &icon_menu_metro_audiobook_series, &icon_simpledark_series},
+	{&icon_menu_audiobook_author, &icon_menu_metro_audiobook_author, &icon_simpledark_authors},
+	{&icon_menu_audiobook_continue, &icon_menu_metro_audiobook_continue, &icon_simpledark_continue},
+	{&icon_menu_dac, &icon_menu_metro_dac, &icon_simpledark_dac},
+	{&icon_menu_books, &icon_menu_metro_books, &icon_simpledark_books},
+	{&icon_menu_gearboy, &icon_menu_metro_gearboy, &icon_simpledark_gearboy},
+	{&icon_menu_file_explorer, &icon_menu_metro_file_explorer, &icon_simpledark_file_manager},
+	{&icon_menu_flappy_bird, &icon_menu_metro_flappy_bird, &icon_simpledark_flappy_bird},
+	{&icon_menu_metronome, &icon_menu_metro_metronome, &icon_simpledark_metronome},
+	{&icon_menu_tidal, &icon_menu_metro_tidal, &icon_simpledark_tidal},
+	{&icon_menu_qobuz, &icon_menu_metro_qobuz, &icon_simpledark_qobuz},
+	{&icon_menu_radio, &icon_menu_metro_radio, &icon_simpledark_radio},
+	{&icon_menu_podcast, &icon_menu_metro_podcast, &icon_simpledark_podcasts},
 };
 
 static bool simple_dark_mode(void) { return theme_get_mode() == THEME_MODE_SIMPLE_DARK; }
@@ -147,8 +151,9 @@ static int grid_padding_now(const gui_config_t *cfg) {
 
 // Divide whole pixels between the tracks so SimpleDark has the same gap on
 // both edges even when the grid's available size is not evenly divisible.
-static int track_extent(int available, int tracks, int index, bool simple) {
-	return simple ? available * (index + 1) / tracks - available * index / tracks : available / tracks;
+static int track_extent(int available, int tracks, int gap, int index, bool simple) {
+	int total = available - (tracks - 1) * gap;
+	return simple ? total * (index + 1) / tracks - total * index / tracks : total / tracks;
 }
 
 static const lv_image_dsc_t *simple_icon_for(const lv_image_dsc_t *art) {
@@ -156,7 +161,7 @@ static const lv_image_dsc_t *simple_icon_for(const lv_image_dsc_t *art) {
 		return NULL;
 	}
 	for (size_t i = 0; i < sizeof(simple_icons) / sizeof(simple_icons[0]); i++) {
-		if (simple_icons[i].original == art) {
+		if (simple_icons[i].original == art || simple_icons[i].metro == art) {
 			return simple_icons[i].simple;
 		}
 	}
@@ -192,6 +197,9 @@ bool gridpage_text_menu(void) {
 // (pressed keeps it, so the tile does not flash grey under a finger) inside
 // it -- so the same call walks a tile back from metro to dark/light when the
 // refresh callback runs on a switch.
+static bool grid_is_rage_home(lv_obj_t *grid);
+static bool rage_home_wanted(lv_obj_t *grid);
+
 static void paint_tile(lv_obj_t *tile, int index, bool unavailable, bool mono_icon, bool keep_color, bool text) {
 	if (text) {
 		lv_obj_t *sub = lv_obj_get_child(tile, TILE_TEXT_SUB_CHILD);
@@ -201,6 +209,21 @@ static void paint_tile(lv_obj_t *tile, int index, bool unavailable, bool mono_ic
 		lv_obj_set_style_text_color(tile, theme()->accent, LV_STATE_PRESSED);
 		if (sub) {
 			lv_obj_set_style_text_color(sub, theme()->text_secondary, 0);
+		}
+		return;
+	}
+	if (grid_is_rage_home(lv_obj_get_parent(tile))) {
+		lv_obj_t *icon = tile_icon(tile);
+		lv_obj_set_style_radius(tile, RAGEOS_TILE_RADIUS, 0);
+		lv_obj_set_style_bg_color(tile, RAGEOS_COLOR_CARD, 0);
+		lv_obj_set_style_bg_color(tile, RAGEOS_COLOR_CARD_PRESS, LV_STATE_PRESSED);
+		bool recolor = mono_icon && !keep_color;
+		lv_obj_set_style_image_recolor(icon, RAGEOS_COLOR_ACCENT, 0);
+		lv_obj_set_style_image_recolor_opa(icon, recolor ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+		lv_obj_set_style_text_color(lv_obj_get_child(tile, TILE_LABEL_CHILD), RAGEOS_COLOR_TEXT, 0);
+		lv_obj_t *sub = lv_obj_get_child(tile, 2);
+		if (sub) {
+			lv_obj_set_style_text_color(sub, RAGEOS_COLOR_SUBTEXT, 0);
 		}
 		return;
 	}
@@ -261,6 +284,7 @@ typedef struct {
 	bool scrolls;	 // whether it scrolled as tiles
 	bool is_text;
 	bool simple;	 // layout built in SimpleDark's roomy geometry
+	bool rage_home;	 // Home is drawn as Rage-os cards (Home screen toggle)
 	// The word of this page that grew into a heading, for the way back: where
 	// that heading stood, in which face (see fly_end_t).
 	lv_obj_t *back_tile;
@@ -339,12 +363,24 @@ static tile_grid_t *tile_info(lv_obj_t *grid) {
 	return NULL;
 }
 
+// The Rage-os home card look is opt-in with [rageos] home_screen and only
+// replaces the main menu tiles; SimpleDark keeps its own geometry/artwork.
+static bool rage_home_wanted(lv_obj_t *grid) {
+	return grid && main_menu_screen && lv_obj_get_parent(grid) == main_menu_screen &&
+		   rageos_feature_get(RAGEOS_FEATURE_HOME_SCREEN) && !simple_dark_mode() && !gridpage_text_menu();
+}
+
+static bool grid_is_rage_home(lv_obj_t *grid) {
+	tile_grid_t *t = tile_info(grid);
+	return t && t->rage_home;
+}
+
 // SimpleDark's artwork is 128 px, which is right for the main menu on 480w but
 // too large for a section tile or a 320 px screen. Fit it inside the tile's
 // content box without clipping; other themes use the bitmaps at native size.
 static void tile_fit_simple_icon(lv_obj_t *tile, lv_obj_t *icon, const lv_image_dsc_t *art, bool compact) {
 	if (!tile || !icon || !art || art->header.w == 0 || !simple_dark_mode()) {
-		if (icon) {
+		if (icon && !(tile && grid_is_rage_home(lv_obj_get_parent(tile)))) {
 			lv_image_set_scale(icon, LV_SCALE_NONE);
 		}
 		return;
@@ -1200,8 +1236,8 @@ static void shape_grid(lv_obj_t *grid) {
 			return;
 		}
 		t->is_text = false;
-		lv_obj_set_style_pad_all(grid, grid_padding_now(t->cfg), 0);
-		lv_obj_set_style_pad_gap(grid, grid_gap_now(), 0);
+		lv_obj_set_style_pad_all(grid, t->rage_home ? RAGEOS_HOME_PAD : grid_padding_now(t->cfg), 0);
+		lv_obj_set_style_pad_gap(grid, t->rage_home ? RAGEOS_HOME_GAP : grid_gap_now(), 0);
 		lv_obj_set_scrollable(grid, t->scrolls);
 		if (t->scrolls) {
 			lv_obj_set_scroll_dir(grid, LV_DIR_VER);
@@ -1443,7 +1479,8 @@ static void tiles_refresh_cb(void) {
 	bool simple = simple_dark_mode();
 	for (int g = 0; g < tile_grid_count; g++) {
 		tile_grid_t *slot = &tile_grids[g];
-		if (slot->grid && !slot->is_text && slot->simple != simple) {
+		bool rage = rage_home_wanted(slot->grid);
+		if (slot->grid && !slot->is_text && (slot->simple != simple || slot->rage_home != rage)) {
 			gridpage_set_entries(slot->grid, slot->cfg, slot->entries, slot->count, slot->columns, slot->rows,
 								 slot->clear_corner_buttons);
 		}
@@ -1543,12 +1580,13 @@ void gridpage_set_tile(lv_obj_t *grid, int index, const lv_image_dsc_t *icon, co
 }
 
 static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int width, int height) {
+	bool rage = grid_is_rage_home(grid);
 	lv_obj_t *tile = lv_btn_create(grid);
 	lv_obj_set_size(tile, width, height);
 	lv_obj_add_style(tile, &theme_style_card, 0);
 	lv_obj_add_style(tile, &theme_style_card_pressed, LV_STATE_PRESSED);
 	lv_obj_set_style_shadow_width(tile, 0, 0);
-	lv_obj_set_style_pad_all(tile, 8, 0);
+	lv_obj_set_style_pad_all(tile, rage ? RAGEOS_TILE_PAD : 8, 0);
 
 	// Presses bubble up to the grid so a swipe can start on a tile: the whole
 	// page has to be draggable, not just the gaps between the tiles.
@@ -1583,6 +1621,16 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int w
 	lv_image_set_src(icon, source);
 	lv_obj_center(icon);
 
+	if (rage) {
+		lv_obj_set_ignore_layout(icon_box, true);
+		lv_obj_set_size(icon_box, RAGEOS_TILE_ICON + 8, RAGEOS_TILE_ICON + 8);
+		lv_obj_set_pos(icon_box, RAGEOS_TILE_PAD, RAGEOS_TILE_PAD);
+		lv_obj_center(icon);
+		if (source && source->header.w > 0) {
+			lv_image_set_scale(icon, (uint32_t)(256 * RAGEOS_TILE_ICON / source->header.w));
+		}
+	}
+
 	// The caption wraps rather than running out of the tile: a translated label
 	// such as "Album-Interpreten" does not fit on one line. Anchored to the
 	// tile's bottom-left, independent of the artwork.
@@ -1592,6 +1640,24 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int index, int w
 	lv_obj_set_style_text_font(label, &font_ui_24_bold, 0);
 	lv_obj_set_width(label, lv_pct(100));
 	lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
+	if (simple_dark_mode()) {
+		lv_obj_set_style_pad_left(label, SIMPLE_DARK_CAPTION_INSET, 0);
+	}
+	if (rage) {
+		lv_obj_set_ignore_layout(label, true);
+		lv_obj_set_width(label, width - 2 * RAGEOS_TILE_PAD);
+		lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+		lv_obj_align(label, LV_ALIGN_BOTTOM_LEFT, RAGEOS_TILE_PAD, -(RAGEOS_TILE_SUB_H + 4));
+		lv_obj_t *sub = lv_label_create(tile);
+		lv_label_set_text(sub, entry->subtitle ? tr(entry->subtitle) : "");
+		lv_obj_set_style_text_font(sub, &font_ui_18, 0);
+		lv_obj_set_style_text_color(sub, RAGEOS_COLOR_SUBTEXT, 0);
+		lv_obj_set_width(sub, width - 2 * RAGEOS_TILE_PAD);
+		lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
+		lv_obj_set_height(sub, RAGEOS_TILE_SUB_H);
+		lv_obj_set_ignore_layout(sub, true);
+		lv_obj_align(sub, LV_ALIGN_BOTTOM_LEFT, RAGEOS_TILE_PAD, -4);
+	}
 
 	bool unavailable = !entry->target && !entry->action;
 	if (entry->target) {
@@ -1719,6 +1785,15 @@ void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t 
 		slot->rows = rows;
 		slot->clear_corner_buttons = clear_corner_buttons;
 		slot->simple = simple_dark_mode();
+		slot->rage_home = rage_home_wanted(grid);
+		lv_obj_t *parent_screen = lv_obj_get_parent(grid);
+		if (parent_screen) {
+			if (slot->rage_home) {
+				lv_obj_set_style_bg_color(parent_screen, RAGEOS_COLOR_BG, 0);
+			} else {
+				lv_obj_remove_local_style_prop(parent_screen, LV_STYLE_BG_COLOR, 0);
+			}
+		}
 	}
 
 	// The caller may have handed us slot->entries itself (tiles_refresh_cb);
@@ -1727,11 +1802,17 @@ void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t 
 	int list_count = slot ? slot->count : count;
 
 	bool simple = simple_dark_mode();
-	int gap = simple ? THEME_SIMPLE_DARK_GAP : GRID_GAP;
-	int padding = simple ? THEME_SIMPLE_DARK_GAP : cfg->padding;
+	bool rage_home = slot && slot->rage_home;
+	int gap = rage_home ? RAGEOS_HOME_GAP : simple ? THEME_SIMPLE_DARK_GAP : GRID_GAP;
+	int padding = rage_home ? RAGEOS_HOME_PAD : simple ? THEME_SIMPLE_DARK_GAP : cfg->padding;
 	int top = clear_corner_buttons ? settingsrow_content_top(cfg) : cfg->top_bar_height;
 	int usable_w = cfg->screen_width - (2 * padding);
 	int usable_h = (cfg->screen_height - top) - (2 * padding);
+	if (rage_home) {
+		usable_h -= RAGEOS_HOME_BOTTOM;
+	} else if (lv_obj_get_parent(grid) == main_menu_screen) {
+		usable_h -= miniplayer_inset_h();
+	}
 	if (slot) {
 		slot->pad = cfg->padding;
 		slot->top = top;
@@ -1754,10 +1835,16 @@ void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t 
 
 	int tile_w = (usable_w - (columns - 1) * gap) / columns;
 	int tile_h = (usable_h - (rows - 1) * gap) / rows;
+	if (rage_home && cfg->screen_width >= 480) {
+		int cap = cfg->screen_height >= 800 ? RAGEOS_TILE_H_R1 : RAGEOS_TILE_H_R3;
+		if (tile_h > cap) {
+			tile_h = cap;
+		}
+	}
 
 	for (int i = 0; i < list_count; i++) {
-		int w = simple ? track_extent(usable_w, columns, i % columns, true) : tile_w;
-		int h = simple ? track_extent(usable_h, rows, (i / columns) % rows, true) : tile_h;
+		int w = simple ? track_extent(usable_w, columns, gap, i % columns, true) : tile_w;
+		int h = simple ? track_extent(usable_h, rows, gap, (i / columns) % rows, true) : tile_h;
 		add_tile(grid, &list[i], i, w, h);
 	}
 	shape_grid(grid);

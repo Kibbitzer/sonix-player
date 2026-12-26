@@ -33,6 +33,10 @@ uint16_t *display_capture_frame(int *out_w, int *out_h) {
 }
 void display_wake_begin(void *disp) { (void)disp; }
 void display_wake_end(void *disp) { (void)disp; }
+bool display_set_visualiser_presentation(bool on) {
+	(void)on;
+	return false;
+}
 
 static int failures;
 static int checks;
@@ -101,6 +105,35 @@ int main(void) {
 	config_save();
 
 	theme_init();
+	CHECK(!theme_amoled_black(), "AMOLED black should default off");
+	CHECK(theme()->screen_bg.red == 36 && theme()->screen_bg.green == 36 && theme()->screen_bg.blue == 36,
+		  "dark page background changed before AMOLED toggle");
+	theme_set_amoled_black(true);
+	CHECK(theme_amoled_black(), "AMOLED black did not turn on");
+	CHECK(config_get_bool("ui", "amoled_black", false), "AMOLED black not persisted");
+	CHECK(theme()->screen_bg.red == 0 && theme()->screen_bg.green == 0 && theme()->screen_bg.blue == 0,
+		  "dark page background not pure black with AMOLED on");
+	theme_set_dynamic_tint(true);
+	CHECK(theme()->screen_bg.red == 0 && theme()->screen_bg.green == 0 && theme()->screen_bg.blue == 0,
+		  "dynamic tint lifted AMOLED black");
+	theme_set_dynamic_tint(false);
+	theme_set_auto_schedule(false);
+	theme_set_mode(THEME_MODE_LIGHT);
+	CHECK(!(theme()->screen_bg.red == 0 && theme()->screen_bg.green == 0 && theme()->screen_bg.blue == 0),
+		  "AMOLED black leaked into the light theme");
+	theme_set_mode(THEME_MODE_SIMPLE_DARK);
+	CHECK(theme()->screen_bg.red == 0 && theme()->screen_bg.green == 0 && theme()->screen_bg.blue == 0,
+		  "SimpleDark page background not pure black with AMOLED on");
+	theme_set_mode(THEME_MODE_METRO);
+	CHECK(theme()->screen_bg.red == 0 && theme()->screen_bg.green == 0 && theme()->screen_bg.blue == 0,
+		  "Metro page background not black");
+	theme_set_amoled_black(false);
+	theme_set_mode(THEME_MODE_DARK);
+	CHECK(theme()->screen_bg.red == 36 && theme()->screen_bg.green == 36 && theme()->screen_bg.blue == 36,
+		  "dark page background did not return after AMOLED off");
+	theme_set_amoled_black(true);
+	theme_set_mode(THEME_MODE_DARK);
+	theme_set_auto_schedule(true);
 	int expected = expected_now(THEME_MODE_DARK);
 	int applied = theme_is_dark() ? THEME_MODE_DARK : THEME_MODE_LIGHT;
 	CHECK(applied == expected, "boot effective mode %d, expected %d", applied, expected);
