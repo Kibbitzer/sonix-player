@@ -2,7 +2,7 @@
 
 Escopo: somente `/home/lucas/Projetos/sonix-player`. **Não tocar** `/home/lucas/Projetos/hiby-sonix-ytm`. Sem deps novas. Sem push. Host Linux: `make host`, `make target`, `make check-abi`.
 
-Estado: **2026-12-26**. Base empacotada `cacd8b7` (Rev52 + preboot/sleeves/capas/home ease). Este plano cobre os 8 itens de `ISSUES.md`, com **capas (#2/#3) em primeiro lugar**. Nada abaixo foi executado ainda.
+Estado: **2026-12-26**. Base empacotada `cacd8b7` (Rev52 + preboot/sleeves/capas/home ease). **P0 (#2/#3 capas) implementado** em working tree; build host/target/check-abi OK, smoke 124, testes P0/regressão OK; revisão independente final bloqueada por infra de modelo; validação em device pendente. P1–P3 não executados.
 
 ## Ordem de prioridade
 

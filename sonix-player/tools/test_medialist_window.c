@@ -93,6 +93,33 @@ int main(void) {
 		free(panel.window);
 	}
 
+	// When a scroll settles, a row still blank gets one more cache look (the
+	// background Sleeves warm-up may have filled it during the scroll); rows
+	// already showing art or settled keep their one-look flag.
+	{
+		row_t rows[4];
+		memset(rows, 0, sizeof(rows));
+		panel_t scrolled;
+		memset(&scrolled, 0, sizeof(scrolled));
+		scrolled.rows = rows;
+		scrolled.pool_cap = 4;
+		rows[0].index = 0;
+		rows[0].thumb_cache_checked = true; // blank, unsettled: look again
+		rows[1].index = 1;
+		rows[1].thumb_cache_checked = true;
+		rows[1].has_thumb = true; // already showing a cover
+		rows[2].index = 2;
+		rows[2].thumb_cache_checked = true;
+		rows[2].thumb_settled = true; // finished answer
+		rows[3].index = -1;
+		rows[3].thumb_cache_checked = true; // unused pool row
+		panel_recheck_blank_thumbs(&scrolled);
+		CHECK(!rows[0].thumb_cache_checked, "blank row was not rechecked on settle");
+		CHECK(rows[1].thumb_cache_checked, "row with a thumb lost its checked flag");
+		CHECK(rows[2].thumb_cache_checked, "settled row lost its checked flag");
+		CHECK(rows[3].thumb_cache_checked, "unbound pool row was touched");
+	}
+
 	printf("%d checks, %d failure(s)\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

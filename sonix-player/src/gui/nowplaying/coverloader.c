@@ -32,13 +32,13 @@ typedef struct {
 	bool running;		 // the worker is on it now
 	bool flow;			 // Cover Flow's sharp request pool
 	int rank;			 // lower is picked first
-	bool list_window;	 // part of the active medialist window batch
-	int list_order;		 // 0.. top-to-bottom, then neighbours
-	uint32_t list_epoch; // window batch generation
+	bool list_window; // part of the active medialist window batch
+	int list_order;	  // 0.. top-to-bottom, then neighbours
 
 	bool done;	// a result is waiting to be collected
 	bool found; // ... and whether that result is a picture or "no artwork"
 	bool want_preview;
+	bool preview_phase; // this pass only looks for a cached preview; sharp load follows
 	bool preview_done;
 	cover_image_t preview;
 	cover_image_t image;
@@ -148,16 +148,16 @@ static bool started;
 static int priority_slot = -1;
 static bool flow_fast_motion;
 static bool transition_active;
-static uint32_t list_window_epoch;
 
 static int slot_rank(const slot_t *slot, int i) {
 	if (slot->flow) {
 		return slot->rank;
 	}
 	if (slot->list_window) {
-		// Visible list rows: top to bottom, then their neighbours, ahead of
+		// Visible list rows: the decode-free preview pass for every row first
+		// (top to bottom, then neighbours), then their sharp loads, ahead of
 		// ordinary slots, prefetch, saver and background warm.
-		return 1000 + slot->list_order;
+		return 1000 + (slot->preview_phase ? 0 : 100) + slot->list_order;
 	}
 	return 1000000 + i;
 }
@@ -574,8 +574,8 @@ static void *worker(void *arg) {
 		if (transition_active) {
 			// Track change in progress: hold list, prefetch and background work
 			// until the player has its preview/cover.
+			pthread_cond_wait(&wakeup, &lock);
 			pthread_mutex_unlock(&lock);
-			usleep(10000);
 			continue;
 		}
 
@@ -651,7 +651,7 @@ static void *worker(void *arg) {
 		int size = slot->size;
 		int share_w = slot->share_w, share_h = slot->share_h;
 		int art_w = slot->art_w, art_h = slot->art_h;
-		bool want_preview = slot->want_preview;
+		bool preview_phase = slot->preview_phase;
 		uint32_t generation = slot->generation;
 
 		slot->pending = false;
@@ -673,27 +673,37 @@ static void *worker(void *arg) {
 			}
 		} else if (share_w > 0) {
 			found = cover_load_shared(path, share_w, share_h, size, &image);
-		} else if (want_preview) {
-			if (!cover_thumb_cached(path, size, &image)) {
+		} else if (preview_phase) {
+			// Cheap pass first for every visible row: an exact cached image
+			// finishes the row, else publish a scaled preview and requeue the
+			// sharp load behind the other rows' previews.
+			if (cover_thumb_cached(path, size, &image)) {
+				found = true;
+			} else {
 				cover_image_t preview;
 				memset(&preview, 0, sizeof(preview));
-				if (cover_thumb_preview(path, size, &preview)) {
-					pthread_mutex_lock(&lock);
-					if (slot->generation == generation) {
-						if (slot->preview.pixels) {
-							cover_free(&slot->preview);
-						}
-						slot->preview = preview;
-						slot->preview.dsc.data = slot->preview.pixels;
-						slot->preview_done = true;
-					} else {
+				bool has_preview = cover_thumb_preview_source(path, size, &preview);
+				pthread_mutex_lock(&lock);
+				slot->running = false;
+				if (slot->generation != generation) {
+					if (has_preview) {
 						cover_free(&preview);
 					}
 					pthread_mutex_unlock(&lock);
+					continue;
 				}
-				found = cover_thumb_load(path, false, size, &image);
-			} else {
-				found = true;
+				if (has_preview) {
+					if (slot->preview.pixels) {
+						cover_free(&slot->preview);
+					}
+					slot->preview = preview;
+					slot->preview.dsc.data = slot->preview.pixels;
+					slot->preview_done = true;
+				}
+				slot->preview_phase = false;
+				slot->pending = true;
+				pthread_mutex_unlock(&lock);
+				continue;
 			}
 		} else {
 			found = cover_thumb_load(path, false, size, &image);
@@ -710,6 +720,7 @@ static void *worker(void *arg) {
 		} else {
 			slot->done = true;
 			slot->found = found;
+			slot->preview_phase = false;
 			slot->image = image;
 			if (found) {
 				// The descriptor points into its own pixel buffer, which has
@@ -784,6 +795,7 @@ static void discard(slot_t *slot) {
 	slot->art_w = 0;
 	slot->art_h = 0;
 	slot->want_preview = false;
+	slot->preview_phase = false;
 	slot->list_window = false;
 	slot->list_order = 0;
 
@@ -800,8 +812,7 @@ static void discard(slot_t *slot) {
 	memset(&slot->image, 0, sizeof(slot->image));
 }
 
-static void slot_request_locked(int slot_index, const char *path, int size, bool preview, bool list_window, int order,
-								uint32_t epoch) {
+static void slot_request_locked(int slot_index, const char *path, int size, bool preview, bool list_window, int order) {
 	if (slot_index < 0 || slot_index >= COVERLOADER_SLOTS || !path || !path[0]) {
 		return;
 	}
@@ -823,6 +834,7 @@ static void slot_request_locked(int slot_index, const char *path, int size, bool
 		slot->flow = false;
 		slot->rank = 0;
 		slot->want_preview = preview;
+		slot->preview_phase = preview;
 		slot->pending = true;
 	} else if (!slot->pending && !slot->running && !slot->done && !slot->preview_done) {
 		slot->pending = true;
@@ -831,7 +843,6 @@ static void slot_request_locked(int slot_index, const char *path, int size, bool
 	// source and size is never restarted; only its batch position moves.
 	slot->list_window = list_window;
 	slot->list_order = order;
-	slot->list_epoch = epoch;
 }
 
 static void slot_request(int slot_index, const char *path, int size, bool preview) {
@@ -840,7 +851,7 @@ static void slot_request(int slot_index, const char *path, int size, bool previe
 	}
 
 	pthread_mutex_lock(&lock);
-	slot_request_locked(slot_index, path, size, preview, false, 0, 0);
+	slot_request_locked(slot_index, path, size, preview, false, 0);
 	pthread_cond_signal(&wakeup);
 	pthread_mutex_unlock(&lock);
 }
@@ -858,7 +869,6 @@ void coverloader_request_list_window(const int *slot_ids, const char *const *pat
 		return;
 	}
 	pthread_mutex_lock(&lock);
-	uint32_t epoch = ++list_window_epoch;
 	bool keep[COVERLOADER_SLOTS];
 	memset(keep, 0, sizeof(keep));
 	for (int i = 0; i < count; i++) {
@@ -870,7 +880,7 @@ void coverloader_request_list_window(const int *slot_ids, const char *const *pat
 			continue;
 		}
 		keep[slot] = true;
-		slot_request_locked(slot, paths[i], size, true, true, i, epoch);
+		slot_request_locked(slot, paths[i], size, true, true, i);
 	}
 	for (int i = 0; i < COVERLOADER_SLOTS; i++) {
 		if (slots[i].list_window && !keep[i]) {
@@ -1214,6 +1224,12 @@ static bool dual_take_staged(dual_job_t *job, cover_image_t *cover, cover_image_
 
 void coverloader_request_player(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h) {
 	dual_request(&player_job, path, cover_w, cover_h, backdrop_w, backdrop_h);
+}
+
+void coverloader_release_player(void) {
+	pthread_mutex_lock(&lock);
+	dual_discard(&player_job);
+	pthread_mutex_unlock(&lock);
 }
 
 bool coverloader_take_player(cover_image_t *cover, cover_image_t *backdrop, bool *finished) {

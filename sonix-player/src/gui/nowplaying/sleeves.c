@@ -774,10 +774,16 @@ static void *sl_worker(void *arg) {
 		bool changed = sleeves_has(album); // a version mismatch on an existing album means the art changed
 		if (changed) {
 			got = cover_thumb_refresh(path, false, SLEEVES_SIDE, &img);
-		} else if (cover_thumb_cached(path, SLEEVES_SIDE, &img)) {
-			got = true;
+			cover_image_t list_img;
+			memset(&list_img, 0, sizeof(list_img));
+			if (cover_thumb_refresh(path, false, 72, &list_img)) {
+				cover_free(&list_img);
+			}
 		} else {
-			got = cover_thumb_load(path, false, SLEEVES_SIDE, &img);
+			// Also warm the list rows' 72 px size in the same source decode: the
+			// albums list then finds its cover cached on the first scroll frame.
+			static const int warm_sizes[] = {SLEEVES_SIDE, 72};
+			got = cover_thumb_warm_cover(path, warm_sizes, 2, SLEEVES_SIDE, &img) && img.pixels != NULL;
 		}
 		if (got && img.pixels) {
 			int iw = (int)img.dsc.header.w, ih = (int)img.dsc.header.h;

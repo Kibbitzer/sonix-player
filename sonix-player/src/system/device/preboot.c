@@ -70,6 +70,7 @@ preboot_action_t preboot_action_from_event(int type, int code, int value) {
 	case KEY_VOLUMEDOWN:
 	case KEY_DOWN:
 		return PREBOOT_ACTION_DOWN;
+	case KEY_PLAYPAUSE:
 	case KEY_POWER:
 	case KEY_ENTER:
 		return PREBOOT_ACTION_CONFIRM;
@@ -121,8 +122,38 @@ void preboot_touch_axis_range(int size, bool declared, int lo, int hi, int *out_
 	*out_max = size - 1;
 }
 
+int preboot_touch_coord(int value, int min, int max, int size) {
+	if (max <= min || size <= 1) {
+		return 0;
+	}
+	int v = (value - min) * (size - 1) / (max - min);
+	if (v < 0) {
+		v = 0;
+	}
+	if (v >= size) {
+		v = size - 1;
+	}
+	return v;
+}
+
 bool preboot_input_is_key_device(const char *name) {
 	return name && (strcmp(name, "md-gpio-keys") == 0 || strcmp(name, "jz adc keyboard") == 0);
+}
+
+static bool preboot_bits_get(const unsigned long *bits, int bit) {
+	return (bits[bit / (8 * (int)sizeof(long))] >> (bit % (8 * (int)sizeof(long)))) & 1UL;
+}
+
+bool preboot_input_key_bits_usable(const unsigned long *bits) {
+	static const int keys[] = {
+		KEY_VOLUMEUP, KEY_VOLUMEDOWN, KEY_POWER, KEY_PLAYPAUSE, KEY_UP, KEY_DOWN, KEY_ENTER,
+	};
+	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+		if (preboot_bits_get(bits, keys[i])) {
+			return true;
+		}
+	}
+	return false;
 }
 
 int preboot_touch_choice(int y, int height) {
@@ -168,7 +199,8 @@ void preboot_run_if_wanted(void) {}
 #include "src/system/device/system.h"
 
 #define FB_DEV "/dev/fb0"
-#define MAX_KEY_FDS 4
+#define MAX_KEY_FDS 8
+#define INPUT_RESCAN_MS 100
 
 typedef struct {
 	int fd;
@@ -185,6 +217,11 @@ typedef struct {
 	int min_y, max_y;
 	char node[32];
 } preboot_touch_t;
+
+typedef struct {
+	int fd;
+	char node[32];
+} preboot_key_t;
 
 typedef struct {
 	uint8_t r, g, b;
@@ -397,7 +434,7 @@ static void paint_menu(const preboot_fb_t *fb, FT_Face face, preboot_choice_t se
 	if (hint_px < 12) {
 		hint_px = 12;
 	}
-	draw_text(fb, face, "Vol +/-: select   Power: boot", hint_px, w / 2, h * 89 / 100, dim);
+	draw_text(fb, face, "Vol +/-: select   Play/Pause or Power: boot", hint_px, w / 2, h * 89 / 100, dim);
 
 	if (fb->pages == 2) {
 		size_t page = (size_t)fb->stride * fb->var.yres;
@@ -408,8 +445,44 @@ static void paint_menu(const preboot_fb_t *fb, FT_Face face, preboot_choice_t se
 	ioctl(fb->fd, FBIOPAN_DISPLAY, &pan);
 }
 
-static int open_keys(int *fds, int max, const char *skip) {
-	int count = 0;
+static bool input_bit(const unsigned long *bits, int bit) {
+	return (bits[bit / (8 * (int)sizeof(long))] >> (bit % (8 * (int)sizeof(long)))) & 1UL;
+}
+
+static void drain_fd(int fd) {
+	struct input_event ev;
+	while (read(fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
+	}
+}
+
+static bool key_already_open(const preboot_key_t *keys, int count, const char *node) {
+	for (int i = 0; i < count; i++) {
+		if (strcmp(keys[i].node, node) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void drop_key_node(preboot_key_t *keys, int *count, const char *node) {
+	int out = 0;
+	for (int i = 0; i < *count; i++) {
+		if (strcmp(keys[i].node, node) == 0) {
+			close(keys[i].fd);
+			continue;
+		}
+		if (out != i) {
+			keys[out] = keys[i];
+		}
+		out++;
+	}
+	*count = out;
+}
+
+static int discover_keys(preboot_key_t *keys, int count, int max, const char *skip) {
+	if (count >= max) {
+		return count;
+	}
 	DIR *d = opendir("/dev/input");
 	struct dirent *e;
 	while (d && count < max && (e = readdir(d)) != NULL) {
@@ -420,7 +493,7 @@ static int open_keys(int *fds, int max, const char *skip) {
 		if ((size_t)snprintf(node, sizeof(node), "/dev/input/%s", e->d_name) >= sizeof(node)) {
 			continue;
 		}
-		if (skip && strcmp(node, skip) == 0) {
+		if ((skip && strcmp(node, skip) == 0) || key_already_open(keys, count, node)) {
 			continue;
 		}
 		int fd = open(node, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
@@ -428,36 +501,30 @@ static int open_keys(int *fds, int max, const char *skip) {
 			continue;
 		}
 		char name[128] = {0};
-		if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0 && preboot_input_is_key_device(name)) {
-			fds[count++] = fd;
-		} else {
+		ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
+		if (strncmp(name, "earpods_", 8) == 0) {
 			close(fd);
+			continue;
 		}
+		unsigned long bits[(KEY_MAX + 1 + 8 * sizeof(long) - 1) / (8 * sizeof(long))] = {0};
+		bool capable = ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) >= 0 &&
+					   preboot_input_key_bits_usable(bits);
+		if (!preboot_input_is_key_device(name) && !capable) {
+			close(fd);
+			continue;
+		}
+		keys[count].fd = fd;
+		snprintf(keys[count].node, sizeof(keys[count].node), "%s", node);
+		count++;
+		fprintf(stderr, "preboot: key device %s (%s)\n", node, name);
 	}
 	if (d) {
 		closedir(d);
 	}
-	if (count > 0) {
-		return count;
-	}
-	static const char *const fallback[] = {"/dev/input/event0", "/dev/input/event2"};
-	for (size_t i = 0; i < sizeof(fallback) / sizeof(fallback[0]) && count < max; i++) {
-		if (skip && strcmp(fallback[i], skip) == 0) {
-			continue;
-		}
-		int fd = open(fallback[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-		if (fd >= 0) {
-			fds[count++] = fd;
-		}
-	}
 	return count;
 }
 
-static bool input_bit(const unsigned long *bits, int bit) {
-	return (bits[bit / (8 * (int)sizeof(long))] >> (bit % (8 * (int)sizeof(long)))) & 1UL;
-}
-
-static void open_touch(preboot_touch_t *touch, int width, int height) {
+static bool open_touch(preboot_touch_t *touch, int width, int height) {
 	memset(touch, 0, sizeof(*touch));
 	touch->fd = -1;
 	int fallback = -1;
@@ -499,7 +566,7 @@ static void open_touch(preboot_touch_t *touch, int width, int height) {
 		snprintf(touch->node, sizeof(touch->node), "%s", fallback_node);
 	}
 	if (touch->fd < 0) {
-		return;
+		return false;
 	}
 	struct input_absinfo info;
 	bool has_x = ioctl(touch->fd, EVIOCGABS(ABS_X), &info) == 0;
@@ -508,20 +575,10 @@ static void open_touch(preboot_touch_t *touch, int width, int height) {
 	bool has_y = ioctl(touch->fd, EVIOCGABS(ABS_Y), &info) == 0;
 	preboot_touch_axis_range(height, has_y, has_y ? info.minimum : 0, has_y ? info.maximum : 0,
 		&touch->min_y, &touch->max_y);
-}
-
-static int touch_coord(int value, int min, int max, int size) {
-	if (max <= min || size <= 1) {
-		return 0;
-	}
-	int v = (value - min) * (size - 1) / (max - min);
-	if (v < 0) {
-		v = 0;
-	}
-	if (v >= size) {
-		v = size - 1;
-	}
-	return v;
+	drain_fd(touch->fd);
+	fprintf(stderr, "preboot: touch device %s (%d..%d x %d..%d)\n", touch->node, touch->min_x, touch->max_x,
+			touch->min_y, touch->max_y);
+	return true;
 }
 
 enum { TOUCH_POS_X = 1, TOUCH_POS_Y = 2 };
@@ -538,38 +595,155 @@ static void touch_seed_start(int pos_mask, int x, int y, int *start_x, int *star
 	}
 }
 
+typedef struct {
+	bool down;
+	bool release;
+	bool moved;
+	bool tap_valid;
+	bool protocol_a;
+	bool packet_has_contact;
+	bool pending_contact;
+	int x, y;
+	int start_x, start_y;
+	int tap_y;
+	int pos_mask;
+	int start_mask;
+} preboot_touch_state_t;
+
+static void touch_press(preboot_touch_state_t *ts, preboot_state_t *state, uint32_t now) {
+	if (ts->down) {
+		return;
+	}
+	ts->down = true;
+	ts->moved = false;
+	ts->tap_valid = false;
+	touch_seed_start(ts->pos_mask, ts->x, ts->y, &ts->start_x, &ts->start_y, &ts->start_mask);
+	state->deadline_ms = now + PREBOOT_TIMEOUT_MS;
+}
+
+static void touch_lift(preboot_touch_state_t *ts) {
+	if (!ts->down) {
+		return;
+	}
+	ts->down = false;
+	ts->release = true;
+	if (ts->pos_mask == (TOUCH_POS_X | TOUCH_POS_Y)) {
+		ts->tap_y = ts->y;
+		ts->tap_valid = true;
+	} else {
+		ts->tap_valid = false;
+	}
+	ts->pos_mask = 0;
+	ts->start_mask = 0;
+}
+
+static void touch_check_moved(preboot_touch_state_t *ts, const preboot_touch_t *touch, int width, int height) {
+	if (ts->moved || !ts->down || ts->start_mask != (TOUCH_POS_X | TOUCH_POS_Y)) {
+		return;
+	}
+	int sx = preboot_touch_coord(ts->x, touch->min_x, touch->max_x, width);
+	int sy = preboot_touch_coord(ts->y, touch->min_y, touch->max_y, height);
+	int start_x = preboot_touch_coord(ts->start_x, touch->min_x, touch->max_x, width);
+	int start_y = preboot_touch_coord(ts->start_y, touch->min_y, touch->max_y, height);
+	int dx = sx - start_x;
+	int dy = sy - start_y;
+	if (dx > 40 || dx < -40 || dy > 40 || dy < -40) {
+		ts->moved = true;
+	}
+}
+
+static void touch_event(preboot_touch_state_t *ts, preboot_state_t *state, const struct input_event *ev,
+						uint32_t now, const preboot_touch_t *touch, int width, int height) {
+	if (ev->type == EV_ABS) {
+		bool pos_event = false;
+		if (ev->code == ABS_X || ev->code == ABS_MT_POSITION_X) {
+			ts->x = ev->value;
+			ts->pos_mask |= TOUCH_POS_X;
+			if (ts->down && !(ts->start_mask & TOUCH_POS_X)) {
+				ts->start_x = ts->x;
+				ts->start_mask |= TOUCH_POS_X;
+			}
+			ts->pending_contact = true;
+			pos_event = true;
+		} else if (ev->code == ABS_Y || ev->code == ABS_MT_POSITION_Y) {
+			ts->y = ev->value;
+			ts->pos_mask |= TOUCH_POS_Y;
+			if (ts->down && !(ts->start_mask & TOUCH_POS_Y)) {
+				ts->start_y = ts->y;
+				ts->start_mask |= TOUCH_POS_Y;
+			}
+			ts->pending_contact = true;
+			pos_event = true;
+		} else if (ev->code == ABS_MT_TRACKING_ID) {
+			if (ev->value >= 0) {
+				if (!ts->down) {
+					touch_press(ts, state, now);
+				}
+			} else {
+				touch_lift(ts);
+			}
+		}
+		if (pos_event) {
+			touch_check_moved(ts, touch, width, height);
+		}
+	} else if (ev->type == EV_KEY && (ev->code == BTN_TOUCH || ev->code == BTN_MOUSE)) {
+		if (ev->value) {
+			if (!ts->down) {
+				touch_press(ts, state, now);
+			}
+		} else {
+			touch_lift(ts);
+		}
+	} else if (ev->type == EV_SYN) {
+		if (ev->code == SYN_MT_REPORT) {
+			ts->protocol_a = true;
+			if (ts->pending_contact) {
+				ts->packet_has_contact = true;
+				ts->pending_contact = false;
+			}
+		} else if (ev->code == SYN_REPORT) {
+			if (ts->protocol_a) {
+				if (!ts->down && ts->packet_has_contact) {
+					touch_press(ts, state, now);
+				} else if (ts->down && !ts->packet_has_contact) {
+					touch_lift(ts);
+				}
+			}
+			ts->packet_has_contact = false;
+			ts->pending_contact = false;
+		}
+	}
+}
+
 static preboot_choice_t menu_run(void) {
 	preboot_fb_t fb;
 	preboot_state_t state;
 	preboot_choice_t choice = PREBOOT_SONIX_OS;
 	FT_Library ft_lib = NULL;
 	FT_Face ft_face = NULL;
-	int keys[MAX_KEY_FDS] = {0};
+	preboot_key_t keys[MAX_KEY_FDS];
 	int key_count = 0;
 	preboot_touch_t touch;
+	preboot_touch_state_t touch_state;
+	memset(keys, 0, sizeof(keys));
 	memset(&touch, 0, sizeof(touch));
 	touch.fd = -1;
+	memset(&touch_state, 0, sizeof(touch_state));
 
 	if (!fb_open(&fb)) {
 		fprintf(stderr, "preboot: no usable framebuffer, starting Sonix OS\n");
 		return PREBOOT_SONIX_OS;
 	}
 	font_open(&ft_lib, &ft_face);
-	open_touch(&touch, (int)fb.var.xres, (int)fb.var.yres);
-	key_count = open_keys(keys, MAX_KEY_FDS, touch.fd >= 0 ? touch.node : NULL);
+	int width = (int)fb.var.xres;
+	int height = (int)fb.var.yres;
+	open_touch(&touch, width, height);
+	key_count = discover_keys(keys, key_count, MAX_KEY_FDS, touch.fd >= 0 ? touch.node : NULL);
 
 	preboot_state_init(&state, preboot_last_choice_get(), preboot_now_ms());
 	paint_menu(&fb, ft_face, state.selection);
 	bool dirty = false;
-	bool touch_down = false;
-	bool touch_release = false;
-	bool touch_moved = false;
-	int touch_start_x = 0, touch_start_y = 0;
-	int touch_x = 0, touch_y = 0;
-	int touch_tap_y = 0;
-	bool touch_tap_valid = false;
-	int touch_pos_mask = 0;
-	int touch_start_mask = 0;
+	uint32_t next_rescan = preboot_now_ms() + INPUT_RESCAN_MS;
 
 	for (;;) {
 		uint32_t now = preboot_now_ms();
@@ -577,20 +751,25 @@ static preboot_choice_t menu_run(void) {
 			choice = preboot_state_timeout_choice(&state);
 			break;
 		}
+		if ((int32_t)(now - next_rescan) >= 0) {
+			if (touch.fd < 0 && open_touch(&touch, width, height)) {
+				drop_key_node(keys, &key_count, touch.node);
+				memset(&touch_state, 0, sizeof(touch_state));
+			}
+			key_count = discover_keys(keys, key_count, MAX_KEY_FDS, touch.fd >= 0 ? touch.node : NULL);
+			next_rescan = now + INPUT_RESCAN_MS;
+		}
 		int32_t left = (int32_t)(state.deadline_ms - now);
 		int wait = left < 0 ? 0 : (left > 100 ? 100 : left);
 
 		struct pollfd pfds[MAX_KEY_FDS + 1];
-		int nfds = 0;
-		int key_slot[MAX_KEY_FDS];
-		int touch_slot = -1;
 		for (int i = 0; i < key_count; i++) {
-			key_slot[i] = nfds;
-			pfds[nfds].fd = keys[i];
-			pfds[nfds].events = POLLIN;
-			pfds[nfds].revents = 0;
-			nfds++;
+			pfds[i].fd = keys[i].fd;
+			pfds[i].events = POLLIN;
+			pfds[i].revents = 0;
 		}
+		int touch_slot = -1;
+		int nfds = key_count;
 		if (touch.fd >= 0) {
 			touch_slot = nfds;
 			pfds[nfds].fd = touch.fd;
@@ -602,12 +781,26 @@ static preboot_choice_t menu_run(void) {
 		if (nfds > 0) {
 			int ready = poll(pfds, (nfds_t)nfds, wait);
 			if (ready > 0) {
+				bool dead[MAX_KEY_FDS] = {0};
 				for (int i = 0; i < key_count && !state.confirmed; i++) {
-					if (!(pfds[key_slot[i]].revents & POLLIN)) {
+					short rev = pfds[i].revents;
+					if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+						dead[i] = true;
 						continue;
 					}
-					struct input_event ev;
-					while (read(keys[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
+					if (!(rev & POLLIN)) {
+						continue;
+					}
+					for (;;) {
+						struct input_event ev;
+						ssize_t n = read(keys[i].fd, &ev, sizeof(ev));
+						if (n != (ssize_t)sizeof(ev)) {
+							if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+								break;
+							}
+							dead[i] = true;
+							break;
+						}
 						preboot_action_t action = preboot_action_from_event(ev.type, ev.code, ev.value);
 						if (action == PREBOOT_ACTION_NONE) {
 							continue;
@@ -623,93 +816,32 @@ static preboot_choice_t menu_run(void) {
 						}
 					}
 				}
-				if (!state.confirmed && touch_slot >= 0 && (pfds[touch_slot].revents & POLLIN)) {
-					struct input_event ev;
-					while (read(touch.fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
-						if (ev.type == EV_ABS) {
-							bool pos_event = false;
-							if (ev.code == ABS_X || ev.code == ABS_MT_POSITION_X) {
-								touch_x = ev.value;
-								touch_pos_mask |= TOUCH_POS_X;
-								if (touch_down && !(touch_start_mask & TOUCH_POS_X)) {
-									touch_start_x = touch_x;
-									touch_start_mask |= TOUCH_POS_X;
-								}
-								pos_event = true;
-							} else if (ev.code == ABS_Y || ev.code == ABS_MT_POSITION_Y) {
-								touch_y = ev.value;
-								touch_pos_mask |= TOUCH_POS_Y;
-								if (touch_down && !(touch_start_mask & TOUCH_POS_Y)) {
-									touch_start_y = touch_y;
-									touch_start_mask |= TOUCH_POS_Y;
-								}
-								pos_event = true;
-							} else if (ev.code == ABS_MT_TRACKING_ID) {
-								if (ev.value >= 0) {
-									if (!touch_down) {
-										touch_down = true;
-										touch_moved = false;
-										touch_tap_valid = false;
-										touch_seed_start(touch_pos_mask, touch_x, touch_y, &touch_start_x,
-														 &touch_start_y, &touch_start_mask);
-										state.deadline_ms = preboot_now_ms() + PREBOOT_TIMEOUT_MS;
-									}
-								} else if (touch_down) {
-									touch_down = false;
-									touch_release = true;
-									if (touch_pos_mask == (TOUCH_POS_X | TOUCH_POS_Y)) {
-										touch_tap_y = touch_y;
-										touch_tap_valid = true;
-									} else {
-										touch_tap_valid = false;
-									}
-									touch_pos_mask = 0;
-									touch_start_mask = 0;
-								}
-							}
-							if (!touch_moved && pos_event && touch_down &&
-								touch_start_mask == (TOUCH_POS_X | TOUCH_POS_Y)) {
-								int sx = touch_coord(touch_x, touch.min_x, touch.max_x, (int)fb.var.xres);
-								int sy = touch_coord(touch_y, touch.min_y, touch.max_y, (int)fb.var.yres);
-								int start_x =
-									touch_coord(touch_start_x, touch.min_x, touch.max_x, (int)fb.var.xres);
-								int start_y =
-									touch_coord(touch_start_y, touch.min_y, touch.max_y, (int)fb.var.yres);
-								int dx = sx - start_x;
-								int dy = sy - start_y;
-								if (dx > 40 || dx < -40 || dy > 40 || dy < -40) {
-									touch_moved = true;
-								}
-							}
-						} else if (ev.type == EV_KEY && (ev.code == BTN_TOUCH || ev.code == BTN_MOUSE)) {
-							if (ev.value) {
-								if (!touch_down) {
-									touch_down = true;
-									touch_moved = false;
-									touch_tap_valid = false;
-									touch_seed_start(touch_pos_mask, touch_x, touch_y, &touch_start_x,
-													 &touch_start_y, &touch_start_mask);
-									state.deadline_ms = preboot_now_ms() + PREBOOT_TIMEOUT_MS;
-								}
-							} else if (touch_down) {
-								touch_down = false;
-								touch_release = true;
-								if (touch_pos_mask == (TOUCH_POS_X | TOUCH_POS_Y)) {
-									touch_tap_y = touch_y;
-									touch_tap_valid = true;
-								} else {
-									touch_tap_valid = false;
-								}
-								touch_pos_mask = 0;
-								touch_start_mask = 0;
-							}
-						}
+				bool touch_dead = false;
+				if (touch_slot >= 0) {
+					short rev = pfds[touch_slot].revents;
+					if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+						touch_dead = true;
 					}
-					if (touch_release) {
-						touch_release = false;
-						if (!touch_moved && touch_tap_valid) {
-							int sy = touch_coord(touch_tap_y, touch.min_y, touch.max_y, (int)fb.var.yres);
-							int picked = preboot_touch_choice(sy, (int)fb.var.yres);
+				}
+				if (!state.confirmed && touch_slot >= 0 && !touch_dead &&
+					(pfds[touch_slot].revents & POLLIN)) {
+					for (;;) {
+						struct input_event ev;
+						ssize_t n = read(touch.fd, &ev, sizeof(ev));
+						if (n != (ssize_t)sizeof(ev)) {
+							if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+								break;
+							}
+							touch_dead = true;
+							break;
+						}
+						touch_event(&touch_state, &state, &ev, preboot_now_ms(), &touch, width, height);
+					}
+					if (!touch_dead && touch_state.release) {
+						touch_state.release = false;
+						if (!touch_state.moved && touch_state.tap_valid) {
+							int sy = preboot_touch_coord(touch_state.tap_y, touch.min_y, touch.max_y, height);
+							int picked = preboot_touch_choice(sy, height);
 							if (picked >= 0) {
 								state.selection = (preboot_choice_t)picked;
 								state.confirmed = true;
@@ -717,6 +849,25 @@ static preboot_choice_t menu_run(void) {
 							}
 						}
 					}
+				}
+				int kept = 0;
+				for (int i = 0; i < key_count; i++) {
+					if (dead[i]) {
+						close(keys[i].fd);
+						continue;
+					}
+					if (kept != i) {
+						keys[kept] = keys[i];
+					}
+					kept++;
+				}
+				key_count = kept;
+				if (touch_dead) {
+					close(touch.fd);
+					touch.fd = -1;
+					touch.node[0] = '\0';
+					memset(&touch_state, 0, sizeof(touch_state));
+					next_rescan = now;
 				}
 			}
 		} else {
@@ -735,7 +886,7 @@ static preboot_choice_t menu_run(void) {
 	}
 
 	for (int i = 0; i < key_count; i++) {
-		close(keys[i]);
+		close(keys[i].fd);
 	}
 	if (touch.fd >= 0) {
 		close(touch.fd);

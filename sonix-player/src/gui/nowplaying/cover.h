@@ -331,16 +331,25 @@ bool cover_thumb_refresh(const char *path, bool is_dir, int size, cover_image_t 
 // affordable and a hundred decodes are not.
 bool cover_thumb_cached(const char *path, int size, cover_image_t *out);
 
-// Low-resolution placeholder from the on-disk thumbnail cache: a smaller
-// cached size for `path` scaled up to `size`, never a source decode. Used
-// while the sharp thumbnail is being made. Loader thread only.
+// Low-resolution placeholder from the on-disk thumbnail cache: a larger cached
+// size for `path` scaled to `size`, never a source decode. Used while the sharp
+// thumbnail is being made. Loader-thread path may also read the source id (not
+// decode) through cover_thumb_preview_source().
 bool cover_thumb_preview(const char *path, int size, cover_image_t *out);
+
+// Worker-thread preview: falls back to identifying the artwork bytes (no
+// decode) so a sibling track shares the warm Sleeves/Cover Flow picture cache.
+bool cover_thumb_preview_source(const char *path, int size, cover_image_t *out);
 
 // Makes every requested thumbnail size for `path` in one source decode and
 // keeps them in the on-disk cache. Sizes already cached (including a cached
 // "no artwork") are skipped. The background warm-up calls this on the loader
 // worker; it never touches the interface thread.
 bool cover_thumb_warm(const char *path, const int *sizes, int count);
+
+// cover_thumb_warm(), also handing over the picture at out_size (owned by the
+// caller) so a caller that needs it does not read the cache twice.
+bool cover_thumb_warm_cover(const char *path, const int *sizes, int count, int out_size, cover_image_t *out);
 
 // A quick, decode-free preview of a track's artwork at `size` x `size`, made
 // from the largest cached thumbnail available and scaled on the caller's

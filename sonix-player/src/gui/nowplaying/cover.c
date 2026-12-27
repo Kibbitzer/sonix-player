@@ -3020,8 +3020,7 @@ uint64_t cover_art_stamp(const char *path) {
 	return h;
 }
 
-static uint64_t thumb_hash(const char *path, int box, bool is_dir) {
-	struct stat st;
+static uint64_t thumb_hash_stat(const char *path, int box, bool is_dir, const struct stat *st, bool have_st) {
 	uint64_t h = 1469598103934665603ULL;
 
 	// THUMB_WAV_EPOCH goes into the key of every folder and every .wav: both
@@ -3030,9 +3029,9 @@ static uint64_t thumb_hash(const char *path, int box, bool is_dir) {
 	const char *epoch = (is_dir || has_extension(path, ".wav")) ? THUMB_WAV_EPOCH : "";
 
 	char material[700];
-	if (stat(path, &st) == 0) {
+	if (have_st) {
 		snprintf(material, sizeof(material), "%s|%d|%c|%lld|%lld%s", path, box, is_dir ? 'd' : 'f',
-				 (long long)st.st_mtime, (long long)st.st_size, epoch);
+				 (long long)st->st_mtime, (long long)st->st_size, epoch);
 	} else {
 		snprintf(material, sizeof(material), "%s|%d|%c|?%s", path, box, is_dir ? 'd' : 'f', epoch);
 	}
@@ -3044,13 +3043,21 @@ static uint64_t thumb_hash(const char *path, int box, bool is_dir) {
 	return h;
 }
 
+static void thumb_key_stat(char *out, size_t out_size, const char *path, int box, bool is_dir,
+						   const struct stat *st, bool have_st) {
+	snprintf(out, out_size, "%016llx",
+			 (unsigned long long)thumb_hash_stat(path, box, is_dir, st, have_st));
+}
+
 // Builds the cache key. False means this size is not worth caching. Whether the
 // database is open at all is decided under the lock, in load and store.
 static bool thumb_key(char *out, size_t out_size, const char *path, int box, bool is_dir) {
 	if (box > THUMB_DISK_MAX_SIZE) {
 		return false;
 	}
-	snprintf(out, out_size, "%016llx", (unsigned long long)thumb_hash(path, box, is_dir));
+	struct stat st;
+	bool have_st = stat(path, &st) == 0;
+	thumb_key_stat(out, out_size, path, box, is_dir, &st, have_st);
 	return true;
 }
 
@@ -3197,13 +3204,38 @@ static bool thumb_shrink_cached(uint64_t id, int size, cover_image_t *out) {
 	return ok;
 }
 
+static bool thumb_id_get(const char *path, uint64_t *id);
+static void thumb_id_store(const char *path, uint64_t id);
+
+// A picture at `size` from the shared picture cache: an exact cached size, or
+// the smallest cached larger one shrunk to it. `store` keeps a shrunk copy
+// under its own key so the next track asking for the same size reads it
+// directly.
+static bool thumb_picture_get(uint64_t id, int size, cover_image_t *out, bool store) {
+	char key[40];
+	thumb_picture_key(key, sizeof(key), id, size);
+	bool has_image = false;
+	if (thumb_db_load(key, out, &has_image)) {
+		return has_image;
+	}
+	if (!thumb_shrink_cached(id, size, out)) {
+		return false;
+	}
+	if (store) {
+		thumb_db_store(key, out, true);
+	}
+	return true;
+}
+
 typedef struct {
 	int box;
+	uint64_t id;
 	char key[40]; // empty when the bytes last looked up have no id
 } thumb_picture_t;
 
 static bool thumb_picture_lookup(void *ctx, const albumart_t *art, cover_image_t *outs) {
 	thumb_picture_t *pic = ctx;
+	pic->id = 0;
 	pic->key[0] = '\0';
 	if (!art->size) {
 		return false;
@@ -3214,16 +3246,9 @@ static bool thumb_picture_lookup(void *ctx, const albumart_t *art, cover_image_t
 	if (albumart_faulted(art)) {
 		return false;
 	}
+	pic->id = id;
 	thumb_picture_key(pic->key, sizeof(pic->key), id, pic->box);
-	bool has_image = false;
-	if (thumb_db_load(pic->key, outs, &has_image) && has_image) {
-		return true;
-	}
-	if (thumb_shrink_cached(id, pic->box, outs)) {
-		thumb_db_store(pic->key, outs, true);
-		return true;
-	}
-	return false;
+	return thumb_picture_get(id, pic->box, outs, true);
 }
 
 static void thumb_picture_store(void *ctx, const cover_image_t *outs) {
@@ -3250,7 +3275,11 @@ static cover_build_t thumb_build_track(const char *path, int size, cover_image_t
 	}
 	thumb_picture_t pic = {.box = size};
 	cover_source_hook_t hook = {.lookup = thumb_picture_lookup, .store = thumb_picture_store, .ctx = &pic};
-	return build_from_sources_at(path, false, &req, 1, out, NULL, &hook);
+	cover_build_t built = build_from_sources_at(path, false, &req, 1, out, NULL, &hook);
+	if (built == COVER_BUILD_OK && pic.id) {
+		thumb_id_store(path, pic.id);
+	}
+	return built;
 }
 
 static cover_build_t thumb_load_uncached(const char *path, bool is_dir, int size, cover_image_t *out) {
@@ -3259,6 +3288,61 @@ static cover_build_t thumb_load_uncached(const char *path, bool is_dir, int size
 	}
 	image_request_t req = {.w = size, .h = size, .fit = COVER_FIT_CONTAIN, .backdrop = false};
 	return build_from_sources(path, is_dir, &req, 1, out);
+}
+
+// One SQLite lookup for a preview: the exact cached size first, then the
+// shared warm sizes (Sleeves/Cover Flow keep 164 px) before the tiny ones.
+static bool thumb_db_load_sizes(const char *path, const int *sizes, int count, cover_image_t *out) {
+	char keys[8][32];
+	int n = 0;
+	struct stat st;
+	bool have_st = stat(path, &st) == 0;
+	for (int i = 0; i < count && n < 8; i++) {
+		if (sizes[i] <= 0 || sizes[i] > THUMB_DISK_MAX_SIZE) {
+			continue;
+		}
+		char key[32];
+		thumb_key_stat(key, sizeof(key), path, sizes[i], false, &st, have_st);
+		bool dup = false;
+		for (int j = 0; j < n; j++) {
+			if (strcmp(keys[j], key) == 0) {
+				dup = true;
+				break;
+			}
+		}
+		if (!dup) {
+			snprintf(keys[n], sizeof(keys[n]), "%s", key);
+			n++;
+		}
+	}
+	if (n == 0) {
+		return false;
+	}
+	char sql[512];
+	int used = snprintf(sql, sizeof(sql), "SELECT w, h, pixels FROM thumbs WHERE w > 0 AND key IN (");
+	for (int i = 0; i < n && used < (int)sizeof(sql) - 128; i++) {
+		used += snprintf(sql + used, sizeof(sql) - (size_t)used, "%s?%d", i ? "," : "", i + 1);
+	}
+	used += snprintf(sql + used, sizeof(sql) - (size_t)used, ") ORDER BY CASE key");
+	for (int i = 0; i < n && used < (int)sizeof(sql) - 48; i++) {
+		used += snprintf(sql + used, sizeof(sql) - (size_t)used, " WHEN ?%d THEN %d", i + 1, i);
+	}
+	snprintf(sql + used, sizeof(sql) - (size_t)used, " END LIMIT 1");
+
+	bool found = false;
+	pthread_mutex_lock(&thumb_db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (thumb_db && sqlite3_prepare_v2(thumb_db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+		for (int i = 0; i < n; i++) {
+			sqlite3_bind_text(stmt, i + 1, keys[i], -1, SQLITE_STATIC);
+		}
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			found = image_from_column(stmt, 2, sqlite3_column_int(stmt, 0), sqlite3_column_int(stmt, 1), out);
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&thumb_db_lock);
+	return found;
 }
 
 bool cover_thumb_cached(const char *path, int size, cover_image_t *out) {
@@ -3281,33 +3365,59 @@ bool cover_thumb_preview(const char *path, int size, cover_image_t *out) {
 	if (!path || !path[0] || size <= 0) {
 		return false;
 	}
-	if (cover_thumb_cached(path, size, out)) {
-		return true;
+	// The exact size first, then the shared warm sizes Sleeves/Cover Flow keep
+	// (164 px), before the tiny ones. All candidates are one SQLite lookup so
+	// a fast-scrolling row does not cost one query per candidate size.
+	int sizes[8];
+	int n = 0;
+	sizes[n++] = size;
+	static const int candidates[] = {164, 210, 256, 64, 134, 72};
+	for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]) && n < 8; i++) {
+		if (candidates[i] != size) {
+			sizes[n++] = candidates[i];
+		}
 	}
-	// Prefer the tiny cached sizes: a small read now, sharp picture later.
-	static const int candidates[] = {64, 72, 134, 164, 210, 256};
-	for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-		int box = candidates[i];
-		if (box == size) {
-			continue;
-		}
-		cover_image_t small;
-		memset(&small, 0, sizeof(small));
-		if (!cover_thumb_cached(path, box, &small)) {
-			continue;
-		}
-		if ((int)small.dsc.header.w == size && (int)small.dsc.header.h == size) {
-			*out = small;
+	cover_image_t found;
+	memset(&found, 0, sizeof(found));
+	if (thumb_db_load_sizes(path, sizes, n, &found)) {
+		if ((int)found.dsc.header.w == size && (int)found.dsc.header.h == size) {
+			*out = found;
 			out->dsc.data = out->pixels;
 			return true;
 		}
-		bool ok = cover_scaled_copy(&small, size, out);
-		cover_free(&small);
+		bool ok = cover_scaled_copy(&found, size, out);
+		cover_free(&found);
 		if (ok) {
 			return true;
 		}
 	}
+	// A path already tied to a shared picture (Sleeves warmed one track of the
+	// album) can show that picture without opening the file again.
+	uint64_t id = 0;
+	if (thumb_id_get(path, &id) && thumb_picture_get(id, size, out, false)) {
+		return true;
+	}
 	return false;
+}
+
+// Worker-thread preview: when no per-path thumbnail exists, identify the
+// file's picture without decoding it and take the shared cached size. This is
+// what lets a fast-scrolling track list reuse Sleeves' 164 px cache.
+bool cover_thumb_preview_source(const char *path, int size, cover_image_t *out) {
+	memset(out, 0, sizeof(*out));
+	if (!path || !path[0] || size <= 0 || size > THUMB_DISK_MAX_SIZE) {
+		return false;
+	}
+	if (cover_thumb_preview(path, size, out)) {
+		return true;
+	}
+	int index = -1;
+	uint64_t id = source_id_uncached(path, &index);
+	if (!id) {
+		return false;
+	}
+	thumb_id_store(path, id);
+	return thumb_picture_get(id, size, out, true);
 }
 
 // Rebuilds a thumbnail even when its cached key is still there (a folder cover
@@ -3346,6 +3456,17 @@ bool cover_thumb_load(const char *path, bool is_dir, int size, cover_image_t *ou
 		bool has_image = false;
 		if (thumb_db_load(key, out, &has_image)) {
 			return has_image;
+		}
+	}
+	// Another track of the same album may already have made this picture at a
+	// known id: read/shrink that instead of opening the file again.
+	if (!is_dir) {
+		uint64_t id = 0;
+		if (thumb_id_get(path, &id) && thumb_picture_get(id, size, out, true)) {
+			if (cacheable) {
+				thumb_db_store(key, out, true);
+			}
+			return true;
 		}
 	}
 
@@ -3395,10 +3516,7 @@ static bool warm_lookup(void *ctx, const albumart_t *art, cover_image_t *outs) {
 	w->id = id;
 	w->have_id = true;
 	for (int i = 0; i < w->count; i++) {
-		char key[40];
-		thumb_picture_key(key, sizeof(key), id, w->sizes[i]);
-		bool has_image = false;
-		if (!thumb_db_load(key, &outs[i], &has_image) || !has_image) {
+		if (!thumb_picture_get(id, w->sizes[i], &outs[i], true)) {
 			for (int j = 0; j < i; j++) {
 				cover_free(&outs[j]);
 			}
@@ -3434,7 +3552,11 @@ static void warm_store(void *ctx, const cover_image_t *outs) {
 	}
 }
 
-bool cover_thumb_warm(const char *path, const int *sizes, int count) {
+static bool cover_thumb_warm_common(const char *path, const int *sizes, int count, int out_size,
+									cover_image_t *out) {
+	if (out) {
+		memset(out, 0, sizeof(*out));
+	}
 	if (!path || !path[0] || !sizes || count <= 0) {
 		return false;
 	}
@@ -3470,6 +3592,9 @@ bool cover_thumb_warm(const char *path, const int *sizes, int count) {
 		n++;
 	}
 	if (n == 0) {
+		if (out && out_size > 0) {
+			return cover_thumb_cached(path, out_size, out);
+		}
 		return true;
 	}
 	w.count = n;
@@ -3481,6 +3606,9 @@ bool cover_thumb_warm(const char *path, const int *sizes, int count) {
 	}
 	cover_source_hook_t hook = {.lookup = warm_lookup, .store = warm_store, .ctx = &w};
 	cover_build_t built = build_from_sources_at(path, false, reqs, n, outs, NULL, &hook);
+	if (built == COVER_BUILD_OK && w.have_id) {
+		thumb_id_store(path, w.id);
+	}
 	if (built == COVER_BUILD_NONE) {
 		for (int i = 0; i < n; i++) {
 			if (w.file_keyed[i]) {
@@ -3488,10 +3616,32 @@ bool cover_thumb_warm(const char *path, const int *sizes, int count) {
 			}
 		}
 	}
+	bool got_out = false;
+	if (built == COVER_BUILD_OK && out && out_size > 0) {
+		for (int i = 0; i < n; i++) {
+			if (missing[i] == out_size && outs[i].pixels) {
+				*out = outs[i];
+				memset(&outs[i], 0, sizeof(outs[i]));
+				got_out = true;
+				break;
+			}
+		}
+	}
 	for (int i = 0; i < n; i++) {
 		cover_free(&outs[i]);
 	}
+	if (built == COVER_BUILD_OK && out && out_size > 0 && !got_out) {
+		cover_thumb_cached(path, out_size, out);
+	}
 	return built == COVER_BUILD_OK;
+}
+
+bool cover_thumb_warm(const char *path, const int *sizes, int count) {
+	return cover_thumb_warm_common(path, sizes, count, 0, NULL);
+}
+
+bool cover_thumb_warm_cover(const char *path, const int *sizes, int count, int out_size, cover_image_t *out) {
+	return cover_thumb_warm_common(path, sizes, count, out_size, out);
 }
 
 bool cover_load_player_preview(const char *path, int size, cover_image_t *out) {
@@ -3726,6 +3876,32 @@ static void player_id_store(const char *key, uint64_t id) {
 		player_id_prune();
 	}
 	pthread_mutex_unlock(&thumb_db_lock);
+}
+
+// Thumbnail-only path -> picture id cache, separate from the player's table so
+// it may hold a folder cover too: a sibling track of the same album finds the
+// picture Sleeves/Cover Flow already cached without opening its own file.
+static bool thumb_id_key(const char *path, char *out, size_t out_size) {
+	struct stat st;
+	if (!path || !path[0] || stat(path, &st) != 0) {
+		return false;
+	}
+	char material[700];
+	snprintf(material, sizeof(material), "tid|%s|%lld|%lld", path, (long long)st.st_mtime, (long long)st.st_size);
+	snprintf(out, out_size, "%016llx", (unsigned long long)fnv1a(material));
+	return true;
+}
+
+static bool thumb_id_get(const char *path, uint64_t *id) {
+	char key[32];
+	return thumb_id_key(path, key, sizeof(key)) && player_id_lookup(key, id);
+}
+
+static void thumb_id_store(const char *path, uint64_t id) {
+	char key[32];
+	if (thumb_id_key(path, key, sizeof(key))) {
+		player_id_store(key, id);
+	}
 }
 
 // The id, and the candidate it came from (0 when it was found in the table,

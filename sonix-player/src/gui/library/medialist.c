@@ -1080,11 +1080,11 @@ static void row_set_thumb(panel_t *p, row_t *row, const char *source, cover_imag
 	}
 }
 
-// Shows what the shared thumbnail database already has at the row's exact
-// size without decoding or scaling anything on the interface thread: an exact
-// cached size is final, and the worker still provides any scaled-down preview
-// from smaller cached sizes through coverloader_take_preview(). The lookup
-// runs once per bound source, not on every poll.
+// Shows what the shared thumbnail database already has for the row without a
+// decode: an exact cached size is final, and a larger cached size (the shared
+// Sleeves/Cover Flow 164 px, say) becomes a scaled placeholder while the
+// worker makes the sharp one. The lookup runs once per bound source, then once
+// more when the scroll settles.
 static void row_try_cached_thumb(panel_t *p, row_t *row, const char *source) {
 	if (!source || !source[0] || row->thumb_settled || row->thumb_cache_checked) {
 		return;
@@ -2881,6 +2881,18 @@ static void scroll_clear_panels(panel_t *except) {
 	}
 }
 
+// A row that stayed blank during a scroll may have found a cached cover since
+// (the background Sleeves warm-up runs while it scrolls): let the settle pass
+// look once more before asking the worker.
+static void panel_recheck_blank_thumbs(panel_t *p) {
+	for (int i = 0; i < p->pool_cap; i++) {
+		row_t *row = &p->rows[i];
+		if (row->index >= 0 && !row->thumb_settled && !row->has_thumb) {
+			row->thumb_cache_checked = false;
+		}
+	}
+}
+
 static void scroll_settle_cb(lv_timer_t *timer) {
 	lv_timer_pause(timer);
 	panel_t *p = scroll_settle_panel;
@@ -2888,6 +2900,7 @@ static void scroll_settle_cb(lv_timer_t *timer) {
 		return;
 	}
 	scroll_clear_panels(NULL);
+	panel_recheck_blank_thumbs(p);
 	window_update(p);
 }
 

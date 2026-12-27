@@ -151,13 +151,38 @@ int main(void) {
 	CHECK(!preboot_state_expired(&state, 99999), "confirmed state expired");
 	CHECK(preboot_state_key(&state, PREBOOT_ACTION_UP, 6000), "confirmed state changed");
 
-	// Key mapping.
+	// Key mapping: volume navigates, Play/Pause or Power confirms.
 	CHECK(preboot_action_from_event(EV_KEY, KEY_VOLUMEUP, 1) == PREBOOT_ACTION_UP, "volume+ mapping");
 	CHECK(preboot_action_from_event(EV_KEY, KEY_VOLUMEDOWN, 1) == PREBOOT_ACTION_DOWN, "volume- mapping");
+	CHECK(preboot_action_from_event(EV_KEY, KEY_VOLUMEUP, 0) == PREBOOT_ACTION_NONE, "volume+ release mapped");
+	CHECK(preboot_action_from_event(EV_KEY, KEY_VOLUMEDOWN, 2) == PREBOOT_ACTION_NONE, "volume- repeat mapped");
+	CHECK(preboot_action_from_event(EV_KEY, KEY_UP, 1) == PREBOOT_ACTION_UP, "up arrow mapping");
+	CHECK(preboot_action_from_event(EV_KEY, KEY_DOWN, 1) == PREBOOT_ACTION_DOWN, "down arrow mapping");
+	CHECK(preboot_action_from_event(EV_KEY, KEY_PLAYPAUSE, 1) == PREBOOT_ACTION_CONFIRM, "play/pause mapping");
+	CHECK(preboot_action_from_event(EV_KEY, KEY_PLAYPAUSE, 0) == PREBOOT_ACTION_NONE, "play/pause release mapped");
 	CHECK(preboot_action_from_event(EV_KEY, KEY_POWER, 1) == PREBOOT_ACTION_CONFIRM, "power mapping");
 	CHECK(preboot_action_from_event(EV_KEY, KEY_POWER, 0) == PREBOOT_ACTION_NONE, "power release mapped");
+	CHECK(preboot_action_from_event(EV_KEY, KEY_ENTER, 1) == PREBOOT_ACTION_CONFIRM, "enter mapping");
 	CHECK(preboot_action_from_event(EV_SYN, SYN_REPORT, 0) == PREBOOT_ACTION_NONE, "sync mapped");
-	CHECK(preboot_action_from_event(EV_KEY, KEY_PLAYPAUSE, 1) == PREBOOT_ACTION_NONE, "other key mapped");
+	CHECK(preboot_action_from_event(EV_KEY, KEY_NEXTSONG, 1) == PREBOOT_ACTION_NONE, "other key mapped");
+
+	// Normal boot: Vol+/Vol- move selection, Vol+ never confirms, Play/Pause selects.
+	preboot_state_init(&state, PREBOOT_SONIX_OS, 1000);
+	preboot_action_t act = preboot_action_from_event(EV_KEY, KEY_VOLUMEDOWN, 1);
+	CHECK(!preboot_state_key(&state, act, 2000), "VolDown confirmed");
+	CHECK(state.selection == PREBOOT_ROCKBOX, "VolDown did not move selector down");
+	act = preboot_action_from_event(EV_KEY, KEY_VOLUMEUP, 1);
+	CHECK(!preboot_state_key(&state, act, 3000), "VolUp confirmed");
+	CHECK(state.selection == PREBOOT_SONIX_OS, "VolUp did not move selector up");
+	CHECK(!preboot_state_key(&state, act, 4000), "VolUp confirmed on wrap");
+	CHECK(state.selection == PREBOOT_ROCKBOX, "VolUp did not wrap selector up");
+	act = preboot_action_from_event(EV_KEY, KEY_PLAYPAUSE, 1);
+	CHECK(!state.confirmed, "confirmed before Play/Pause");
+	CHECK(preboot_state_key(&state, act, 5000), "Play/Pause did not confirm");
+	CHECK(state.confirmed && state.selection == PREBOOT_ROCKBOX, "Play/Pause confirmed wrong row");
+	preboot_state_init(&state, PREBOOT_SONIX_OS, 1000);
+	act = preboot_action_from_event(EV_KEY, KEY_POWER, 1);
+	CHECK(preboot_state_key(&state, act, 2000), "Power did not confirm");
 
 	// Touch rows at both shipped panel sizes.
 	CHECK(preboot_touch_choice(0, 800) == -1, "title row touched");
@@ -182,6 +207,16 @@ int main(void) {
 	preboot_touch_axis_range(320, true, 300, 100, &lo, &hi);
 	CHECK(lo == 0 && hi == 319, "declared inverted not fallback %d..%d", lo, hi);
 
+	// Touch coordinates: raw MT pixels (no ABS_X/Y range) on both panels.
+	CHECK(preboot_touch_coord(279, 0, 479, 480) == 279, "R1 raw X pixel");
+	CHECK(preboot_touch_coord(280, 0, 799, 800) == 280, "R1 raw Y pixel");
+	CHECK(preboot_touch_coord(240, 0, 479, 480) == 240, "R3PII raw X pixel");
+	CHECK(preboot_touch_coord(520, 0, 719, 720) == 520, "R3PII raw Y pixel");
+	CHECK(preboot_touch_coord(999, 0, 479, 480) == 479, "X clamps high");
+	CHECK(preboot_touch_coord(-5, 0, 799, 800) == 0, "Y clamps low");
+	CHECK(preboot_touch_coord(100, 0, 0, 480) == 0, "bad range fallback");
+	CHECK(preboot_touch_coord(100, 0, 479, 1) == 0, "single pixel fallback");
+
 	// Key device name matching: exact-match allowlist only.
 	CHECK(preboot_input_is_key_device("md-gpio-keys"), "md-gpio-keys is key device");
 	CHECK(preboot_input_is_key_device("jz adc keyboard"), "jz adc keyboard is key device");
@@ -193,6 +228,24 @@ int main(void) {
 	CHECK(!preboot_input_is_key_device("jz-adc-keyboard"), "dashed adc name is not key device");
 	CHECK(!preboot_input_is_key_device("jz adc  keyboard"), "double-space adc name is not key device");
 	CHECK(!preboot_input_is_key_device("PowerButton"), "power button is not key device");
+
+	// Key device capability classification: any menu key bit qualifies.
+	unsigned long bits[(KEY_MAX + 1 + 8 * sizeof(long) - 1) / (8 * sizeof(long))];
+	memset(bits, 0, sizeof(bits));
+	CHECK(!preboot_input_key_bits_usable(bits), "empty key bits usable");
+	bits[KEY_POWER / (8 * sizeof(long))] |= 1UL << (KEY_POWER % (8 * sizeof(long)));
+	CHECK(preboot_input_key_bits_usable(bits), "power bits not usable");
+	memset(bits, 0, sizeof(bits));
+	bits[KEY_PLAYPAUSE / (8 * sizeof(long))] |= 1UL << (KEY_PLAYPAUSE % (8 * sizeof(long)));
+	CHECK(preboot_input_key_bits_usable(bits), "play/pause bits not usable");
+	memset(bits, 0, sizeof(bits));
+	bits[KEY_VOLUMEUP / (8 * sizeof(long))] |= 1UL << (KEY_VOLUMEUP % (8 * sizeof(long)));
+	bits[KEY_VOLUMEDOWN / (8 * sizeof(long))] |= 1UL << (KEY_VOLUMEDOWN % (8 * sizeof(long)));
+	CHECK(preboot_input_key_bits_usable(bits), "volume bits not usable");
+	memset(bits, 0, sizeof(bits));
+	bits[BTN_TOUCH / (8 * sizeof(long))] |= 1UL << (BTN_TOUCH % (8 * sizeof(long)));
+	bits[KEY_NEXTSONG / (8 * sizeof(long))] |= 1UL << (KEY_NEXTSONG % (8 * sizeof(long)));
+	CHECK(!preboot_input_key_bits_usable(bits), "touch/media bits reported usable");
 
 	// Host no-op entry point.
 	preboot_run_if_wanted();

@@ -151,6 +151,9 @@ bool coverloader_take(int slot, cover_image_t *out, bool *finished);
 // the cover still loads and the backdrop comes back empty (Metro). Returns
 // immediately.
 void coverloader_request_player(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h);
+// Abandons the player request in flight and frees anything already decoded
+// for it (a neighbour promotion already supplied the pair).
+void coverloader_release_player(void);
 
 // Collects the staged result. The cover (or the news that there is none) comes
 // first with `finished` false while the backdrop is still being built; the

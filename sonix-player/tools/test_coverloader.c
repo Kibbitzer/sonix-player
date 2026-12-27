@@ -52,7 +52,6 @@ static void reset_state(void) {
 	priority_slot = -1;
 	flow_fast_motion = false;
 	transition_active = false;
-	list_window_epoch = 0;
 	warm.n_prefer = 0;
 	pthread_mutex_unlock(&lock);
 }
@@ -62,10 +61,10 @@ int main(void) {
 	// and ordinary slots keep their lower-index order.
 	reset_state();
 	pthread_mutex_lock(&lock);
-	slot_request_locked(5, "/music/a.mp3", 72, true, false, 0, 0);
-	slot_request_locked(1, "/music/b.mp3", 72, true, false, 0, 0);
-	slot_request_locked(9, "/music/c.mp3", 72, true, true, 1, 1);
-	slot_request_locked(3, "/music/d.mp3", 72, true, true, 0, 1);
+	slot_request_locked(5, "/music/a.mp3", 72, true, false, 0);
+	slot_request_locked(1, "/music/b.mp3", 72, true, false, 0);
+	slot_request_locked(9, "/music/c.mp3", 72, true, true, 1);
+	slot_request_locked(3, "/music/d.mp3", 72, true, true, 0);
 	CHECK(next_pending() == 3, "visible order 0 did not win");
 	slots[3].pending = false;
 	slots[3].running = true;
@@ -81,8 +80,8 @@ int main(void) {
 	// picked now; the other remains pending and loads from the fresh cache.
 	reset_state();
 	pthread_mutex_lock(&lock);
-	slot_request_locked(2, "/same.mp3", 72, true, true, 1, 1);
-	slot_request_locked(6, "/same.mp3", 72, true, true, 0, 1);
+	slot_request_locked(2, "/same.mp3", 72, true, true, 1);
+	slot_request_locked(6, "/same.mp3", 72, true, true, 0);
 	CHECK(next_pending() == 6, "duplicate source preferred higher slot index");
 	slots[6].pending = false;
 	slots[6].running = true;
@@ -123,7 +122,7 @@ int main(void) {
 	discard(&slots[0]);
 	CHECK(slots[0].running && slots[0].generation == old_gen + 1 && !slots[0].pending,
 		  "discard did not bump running slot generation");
-	slot_request_locked(0, "/music/retry.mp3", 72, true, false, 0, 0);
+	slot_request_locked(0, "/music/retry.mp3", 72, true, false, 0);
 	CHECK(slots[0].pending, "same request lost pending while stale decode runs");
 	slots[0].running = false; // old worker finishes and sees a stale generation
 	CHECK(next_pending() == 0, "retry request was not left for the worker");
@@ -138,8 +137,26 @@ int main(void) {
 	slots[1].running = true;
 	slots[1].running_generation = slots[1].generation;
 	uint32_t live_gen = slots[1].generation;
-	slot_request_locked(1, "/music/live.mp3", 72, true, false, 0, 0);
+	slot_request_locked(1, "/music/live.mp3", 72, true, false, 0);
 	CHECK(!slots[1].pending && slots[1].generation == live_gen, "live duplicate restarted running slot");
+	pthread_mutex_unlock(&lock);
+
+	// Preview phase runs for every visible list row before any sharp load, so
+	// one slow decode never holds back the other rows' placeholders.
+	reset_state();
+	pthread_mutex_lock(&lock);
+	slot_request_locked(3, "/music/preview-a.mp3", 72, true, true, 0);
+	slot_request_locked(4, "/music/preview-b.mp3", 72, true, true, 1);
+	CHECK(next_pending() == 3, "first row preview did not run first");
+	CHECK(slots[3].preview_phase && slots[4].preview_phase, "list rows did not start in preview phase");
+	slots[3].pending = false;
+	slots[3].preview_phase = false;
+	slots[3].pending = true;
+	CHECK(next_pending() == 4, "second row preview waited behind the first row's sharp load");
+	slots[4].pending = false;
+	slots[4].running = true;
+	slots[4].running_generation = slots[4].generation;
+	CHECK(next_pending() == 3, "sharp load did not run after previews");
 	pthread_mutex_unlock(&lock);
 
 	printf("%d checks, %d failure(s)\n", checks, failures);

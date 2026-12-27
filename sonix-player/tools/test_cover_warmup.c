@@ -381,6 +381,66 @@ int main(void) {
 			  "164-only preview size %dx%d", (int)only_prev.dsc.header.w, (int)only_prev.dsc.header.h);
 		cover_free(&only_prev);
 	}
+	// List rows reuse that shared 164 px warm entry: a sibling track of the
+	// same cover gets a 72 px preview from the worker, then the sharp load
+	// takes the cached picture without decoding it again.
+	mkdir(TEST_ROOT "/shared", 0755);
+	remove(TEST_ROOT "/shared/cover.png");
+	remove(TEST_ROOT "/shared/a.mp3");
+	remove(TEST_ROOT "/shared/b.mp3");
+	CHECK(write_test_png(TEST_ROOT "/shared/cover.png", 200, 200), "could not write shared png");
+	FILE *sa = fopen(TEST_ROOT "/shared/a.mp3", "wb");
+	if (sa) {
+		fclose(sa);
+	}
+	FILE *sb = fopen(TEST_ROOT "/shared/b.mp3", "wb");
+	if (sb) {
+		fclose(sb);
+	}
+	CHECK(cover_thumb_warm(TEST_ROOT "/shared/a.mp3", only164, 1), "shared a 164 warm failed");
+	cover_image_t list_prev;
+	memset(&list_prev, 0, sizeof(list_prev));
+	CHECK(cover_thumb_preview_source(TEST_ROOT "/shared/b.mp3", 72, &list_prev),
+		  "sibling track preview did not reuse the shared picture cache");
+	if (list_prev.pixels) {
+		CHECK((int)list_prev.dsc.header.w == 72 && (int)list_prev.dsc.header.h == 72,
+			  "list preview size %dx%d", (int)list_prev.dsc.header.w, (int)list_prev.dsc.header.h);
+		cover_free(&list_prev);
+	}
+	cover_image_t list_fast;
+	memset(&list_fast, 0, sizeof(list_fast));
+	CHECK(cover_thumb_load(TEST_ROOT "/shared/b.mp3", false, 72, &list_fast),
+		  "sibling sharp load missed the shared picture cache");
+	if (list_fast.pixels) {
+		CHECK((int)list_fast.dsc.header.w == 72 && (int)list_fast.dsc.header.h == 72,
+			  "shared sharp size %dx%d", (int)list_fast.dsc.header.w, (int)list_fast.dsc.header.h);
+		cover_free(&list_fast);
+	}
+	cover_image_t warmed_out;
+	memset(&warmed_out, 0, sizeof(warmed_out));
+	const int sleeve_list[] = {164, 72};
+	CHECK(cover_thumb_warm_cover(TEST_ROOT "/shared/a.mp3", sleeve_list, 2, 164, &warmed_out) &&
+			  warmed_out.pixels != NULL,
+		  "warm_cover did not hand back its 164 px picture");
+	if (warmed_out.pixels) {
+		CHECK((int)warmed_out.dsc.header.w == 164 && (int)warmed_out.dsc.header.h == 164,
+			  "warm_cover out size %dx%d", (int)warmed_out.dsc.header.w, (int)warmed_out.dsc.header.h);
+		cover_free(&warmed_out);
+	}
+	cover_image_t warm_derived;
+	memset(&warm_derived, 0, sizeof(warm_derived));
+	const int seventy_two[] = {72};
+	CHECK(cover_thumb_warm(TEST_ROOT "/shared/a.mp3", seventy_two, 1), "72 warm from 164 failed");
+	CHECK(cover_thumb_cached(TEST_ROOT "/shared/a.mp3", 72, &warm_derived),
+		  "derived 72 cache entry missing");
+	if (warm_derived.pixels) {
+		cover_free(&warm_derived);
+	}
+	remove(TEST_ROOT "/shared/cover.png");
+	remove(TEST_ROOT "/shared/a.mp3");
+	remove(TEST_ROOT "/shared/b.mp3");
+	rmdir(TEST_ROOT "/shared");
+
 	remove(TEST_ROOT "/only164/cover.png");
 	remove(TEST_ROOT "/only164/only.mp3");
 	rmdir(TEST_ROOT "/only164");
