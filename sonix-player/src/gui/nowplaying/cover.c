@@ -2229,12 +2229,17 @@ static bool build_images(const uint8_t *data, size_t size, const image_request_t
 // leaving the child deadlocked in its first allocation.
 // ---------------------------------------------------------------------------
 
+// Source decodes attempted. The host harness reads it to prove a prefetch
+// produces the player cover and every thumbnail size from one decode.
+static unsigned cover_build_count;
+
 static bool build_images_safely(const uint8_t *data, size_t size, const image_request_t *reqs, int n,
 								cover_image_t *outs) {
 	// The budget guard lives inside decode_raw and applies to the stb path only:
 	// baseline JPEGs go through the scaled decoder, whose memory use is set by
 	// the requested output rather than the source, so a poster-sized cover needs
 	// no refusing at all.
+	cover_build_count++;
 	return build_images(data, size, reqs, n, outs);
 }
 
@@ -2516,12 +2521,21 @@ static uint64_t source_id_uncached(const char *filepath, int *index) {
 	return 0;
 }
 
+// The largest square thumbnail kept on disk (the list/grid warm sizes).
+#define THUMB_DISK_MAX_SIZE 256
+
 // The player's cover cache, further down with the other tables.
 static uint64_t player_source_id(const char *filepath, int *index);
 static bool player_cover_load(uint64_t id, int w, int h, cover_image_t *out);
 static bool player_cover_kept(uint64_t id, int w, int h);
 static void player_cover_store(uint64_t id, int w, int h, const cover_image_t *img);
 static void cover_tone_attach(uint64_t id, cover_image_t *img);
+static bool thumb_key(char *out, size_t out_size, const char *path, int box, bool is_dir);
+static bool thumb_db_load(const char *key, cover_image_t *out, bool *has_image);
+static void thumb_db_store(const char *key, const cover_image_t *img, bool has_image);
+static bool thumb_picture_get(uint64_t id, int size, cover_image_t *out, bool store);
+static void thumb_picture_key(char *out, size_t out_size, uint64_t id, int box);
+static void thumb_id_store(const char *path, uint64_t id);
 
 // The backdrop made from a cover already scaled and packed, for a cover that
 // came out of the cache with no source decoded.
@@ -2604,18 +2618,89 @@ bool cover_load_player_images(const char *filepath, int cover_w, int cover_h, co
 	return ok;
 }
 
-void cover_prefetch_player(const char *filepath, int cover_w, int cover_h) {
+void cover_prefetch_player(const char *filepath, int cover_w, int cover_h, const int *thumb_sizes,
+						   int thumb_count) {
 	if (!filepath || !filepath[0] || cover_w <= 0 || cover_h <= 0) {
 		return;
 	}
-	// Nothing to make: no artwork, or the cover is already kept at this size.
 	int source_index = -1;
 	uint64_t id = player_source_id(filepath, &source_index);
-	if (!id || player_cover_kept(id, cover_w, cover_h)) {
+	if (!id) {
 		return;
 	}
+	// Sizes already in the shared cache (file or picture key) are skipped.
+	int missing[8];
+	int n = 0;
+	for (int i = 0; thumb_sizes && i < thumb_count && i < 8; i++) {
+		int size = thumb_sizes[i];
+		if (size <= 0 || size > THUMB_DISK_MAX_SIZE) {
+			continue;
+		}
+		char key[32];
+		if (!thumb_key(key, sizeof(key), filepath, size, false)) {
+			continue;
+		}
+		cover_image_t cached;
+		memset(&cached, 0, sizeof(cached));
+		bool has_image = false;
+		if (thumb_db_load(key, &cached, &has_image)) {
+			if (has_image) {
+				cover_free(&cached);
+			}
+			continue;
+		}
+		if (thumb_picture_get(id, size, &cached, true)) {
+			thumb_db_store(key, &cached, true);
+			cover_free(&cached);
+			continue;
+		}
+		bool dup = false;
+		for (int j = 0; j < n; j++) {
+			if (missing[j] == size) {
+				dup = true;
+				break;
+			}
+		}
+		if (!dup) {
+			missing[n++] = size;
+		}
+	}
+	bool cover_kept = player_cover_kept(id, cover_w, cover_h);
+	if (cover_kept && n == 0) {
+		return;
+	}
+
+	// One decode (or one cached player-cover read): the full cover at the
+	// player's size, then its missing thumbnails derived from it.
 	cover_image_t cover;
-	cover_load_player_images(filepath, cover_w, cover_h, &cover, 0, 0, NULL);
+	memset(&cover, 0, sizeof(cover));
+	bool have_cover = cover_kept ? player_cover_load(id, cover_w, cover_h, &cover)
+								 : cover_load_player_images(filepath, cover_w, cover_h, &cover, 0, 0, NULL);
+	if (!have_cover || !cover.pixels) {
+		cover_free(&cover);
+		return;
+	}
+	bool keyed = player_cover_kept(id, cover_w, cover_h);
+	if (keyed) {
+		thumb_id_store(filepath, id);
+	}
+	for (int i = 0; i < n; i++) {
+		cover_image_t thumb;
+		memset(&thumb, 0, sizeof(thumb));
+		if (!cover_scaled_copy(&cover, missing[i], &thumb)) {
+			continue;
+		}
+		char key[32];
+		if (thumb_key(key, sizeof(key), filepath, missing[i], false)) {
+			thumb_db_store(key, &thumb, true);
+		}
+		if (keyed) {
+			char pkey[40];
+			thumb_picture_key(pkey, sizeof(pkey), id, missing[i]);
+			thumb_db_store(pkey, &thumb, true);
+		}
+		cover_free(&thumb);
+	}
 	cover_free(&cover);
 }
 
@@ -2725,7 +2810,6 @@ void cover_free(cover_image_t *img) {
 // re-decoded every cover on every visit would be the one page that never got
 // cheaper the second time. An entry at that size is worth keeping for the few
 // hundred albums a card holds, but not for anything larger.
-#define THUMB_DISK_MAX_SIZE 256
 #define THUMB_WAV_EPOCH "|w2"
 
 // A cached "no artwork here" is a row with no width, and its height carries

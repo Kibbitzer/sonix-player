@@ -94,15 +94,16 @@ typedef struct {
 
 static id_job_t player_id_job;
 
-// The next/previous track's preview and cover, made only to be kept in the
-// cache. Only the two neighbours are kept; a newer request replaces the oldest
-// waiting one. Preview/thumb runs before the full cover, as separate steps.
+// The next/previous track's cover and thumbnails, made in one decode and kept
+// in the cache. Only the two neighbours are kept; a newer request replaces the
+// oldest waiting one. Generation cancels work discarded before it ran.
 #define PREFETCH_MAX 2
 static struct {
 	char path[512];
 	int w, h;
-	bool preview_pending;
-	bool full_pending;
+	uint32_t generation;
+	bool pending;
+	bool running;
 } prefetch_jobs[PREFETCH_MAX];
 static const int prefetch_preview_sizes[] = {210, 164, 256, 72, 134, 64};
 
@@ -226,7 +227,7 @@ static bool urgent_pending_locked(void) {
 		return true;
 	}
 	for (int i = 0; i < PREFETCH_MAX; i++) {
-		if (prefetch_jobs[i].preview_pending || prefetch_jobs[i].full_pending) {
+		if (prefetch_jobs[i].pending && !prefetch_jobs[i].running) {
 			return true;
 		}
 	}
@@ -589,27 +590,11 @@ static void *worker(void *arg) {
 		int index = next_pending();
 		if (index < 0) {
 			// Next/previous prefetch, after visible list rows and before saver
-			// and background warm. First the player-size preview/thumb cache,
-			// then the full cover in its own step.
+			// and background warm: one decode fills the player cover and the
+			// shared thumbnail cache.
 			int pj = -1;
 			for (int i = 0; i < PREFETCH_MAX; i++) {
-				if (prefetch_jobs[i].preview_pending) {
-					pj = i;
-					break;
-				}
-			}
-			if (pj >= 0) {
-				char path[sizeof(prefetch_jobs[pj].path)];
-				memcpy(path, prefetch_jobs[pj].path, sizeof(path));
-				prefetch_jobs[pj].preview_pending = false;
-				pthread_mutex_unlock(&lock);
-				cover_thumb_warm(path, prefetch_preview_sizes,
-								 (int)(sizeof(prefetch_preview_sizes) / sizeof(prefetch_preview_sizes[0])));
-				continue;
-			}
-			pj = -1;
-			for (int i = 0; i < PREFETCH_MAX; i++) {
-				if (prefetch_jobs[i].full_pending) {
+				if (prefetch_jobs[i].pending && !prefetch_jobs[i].running) {
 					pj = i;
 					break;
 				}
@@ -618,9 +603,17 @@ static void *worker(void *arg) {
 				char path[sizeof(prefetch_jobs[pj].path)];
 				memcpy(path, prefetch_jobs[pj].path, sizeof(path));
 				int w = prefetch_jobs[pj].w, h = prefetch_jobs[pj].h;
-				prefetch_jobs[pj].full_pending = false;
+				uint32_t generation = prefetch_jobs[pj].generation;
+				prefetch_jobs[pj].pending = false;
+				prefetch_jobs[pj].running = true;
 				pthread_mutex_unlock(&lock);
-				cover_prefetch_player(path, w, h);
+				cover_prefetch_player(path, w, h, prefetch_preview_sizes,
+									  (int)(sizeof(prefetch_preview_sizes) / sizeof(prefetch_preview_sizes[0])));
+				pthread_mutex_lock(&lock);
+				if (prefetch_jobs[pj].generation == generation) {
+					prefetch_jobs[pj].running = false;
+				}
+				pthread_mutex_unlock(&lock);
 				continue;
 			}
 			if (saver_job.pending && !saver_job.running) {
@@ -1294,20 +1287,46 @@ void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {
 			slot = i;
 			break;
 		}
-		if (slot < 0 && !prefetch_jobs[i].path[0]) {
+	}
+	if (slot >= 0) {
+		// Same source already queued or being made: no duplicate decode.
+		if (prefetch_jobs[slot].pending || prefetch_jobs[slot].running) {
+			pthread_mutex_unlock(&lock);
+			return;
+		}
+		prefetch_jobs[slot].generation++;
+		prefetch_jobs[slot].w = cover_w;
+		prefetch_jobs[slot].h = cover_h;
+		prefetch_jobs[slot].pending = true;
+		pthread_cond_signal(&wakeup);
+		pthread_mutex_unlock(&lock);
+		return;
+	}
+	for (int i = 0; i < PREFETCH_MAX; i++) {
+		if (!prefetch_jobs[i].path[0] && !prefetch_jobs[i].running) {
 			slot = i;
+			break;
 		}
 	}
 	if (slot < 0) {
-		// Only the two neighbours exist: drop the oldest guess for the new one.
-		memmove(&prefetch_jobs[0], &prefetch_jobs[1], (PREFETCH_MAX - 1) * sizeof(prefetch_jobs[0]));
-		slot = PREFETCH_MAX - 1;
+		// Only the two neighbours exist: drop the oldest non-running guess for
+		// the new one without moving a slot the worker may still be on.
+		for (int i = 0; i < PREFETCH_MAX; i++) {
+			if (!prefetch_jobs[i].running) {
+				slot = i;
+				break;
+			}
+		}
+		if (slot < 0) {
+			slot = 0;
+		}
 	}
+	prefetch_jobs[slot].generation++;
 	snprintf(prefetch_jobs[slot].path, sizeof(prefetch_jobs[slot].path), "%s", path);
 	prefetch_jobs[slot].w = cover_w;
 	prefetch_jobs[slot].h = cover_h;
-	prefetch_jobs[slot].preview_pending = true;
-	prefetch_jobs[slot].full_pending = true;
+	prefetch_jobs[slot].pending = true;
+	prefetch_jobs[slot].running = false;
 	pthread_cond_signal(&wakeup);
 	pthread_mutex_unlock(&lock);
 }
@@ -1315,9 +1334,10 @@ void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {
 void coverloader_discard_prefetch(void) {
 	pthread_mutex_lock(&lock);
 	for (int i = 0; i < PREFETCH_MAX; i++) {
+		prefetch_jobs[i].generation++;
+		prefetch_jobs[i].pending = false;
+		prefetch_jobs[i].running = false;
 		prefetch_jobs[i].path[0] = '\0';
-		prefetch_jobs[i].preview_pending = false;
-		prefetch_jobs[i].full_pending = false;
 	}
 	pthread_mutex_unlock(&lock);
 }

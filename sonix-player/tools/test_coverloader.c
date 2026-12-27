@@ -49,6 +49,7 @@ static int checks;
 static void reset_state(void) {
 	pthread_mutex_lock(&lock);
 	memset(slots, 0, sizeof(slots));
+	memset(prefetch_jobs, 0, sizeof(prefetch_jobs));
 	priority_slot = -1;
 	flow_fast_motion = false;
 	transition_active = false;
@@ -157,6 +158,58 @@ int main(void) {
 	slots[4].running = true;
 	slots[4].running_generation = slots[4].generation;
 	CHECK(next_pending() == 3, "sharp load did not run after previews");
+	pthread_mutex_unlock(&lock);
+
+	// Neighbour prefetch: one job per source, deduplicated while pending or
+	// running, only two neighbours kept, and discard bumps generation/clears
+	// pending work.
+	reset_state();
+	coverloader_prefetch_player("/music/pf-a.mp3", 360, 360);
+	pthread_mutex_lock(&lock);
+	CHECK(prefetch_jobs[0].pending && !prefetch_jobs[0].running, "prefetch a not queued");
+	CHECK(strcmp(prefetch_jobs[0].path, "/music/pf-a.mp3") == 0, "prefetch a path wrong");
+	uint32_t pf_gen = prefetch_jobs[0].generation;
+	pthread_mutex_unlock(&lock);
+	coverloader_prefetch_player("/music/pf-a.mp3", 360, 360);
+	pthread_mutex_lock(&lock);
+	CHECK(prefetch_jobs[0].generation == pf_gen && prefetch_jobs[0].pending, "duplicate prefetch re-queued");
+	CHECK(prefetch_jobs[1].path[0] == '\0', "duplicate prefetch used a second slot");
+	prefetch_jobs[0].pending = false;
+	prefetch_jobs[0].running = true;
+	pthread_mutex_unlock(&lock);
+	coverloader_prefetch_player("/music/pf-a.mp3", 360, 360);
+	pthread_mutex_lock(&lock);
+	CHECK(!prefetch_jobs[0].pending && prefetch_jobs[0].generation == pf_gen,
+		  "prefetch re-queued while same source was running");
+	prefetch_jobs[0].running = false;
+	prefetch_jobs[0].path[0] = '\0';
+	pthread_mutex_unlock(&lock);
+
+	reset_state();
+	coverloader_prefetch_player("/music/pf-a.mp3", 360, 360);
+	coverloader_prefetch_player("/music/pf-b.mp3", 360, 360);
+	coverloader_prefetch_player("/music/pf-c.mp3", 360, 360);
+	pthread_mutex_lock(&lock);
+	int have_a = 0, have_b = 0, have_c = 0;
+	for (int i = 0; i < PREFETCH_MAX; i++) {
+		if (strcmp(prefetch_jobs[i].path, "/music/pf-a.mp3") == 0) {
+			have_a++;
+		}
+		if (strcmp(prefetch_jobs[i].path, "/music/pf-b.mp3") == 0) {
+			have_b++;
+		}
+		if (strcmp(prefetch_jobs[i].path, "/music/pf-c.mp3") == 0) {
+			have_c++;
+		}
+	}
+	CHECK(have_b == 1 && have_c == 1 && have_a == 0, "prefetch kept more than the two newest neighbours");
+	uint32_t discard_gen = prefetch_jobs[0].generation;
+	pthread_mutex_unlock(&lock);
+	coverloader_discard_prefetch();
+	pthread_mutex_lock(&lock);
+	CHECK(prefetch_jobs[0].generation == discard_gen + 1 && !prefetch_jobs[0].pending &&
+			  prefetch_jobs[0].path[0] == '\0',
+		  "discard did not drop idle prefetch with generation bump");
 	pthread_mutex_unlock(&lock);
 
 	printf("%d checks, %d failure(s)\n", checks, failures);

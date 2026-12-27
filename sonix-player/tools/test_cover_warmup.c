@@ -270,6 +270,9 @@ int main(void) {
 	// size set the background warm-up uses, so prev/next land from cache.
 	mkdir(TEST_ROOT "/prev", 0755);
 	mkdir(TEST_ROOT "/next", 0755);
+	remove(TEST_ROOT "/pf/cover.png");
+	remove(TEST_ROOT "/pf/pf.mp3");
+	rmdir(TEST_ROOT "/pf");
 	remove(TEST_ROOT "/prev/cover.png");
 	remove(TEST_ROOT "/prev/prev.mp3");
 	remove(TEST_ROOT "/next/cover.png");
@@ -309,9 +312,48 @@ int main(void) {
 		}
 	}
 
-	// Player prefetch: the full cover lands in the player cache, so the next
-	// request comes back without a source decode.
-	cover_prefetch_player(TEST_ROOT "/next/next.mp3", 360, 360);
+	// Player prefetch: one decode makes the full cover and every shared
+	// thumbnail size for the neighbour; the next request comes from cache.
+	mkdir(TEST_ROOT "/pf", 0755);
+	remove(TEST_ROOT "/pf/cover.png");
+	remove(TEST_ROOT "/pf/pf.mp3");
+	CHECK(write_test_png(TEST_ROOT "/pf/cover.png", 256, 256), "could not write pf png");
+	FILE *pff = fopen(TEST_ROOT "/pf/pf.mp3", "wb");
+	if (pff) {
+		fclose(pff);
+	}
+	const int pf_sizes[] = {210, 164, 256, 72, 134, 64};
+	unsigned decodes_before = cover_build_count;
+	cover_prefetch_player(TEST_ROOT "/pf/pf.mp3", 360, 360, pf_sizes, 6);
+	CHECK(cover_build_count - decodes_before == 1, "prefetch used %u source decodes, expected 1",
+		  cover_build_count - decodes_before);
+	cover_image_t pf_first, pf_second;
+	memset(&pf_first, 0, sizeof(pf_first));
+	memset(&pf_second, 0, sizeof(pf_second));
+	unsigned decodes_cached = cover_build_count;
+	CHECK(cover_load_player_images(TEST_ROOT "/pf/pf.mp3", 360, 360, &pf_first, 0, 0, NULL),
+		  "prefetch did not keep the player cover");
+	if (pf_first.pixels) {
+		CHECK((int)pf_first.dsc.header.w == 360 && (int)pf_first.dsc.header.h == 360,
+			  "prefetched cover size %dx%d", (int)pf_first.dsc.header.w, (int)pf_first.dsc.header.h);
+		cover_free(&pf_first);
+	}
+	CHECK(cover_build_count == decodes_cached, "prefetched cover needed a second decode");
+	for (size_t i = 0; i < sizeof(pf_sizes) / sizeof(pf_sizes[0]); i++) {
+		cover_image_t pf_thumb;
+		memset(&pf_thumb, 0, sizeof(pf_thumb));
+		CHECK(cover_thumb_cached(TEST_ROOT "/pf/pf.mp3", pf_sizes[i], &pf_thumb),
+			  "prefetch thumb %d missing", pf_sizes[i]);
+		if (pf_thumb.pixels) {
+			CHECK((int)pf_thumb.dsc.header.w == pf_sizes[i], "prefetch thumb %d cached as %d", pf_sizes[i],
+				  (int)pf_thumb.dsc.header.w);
+			cover_free(&pf_thumb);
+		}
+	}
+	unsigned decodes_repeat = cover_build_count;
+	cover_prefetch_player(TEST_ROOT "/pf/pf.mp3", 360, 360, pf_sizes, 6);
+	CHECK(cover_build_count == decodes_repeat, "repeat prefetch decoded again");
+	cover_prefetch_player(TEST_ROOT "/next/next.mp3", 360, 360, warm_all, 6);
 	cover_image_t pf_cover, pf_backdrop;
 	memset(&pf_cover, 0, sizeof(pf_cover));
 	memset(&pf_backdrop, 0, sizeof(pf_backdrop));
@@ -453,6 +495,9 @@ int main(void) {
 	CHECK((t4 - t3) < (t2 - t1), "cached re-warm (%.2f ms) not faster than cold precache (%.2f ms)", (t4 - t3) / 1e6,
 		  (t2 - t1) / 1e6);
 
+	remove(TEST_ROOT "/pf/cover.png");
+	remove(TEST_ROOT "/pf/pf.mp3");
+	rmdir(TEST_ROOT "/pf");
 	remove(TEST_ROOT "/prev/cover.png");
 	remove(TEST_ROOT "/prev/prev.mp3");
 	remove(TEST_ROOT "/next/cover.png");

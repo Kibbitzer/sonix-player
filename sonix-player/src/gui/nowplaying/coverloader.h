@@ -183,10 +183,10 @@ void coverloader_request_player_id(const char *path);
 // 0 when the track has no artwork at all.
 bool coverloader_take_player_id(uint64_t *id, bool *finished);
 
-// Makes the player's cover of `path` at cover_w x cover_h and keeps it in the
-// cache (cover_prefetch_player()), for the track that is likely to come next.
-// Nothing comes back. The lowest priority there is: it waits for every other
-// job, and a newer request replaces one not yet started.
+// Makes the player's cover of `path` at cover_w x cover_h and derives its
+// thumbnails in one decode (cover_prefetch_player()), for the track likely to
+// come next. Nothing comes back. After visible list rows, before saver/warm: a
+// newer request replaces the oldest idle slot, and the same source is deduped.
 void coverloader_prefetch_player(const char *path, int cover_w, int cover_h);
 
 // Drops pending next/previous prefetch guesses (a track change makes them

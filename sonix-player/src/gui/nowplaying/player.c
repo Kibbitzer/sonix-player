@@ -3898,8 +3898,9 @@ static void prefetch_cover_path(const char *path) {
 	}
 	int w, h;
 	cover_request_size(&w, &h);
+	// One decode fills the player cover and the thumbnails; do not queue the
+	// same source for warm-up again.
 	coverloader_prefetch_player(path, w, h);
-	coverloader_warm_prefer(path);
 }
 
 static void prefetch_next_cover(void) {
