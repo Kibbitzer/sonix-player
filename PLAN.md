@@ -1,8 +1,8 @@
 # PLAN — Sonix Player fork (Tartarus6 v1.3.4 + 139 commits)
 
-Escopo: somente `/home/lucas/Projetos/sonix-player`. **Não tocar** `/home/lucas/Projetos/hiby-sonix-ytm`. Sem deps novas. Sem push. Host Linux: `make host`, `make target`, `make check-abi`.
+Escopo: somente `/home/lucas/Projetos/sonix-player`. **Não tocar** `/home/lucas/Projetos/hiby-sonix-ytm`. Sem deps novas. Push autorizado pelo usuário nesta rodada somente para o fork `origin` (`Kibbitzer/sonix-player`, branch `main`); não tocar em `upstream`. Host Linux: `make host`, `make target`, `make check-abi`.
 
-Estado: **2026-12-26**. Base empacotada `cacd8b7` (Rev52 + preboot/sleeves/capas/home ease). **P0 (#2/#3 capas) implementado** em working tree; build host/target/check-abi OK, smoke 124, testes P0/regressão OK; revisão independente final bloqueada por infra de modelo; validação em device pendente. P1–P3 não executados.
+Estado: **2026-12-26**. Base empacotada `cacd8b7` (Rev52 + preboot/sleeves/capas/home ease). **P0 (#2/#3 capas) implementado** em working tree; build host/target/check-abi OK, smoke 124, testes P0/regressão OK; revisão independente final bloqueada por infra de modelo; validação em device pendente. **P0.3 aprovado pelo usuário (2026-12-26):** prefetch em decode único + entrega (build, commit, device, push fork). P1–P3 não executados.
 
 ## Ordem de prioridade
 
@@ -50,6 +50,29 @@ Estado: **2026-12-26**. Base empacotada `cacd8b7` (Rev52 + preboot/sleeves/capas
 **Aceite:** gesto ou botão inicia slide no frame da troca usando preview/placeholder; nenhum hold à espera de decode; capa cheia/backdrop entram depois sem piscar capa antiga; próximo/anterior pré-aquecidos após idle; animação fluida sem stutter perceptível.
 
 **Testes:** estender `test_cover_warmup.c` para prefetch/preview do player e tamanhos compartilhados; teste host de lógica de geração/cancelamento/promoção de vizinho (extrair helper puro se necessário); `test_flow_sleeves` e `test_backdrop_*` seguem passando.
+
+---
+
+## P0.3 — Follow-up aprovado (2026-12-26): prefetch em decode único
+
+**Problema:** `coverloader_prefetch_player()` ainda dispara preview (`cover_thumb_warm` com 210/164/256/72/134/64) e depois full (`cover_prefetch_player`), decodificando a mesma fonte duas vezes no worker único; o full prefetch gera só capa (`0,0`, sem backdrop) e fica atrás do player, vizinho e linhas visíveis da lista. Resultado: delay residual ao trocar de faixa se o preview ainda não terminou.
+
+**Arquivos:** `sonix-player/src/gui/nowplaying/cover.{c,h}`, `sonix-player/src/gui/nowplaying/coverloader.{c,h}`, `sonix-player/src/gui/nowplaying/player.c`, testes `tools/test_cover_warmup.c`, `tools/test_coverloader.c` (e `Makefile` se novo harness).
+
+**Mudanças:**
+- Prefetch de próximo/anterior em **um único decode** no tamanho do player: gerar a capa full no tamanho pedido e derivar/armazenar dela os thumbs/preview 210/164/256/72/134/64 no cache compartilhado; não chamar `cover_thumb_warm` + `cover_prefetch_player` como dois decodes.
+- Unificar fase preview/full do prefetch: publicar preview/capa e cache assim que o decode único terminar; manter pedido de player/vizinho acima de lista/warm; descartar por epoch/geração trabalho obsoleto.
+- Backdrop continua separado do slide da capa (carregar depois/em job próprio se necessário); prefetch não deve segurar animação.
+- Manter prefetch de next/prev em `player.c` com prioridade adequada e sem duplicar decodes; não alterar escopo de lista/player além disso.
+- Teste de harness demonstrando que um prefetch gera capa + thumbs com uma decodificação/armazenamento compartilhado (ou contagem de build/decode equivalente) e que prioridade/dedup continuam corretos.
+
+**Aceite:** após idle na faixa atual, próxima e anterior têm capa no tamanho do player e thumbs em cache com um decode por fonte; troca por gesto/botão não espera segundo decode.
+
+**Entrega solicitada pelo usuário:**
+1. Implementar, buildar (`make host`, `make target`, `make check-abi`), rodar testes/smoke/check-languages/diff --check conforme este plano.
+2. Commitar as mudanças pendentes deste P0 + P0.3 sem `git add -A` indiscriminado; commits claros.
+3. Empacotar e, se `/run/media/lucas/HiBy` estiver montado, copiar `r1.upt` e `sonix_player`, `sync`, conferir sha256; não montar se ausente; nunca empacotar r1 no R3 Pro II.
+4. Push para o fork `origin` (`Kibbitzer/sonix-player`, branch `main`), nunca `upstream`; reportar hashes/status.
 
 ---
 
