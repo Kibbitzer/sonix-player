@@ -87,6 +87,9 @@ static void update_repeat_button(void);
 static const cover_image_t *player_ink_backdrop(void);
 static void update_qobuz_badge(void);
 static void queue_btn_sync(void);
+static void place_source_badges(void);
+static int top_right_badge_inset(void);
+static lv_obj_t *lyrics_find_btn;
 static void cover_tap_cancel(void);
 static void alt_art_overlays_hide(bool hide);
 static bool alt_lyrics_art_hidden(void);
@@ -230,6 +233,7 @@ static lv_obj_t *below_slider_obj; // the two clocks under the bar
 // share. One number, because they replace each other in that corner and a
 // difference between them would read as the mark jumping.
 #define BADGE_INSET 14
+#define LYRICS_FIND_BTN 56
 
 // Where the marks sit over the artwork: in its corner, under the status bar
 // when the bar stays up.
@@ -247,11 +251,8 @@ static void ytm_badge_place(void) {
 	if (!ytm_badge) {
 		return;
 	}
-	int inset = BADGE_INSET;
-	if (queue_btn && !lv_obj_is_hidden(queue_btn)) {
-		inset += PLAYER_QUEUE_BTN_SIZE + 4;
-	}
-	lv_obj_align(ytm_badge, LV_ALIGN_TOP_RIGHT, -inset, back_btn_centre_y() - (int32_t)icon_ytm_badge.header.h / 2);
+	lv_obj_align(ytm_badge, LV_ALIGN_TOP_RIGHT, -top_right_badge_inset(),
+				 back_btn_centre_y() - (int32_t)icon_ytm_badge.header.h / 2);
 }
 static bool live_mode;
 static bool live_transport_hidden; // prev/next taken away on a stream
@@ -2309,10 +2310,41 @@ static void lyrics_star_to_head(bool up) {
 // The button at the top right while the words are all the way in: it looks them
 // up on LRCLIB again, to pick others in their place. Beside the star or the
 // ellipsis where an arrangement keeps one up there, in the corner otherwise.
-#define LYRICS_FIND_BTN 56
-static lv_obj_t *lyrics_find_btn;
 static lv_obj_t *lyrics_find_icon;
 static lv_obj_t *lyrics_find_narrowed; // the names' column, made room in
+
+// Right inset for the source badges: clear of the queue button and of the
+// lyrics search button when each is on screen. All badges share one line/corner
+// so none of them can sit under a corner button's hit area.
+static int top_right_badge_inset(void) {
+	int inset = BADGE_INSET;
+	if (lyrics_find_btn && !lv_obj_is_hidden(lyrics_find_btn)) {
+		int need = STUDIO_MARGIN + LYRICS_FIND_BTN + 4;
+		if (need > inset) {
+			inset = need;
+		}
+	}
+	if (queue_btn && !lv_obj_is_hidden(queue_btn)) {
+		bool lyrics_shown = lyrics_find_btn && !lv_obj_is_hidden(lyrics_find_btn);
+		int need = player_queue_btn_inset(player_padding, lyrics_shown) + PLAYER_QUEUE_BTN_SIZE + 4;
+		if (need > inset) {
+			inset = need;
+		}
+	}
+	return inset;
+}
+
+static void place_source_badges(void) {
+	int inset = top_right_badge_inset();
+	int y = badge_top();
+	lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, podcast_badge};
+	for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
+		if (marks[i]) {
+			lv_obj_align(marks[i], LV_ALIGN_TOP_RIGHT, -inset, y);
+		}
+	}
+	ytm_badge_place();
+}
 
 // The names at the top give up the button's width on both sides, so a long
 // title stays centred and stops short of it.
@@ -3152,7 +3184,7 @@ static void lyrics_build(void) {
 	lv_obj_set_style_bg_opa(lyrics_find_btn, LV_OPA_TRANSP, 0);
 	lv_obj_set_style_shadow_width(lyrics_find_btn, 0, 0);
 	lv_obj_set_style_border_width(lyrics_find_btn, 0, 0);
-	lv_obj_set_ext_click_area(lyrics_find_btn, CORNER_BTN_EXT_CLICK);
+	lv_obj_set_ext_click_area(lyrics_find_btn, 8);
 	lv_obj_add_event_cb(lyrics_find_btn, lyrics_find_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_set_hidden(lyrics_find_btn, true);
 	lyrics_find_icon = lv_image_create(lyrics_find_btn);
@@ -3498,13 +3530,9 @@ static void studio_take_back(void) {
 		for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
 			if (marks[i]) {
 				lv_obj_set_parent(marks[i], cover_panel);
-				if (marks[i] == ytm_badge) {
-					ytm_badge_place();
-				} else {
-					lv_obj_align(marks[i], LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
-				}
 			}
 		}
+		place_source_badges();
 		set_over_cover(current_cover.pixels != NULL);
 	}
 
@@ -7303,16 +7331,7 @@ void player_set_statusbar_always(bool on) {
 	// The marks in the artwork's corner, and everything lined up with the
 	// chevron, follow it down or back up.
 	if (!studio_up) {
-		lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, ytm_badge, podcast_badge};
-		for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
-			if (marks[i]) {
-				if (marks[i] == ytm_badge) {
-					ytm_badge_place();
-				} else {
-					lv_obj_align(marks[i], LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
-				}
-			}
-		}
+		place_source_badges();
 	}
 	if (layout_studio_now) {
 		studio_place();
@@ -7862,11 +7881,14 @@ static void queue_btn_sync(void) {
 			int inset = player_queue_btn_inset(player_padding, lyrics_shown);
 			lv_obj_align(queue_btn, LV_ALIGN_TOP_RIGHT, -inset, back_btn_centre_y() - PLAYER_QUEUE_BTN_SIZE / 2);
 			lv_obj_move_foreground(queue_btn);
+			if (lyrics_shown) {
+				lv_obj_move_foreground(lyrics_find_btn);
+			}
 			queue_btn_ink_apply(chrome_over_cover || metro_layout_now());
 		}
 	}
 	if (!layout_studio_now) {
-		ytm_badge_place();
+		place_source_badges();
 	}
 }
 
@@ -8308,7 +8330,7 @@ void player_init(gui_config_t *cfg) {
 	theme_set_radius(live_badge, 6, 0);
 	lv_obj_set_style_pad_hor(live_badge, 10, 0);
 	lv_obj_set_style_pad_ver(live_badge, 5, 0);
-	lv_obj_align(live_badge, LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
+	lv_obj_align(live_badge, LV_ALIGN_TOP_RIGHT, -top_right_badge_inset(), badge_top());
 	lv_obj_set_hidden(live_badge, true);
 
 	// The Qobuz mark, in the same corner and for the same reason: say where
@@ -8317,14 +8339,14 @@ void player_init(gui_config_t *cfg) {
 	// it into a solid square).
 	qobuz_badge = lv_image_create(cover_panel);
 	lv_image_set_src(qobuz_badge, &icon_qobuz_badge);
-	lv_obj_align(qobuz_badge, LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
+	lv_obj_align(qobuz_badge, LV_ALIGN_TOP_RIGHT, -top_right_badge_inset(), badge_top());
 	lv_obj_set_hidden(qobuz_badge, true);
 
 	// Same corner, same size: the marks replace each other instead of sitting
 	// side by side, and update_qobuz_badge() decides which.
 	tidal_badge = lv_image_create(cover_panel);
 	lv_image_set_src(tidal_badge, &icon_tidal_badge);
-	lv_obj_align(tidal_badge, LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
+	lv_obj_align(tidal_badge, LV_ALIGN_TOP_RIGHT, -top_right_badge_inset(), badge_top());
 	lv_obj_set_hidden(tidal_badge, true);
 
 	// The YouTube Music mark, on the back/lyrics button line at the right edge.
@@ -8336,7 +8358,7 @@ void player_init(gui_config_t *cfg) {
 	// And the podcast one, same corner and same size as the other two.
 	podcast_badge = lv_image_create(cover_panel);
 	lv_image_set_src(podcast_badge, &icon_podcast_badge);
-	lv_obj_align(podcast_badge, LV_ALIGN_TOP_RIGHT, -BADGE_INSET, badge_top());
+	lv_obj_align(podcast_badge, LV_ALIGN_TOP_RIGHT, -top_right_badge_inset(), badge_top());
 	lv_obj_set_hidden(podcast_badge, true);
 
 	// Shown while there is no artwork for the current track.
@@ -8566,7 +8588,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_style_border_width(queue_btn, 0, 0);
 	lv_obj_set_style_shadow_width(queue_btn, 0, 0);
 	lv_obj_set_style_pad_all(queue_btn, 0, 0);
-	lv_obj_set_ext_click_area(queue_btn, CORNER_BTN_EXT_CLICK);
+	lv_obj_set_ext_click_area(queue_btn, 0);
 	lv_obj_add_event_cb(queue_btn, queue_btn_event_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_set_hidden(queue_btn, true);
 	queue_btn_icon = lv_image_create(queue_btn);

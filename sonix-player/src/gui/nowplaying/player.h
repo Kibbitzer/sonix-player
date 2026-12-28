@@ -57,7 +57,7 @@ static inline bool player_alt_lyrics_hide(bool alt_layout, int lyrics_progress) 
 // Queue button: Standard arrangement (including Metro dress), and only where a
 // queue applies -- no live stream and no audiobook (its overflow is chapters).
 #define PLAYER_QUEUE_BTN_SIZE 56
-#define PLAYER_QUEUE_BTN_GAP 8
+#define PLAYER_QUEUE_BTN_GAP 12
 static inline bool player_queue_btn_visible(bool standard_layout, bool live, bool audiobook) {
 	return standard_layout && !live && !audiobook;
 }
