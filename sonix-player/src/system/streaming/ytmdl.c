@@ -43,6 +43,7 @@ typedef struct {
 	int done;
 	int total;
 	int failed;
+	int total_contrib; // this job's entries in the batch total_count
 	bool live;
 	bool removed;
 	bool cancel;
@@ -637,8 +638,13 @@ static void run_collection(int slot, job_kind_t kind, const char *id, const char
 	if (total_count > 0) {
 		total_count--; // the collection placeholder becomes its tracks
 	}
-	if (slot >= 0 && jobs[slot].live && jobs[slot].total > 0) {
-		jobs[slot].total--;
+	if (slot >= 0 && jobs[slot].live) {
+		if (jobs[slot].total_contrib > 0) {
+			jobs[slot].total_contrib--;
+		}
+		if (jobs[slot].total > 0) {
+			jobs[slot].total--;
+		}
 	}
 	pthread_mutex_unlock(&lock);
 
@@ -678,6 +684,7 @@ static void run_collection(int slot, job_kind_t kind, const char *id, const char
 			if (!cancelled) {
 				total_count++;
 				if (slot >= 0 && jobs[slot].live) {
+					jobs[slot].total_contrib++;
 					jobs[slot].total++;
 					// Keep the collection's own title (album/playlist name);
 					// only borrow the first track's metadata if it had none.
@@ -920,6 +927,7 @@ static bool enqueue_job_locked(job_t *job) {
 	job->live = true;
 	jobs[slot] = *job;
 	job_count++;
+	jobs[slot].total_contrib = 1;
 	ready_q[q_tail] = slot;
 	q_tail = (q_tail + 1) % YTMDL_QUEUE_MAX;
 	q_count++;
@@ -1074,12 +1082,23 @@ int ytmdl_jobs(ytmdl_job_t *out, int max) {
 	return n;
 }
 
+static void job_drop_total_locked(job_t *j) {
+	if (j && j->total_contrib > 0) {
+		if (total_count >= j->total_contrib) {
+			total_count -= j->total_contrib;
+		} else {
+			total_count = 0;
+		}
+		j->total_contrib = 0;
+	}
+}
+
 static void abandon_job_download_locked(const job_t *j) {
-	if (!j || j->kind != JOB_TRACK || !j->live || j->removed) {
+	if (!j || !j->live) {
 		return;
 	}
-	if (active_slot >= 0 && jobs[active_slot].live && jobs[active_slot].id == j->id &&
-		active_track_id == j->track.id && ytmcache_downloading_id() == active_track_id) {
+	if (active_slot >= 0 && jobs[active_slot].live && jobs[active_slot].id == j->id && active_track_id > 0 &&
+		ytmcache_downloading_id() == active_track_id) {
 		ytmcache_abandon_all();
 	}
 }
@@ -1093,9 +1112,8 @@ bool ytmdl_job_cancel(long long id) {
 	}
 	job_t *j = &jobs[slot];
 	if (j->state == YTMDL_JOB_QUEUED) {
-		if (queue_remove_locked(slot) && total_count > 0) {
-			total_count--;
-		}
+		queue_remove_locked(slot);
+		job_drop_total_locked(j);
 		j->state = YTMDL_JOB_STOPPED;
 		j->cancel = true;
 		if (q_count == 0 && !worker_active) {
@@ -1122,14 +1140,14 @@ bool ytmdl_job_remove(long long id) {
 	job_t *j = &jobs[slot];
 	if (j->state == YTMDL_JOB_RUNNING) {
 		j->cancel = true;
-		j->removed = true;
 		abandon_job_download_locked(j);
+		job_drop_total_locked(j);
+		j->removed = true;
 	} else {
 		if (j->state == YTMDL_JOB_QUEUED) {
-			if (queue_remove_locked(slot) && total_count > 0) {
-				total_count--;
-			}
+			queue_remove_locked(slot);
 		}
+		job_drop_total_locked(j);
 		j->live = false;
 		job_count--;
 	}
@@ -1156,8 +1174,14 @@ bool ytmdl_job_retry(long long id) {
 	bool restart = q_count == 0 && !worker_active;
 	if (restart) {
 		total_count = done_count = failed_count = 0;
+		j->total_contrib = 0;
 		current_title[0] = '\0';
 		last_path[0] = '\0';
+	} else {
+		job_drop_total_locked(j);
+		if (j->kind == JOB_TRACK && j->state == YTMDL_JOB_FAILED && failed_count > 0) {
+			failed_count--;
+		}
 	}
 	j->state = YTMDL_JOB_QUEUED;
 	j->cancel = false;
@@ -1166,23 +1190,19 @@ bool ytmdl_job_retry(long long id) {
 	j->total = 0;
 	j->failed = 0;
 	j->error[0] = '\0';
+	// Re-add the placeholder (or the single track) to the current batch.
+	total_count++;
+	j->total_contrib = 1;
 	ready_q[q_tail] = slot;
 	q_tail = (q_tail + 1) % YTMDL_QUEUE_MAX;
 	q_count++;
-	// A retried job is already part of the batch total; only a fresh batch
-	// (or a job stopped while queued before being counted) adds one.
-	if (restart) {
-		total_count = 1;
-	}
 	state = YTMDL_RUNNING;
 	bool ok = spawn_worker_locked();
 	if (!ok) {
 		j->state = YTMDL_JOB_FAILED;
 		q_count--;
 		q_tail = (q_tail + YTMDL_QUEUE_MAX - 1) % YTMDL_QUEUE_MAX;
-		if (restart && total_count > 0) {
-			total_count--;
-		}
+		job_drop_total_locked(j);
 		state = YTMDL_FAILED;
 	}
 	pthread_mutex_unlock(&lock);

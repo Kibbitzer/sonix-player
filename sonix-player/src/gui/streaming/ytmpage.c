@@ -255,6 +255,7 @@ static char album_view_artist[YTM_NAME_MAX];
 static char album_view_cover[YTM_COVER_MAX];
 static int album_view_track_count;
 static int album_view_saved;
+static uint32_t album_job_sig;
 static ytmdl_state_t dl_last_state = YTMDL_IDLE;
 static int dl_hold;
 
@@ -1058,6 +1059,7 @@ static void fill_list(int from) {
 		}
 		album_view_track_count = result_count;
 		album_view_saved = 0;
+		album_job_sig = 0;
 		for (int i = 0; i < result_count && i < YTM_MAX_HELD; i++) {
 			if (ytmdl_track_saved(&result_tracks[i])) {
 				album_view_saved++;
@@ -3475,6 +3477,16 @@ static void dlq_timer_cb(lv_timer_t *timer) {
 	dlq_refresh();
 }
 
+static void album_rescan_saved(void) {
+	int saved = 0;
+	for (int i = 0; i < result_count && i < YTM_MAX_HELD; i++) {
+		if (ytmdl_track_saved(&result_tracks[i])) {
+			saved++;
+		}
+	}
+	album_view_saved = saved;
+}
+
 static void album_dl_refresh(void) {
 	if (!album_dl_row || !album_dl_value) {
 		return;
@@ -3487,6 +3499,10 @@ static void album_dl_refresh(void) {
 			match = &jobs[i];
 			break;
 		}
+	}
+	uint32_t sig = ytm_album_job_sig(match != NULL, match ? match->id : 0, match ? (int)match->state : 0);
+	if (ytm_album_saved_cache_needs_scan(&album_job_sig, sig)) {
+		album_rescan_saved();
 	}
 	char text[96];
 	if (match) {

@@ -219,6 +219,48 @@ int main(void) {
 	ytmdl_status(&qst);
 	CHECK(qst.total == 1, "retry incremented total: %d", qst.total);
 	CHECK(ytmdl_jobs_clear_done() == 1, "clear retried record");
+
+	// Retry a stopped-queued job while another job is active (restart=false):
+	// the retry must re-add its contribution so done/failed never exceed total.
+	setenv("YTMDL_TEST_HOLD_MS", "250", 1);
+	CHECK(ytmdl_enqueue_track(&a), "enqueue A for retry-active test");
+	CHECK(ytmdl_enqueue_track(&b), "enqueue B queued for retry-active test");
+	usleep(30 * 1000);
+	n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	long long ra = 0, rb = 0;
+	for (int i = 0; i < n; i++) {
+		if (jobs[i].track_id == a.id) ra = jobs[i].id;
+		if (jobs[i].track_id == b.id) rb = jobs[i].id;
+	}
+	CHECK(ra > 0 && rb > 0, "retry-active ids missing");
+	CHECK(ytmdl_job_cancel(rb), "cancel B queued");
+	CHECK(ytmdl_job_retry(rb), "retry B while A active");
+	wait_idle();
+	ytmdl_status(&qst);
+	CHECK(qst.total == 2, "retry-active total %d expected 2", qst.total);
+	CHECK(qst.done + qst.failed <= qst.total, "retry-active counts exceed total %d/%d/%d", qst.done, qst.failed,
+		  qst.total);
+	CHECK(ytmdl_jobs_clear_done() == 2, "clear retry-active records");
+
+	// Remove a running track and a running album job; both disappear after
+	// the worker finishes and the removed job no longer holds a total entry.
+	setenv("YTMDL_TEST_HOLD_MS", "250", 1);
+	CHECK(ytmdl_enqueue_track(&a), "enqueue A running remove");
+	CHECK(ytmdl_enqueue_album_named("ALBR", "Album R", "Artist R", ""), "enqueue album running remove");
+	usleep(30 * 1000);
+	n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	long long rem_a = 0, rem_alb = 0;
+	for (int i = 0; i < n; i++) {
+		if (jobs[i].kind == YTMDL_KIND_TRACK && jobs[i].track_id == a.id) rem_a = jobs[i].id;
+		if (jobs[i].kind == YTMDL_KIND_ALBUM) rem_alb = jobs[i].id;
+	}
+	CHECK(rem_a > 0 && rem_alb > 0, "running remove ids missing");
+	CHECK(ytmdl_job_remove(rem_a), "remove running track");
+	CHECK(ytmdl_job_remove(rem_alb), "remove running album");
+	wait_idle();
+	CHECK(ytmdl_jobs(jobs, YTMDL_QUEUE_MAX) == 0, "removed running jobs still listed");
+	ytmdl_status(&qst);
+	CHECK(qst.total == 0, "removed running jobs left total %d", qst.total);
 	unsetenv("YTMDL_TEST_HOLD_MS");
 
 	printf("test_ytmdl_queue: %d checks, %d failures\n", checks, failures);

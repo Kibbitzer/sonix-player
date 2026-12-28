@@ -2,6 +2,7 @@
 #define YTMPAGE_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "src/gui/shell/gui.h"
 
@@ -31,5 +32,28 @@ extern lv_obj_t *ytm_list_screen;
 // registers it itself with device_state_add_prepare_cb(); it is declared here
 // because it is defined elsewhere in the file than where it is registered.
 bool ytmpage_prepare_track(const char *path);
+
+// Album saved-state cache: the saved-file count is scanned only when the
+// album's queue record changes (done/failed/stopped/cleared/removed), never on
+// the one-second status timer.
+static inline uint32_t ytm_album_job_sig(bool has_job, long long id, int state) {
+	if (!has_job) {
+		return 0;
+	}
+	uint32_t h = 2166136261u;
+	h ^= (uint32_t)(id ^ (id >> 32));
+	h *= 16777619u;
+	h ^= (uint32_t)state;
+	h *= 16777619u;
+	return h ? h : 1u;
+}
+
+static inline bool ytm_album_saved_cache_needs_scan(uint32_t *last_sig, uint32_t sig) {
+	if (!last_sig || *last_sig == sig) {
+		return false;
+	}
+	*last_sig = sig;
+	return true;
+}
 
 #endif /* YTMPAGE_H */
