@@ -279,7 +279,7 @@ TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=buil
 			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
-.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytm-albums test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio test-rageos test-preboot test-medialist-window test-cover-warmup test-coverloader test-flow-sleeves
+.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytm-albums test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio test-rageos test-preboot test-player-ui test-medialist-window test-cover-warmup test-coverloader test-flow-sleeves
 
 all: host compile_commands.json
 
@@ -516,6 +516,17 @@ build_host/test_coverloader.o: tools/test_coverloader.c src/gui/nowplaying/cover
 		src/gui/nowplaying/coverloader.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# P2 player UI rules: Alternate cover radius/lyrics hiding and queue button
+# visibility/placement beside the lyrics button.
+PLAYER_UI_TEST = build_host/test_player_ui
+test-player-ui: $(PLAYER_UI_TEST)
+	./$(PLAYER_UI_TEST)
+
+$(PLAYER_UI_TEST): tools/test_player_ui.c src/gui/nowplaying/player.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -I. -I$(LVGL_DIR) -DLV_CONF_INCLUDE_SIMPLE=1 \
+		tools/test_player_ui.c -o $@
 
 # R40 automatic backlight curve: breakpoints/interpolations, raw clamping,
 # boot apply, manual base preservation, toggle restore and manual override.

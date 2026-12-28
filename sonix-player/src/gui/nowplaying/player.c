@@ -85,6 +85,11 @@ static void update_speed_button(void);
 static void update_format_label(const device_state_t *state);
 static void update_repeat_button(void);
 static const cover_image_t *player_ink_backdrop(void);
+static void update_qobuz_badge(void);
+static void queue_btn_sync(void);
+static void cover_tap_cancel(void);
+static void alt_art_overlays_hide(bool hide);
+static bool alt_lyrics_art_hidden(void);
 
 // The colour the chrome on this page is drawn in: the theme's accent normally,
 // and the sleeve's own while the alternative layout is up. Everything else on
@@ -200,9 +205,13 @@ static int polls_since_stop = POLLS_FAST_AFTER_STOP;
 // there, so the layout doesn't jump between a track that has a cover and one
 // that doesn't -- the image is simply hidden in the latter case.
 static lv_obj_t *cover_panel;
+static lv_obj_t *cover_art_clip; // Alternate cover crop wrapper (rounded corners)
 static lv_obj_t *cover_img;
 static lv_obj_t *cover_placeholder_icon;
 static lv_obj_t *panel_edge; // invisible strip at the top: pulls down the control centre
+static lv_obj_t *queue_btn;
+static lv_obj_t *queue_btn_icon;
+static int player_padding;
 
 // Live mode (internet radio). A stream is not a track: it cannot be paused,
 // skipped or seeked, and it has no position and no length. Rather than leave
@@ -238,7 +247,11 @@ static void ytm_badge_place(void) {
 	if (!ytm_badge) {
 		return;
 	}
-	lv_obj_align(ytm_badge, LV_ALIGN_TOP_RIGHT, -BADGE_INSET, back_btn_centre_y() - (int32_t)icon_ytm_badge.header.h / 2);
+	int inset = BADGE_INSET;
+	if (queue_btn && !lv_obj_is_hidden(queue_btn)) {
+		inset += PLAYER_QUEUE_BTN_SIZE + 4;
+	}
+	lv_obj_align(ytm_badge, LV_ALIGN_TOP_RIGHT, -inset, back_btn_centre_y() - (int32_t)icon_ytm_badge.header.h / 2);
 }
 static bool live_mode;
 static bool live_transport_hidden; // prev/next taken away on a stream
@@ -562,6 +575,7 @@ static void apply_live_mode(bool live) {
 		lv_image_set_src(cover_placeholder_icon, live ? &icon_radio_player
 									: (audiobook_mode ? &icon_book_headphones : &icon_music_note));
 	}
+	queue_btn_sync();
 }
 
 // Dresses the player for a book or for a track. Cheap and idempotent, like
@@ -687,6 +701,7 @@ static void apply_audiobook_mode(bool book, bool podcast) {
 		const lv_image_dsc_t *mark = book ? &icon_book_headphones : podcast ? &icon_podcast_cover : &icon_music_note;
 		lv_image_set_src(cover_placeholder_icon, mark);
 	}
+	queue_btn_sync();
 }
 
 // ---------------------------------------------------------------------------
@@ -1041,7 +1056,8 @@ static void cover_show(bool have_cover) {
 		return;
 	}
 	bool studio = layout_studio_now;
-	if (have_cover && !studio) {
+	bool alt_hidden = alt_lyrics_art_hidden();
+	if (have_cover && !studio && !alt_hidden) {
 		lv_obj_set_hidden(cover_img, false);
 	} else {
 		lv_obj_set_hidden(cover_img, true);
@@ -1049,7 +1065,7 @@ static void cover_show(bool have_cover) {
 	if (!cover_placeholder_icon) {
 		return;
 	}
-	if (!have_cover && !studio) {
+	if (!have_cover && !studio && !alt_hidden) {
 		lv_obj_set_hidden(cover_placeholder_icon, false);
 	} else {
 		lv_obj_set_hidden(cover_placeholder_icon, true);
@@ -1083,6 +1099,22 @@ static void player_ink_select(void) {
 	}
 	ink_pair_for_luminance(lum, &player_ink, &player_ink_secondary, &player_ink_rgb);
 	player_ink_active = true;
+}
+
+static void queue_btn_ink_apply(bool light_chrome) {
+	if (!queue_btn_icon) {
+		return;
+	}
+	if (player_ink_active) {
+		lv_obj_set_style_image_recolor(queue_btn_icon, player_ink, 0);
+		lv_obj_set_style_image_recolor_opa(queue_btn_icon, LV_OPA_COVER, 0);
+	} else if (light_chrome) {
+		lv_obj_set_style_image_recolor(queue_btn_icon, lv_color_white(), 0);
+		lv_obj_set_style_image_recolor_opa(queue_btn_icon, LV_OPA_COVER, 0);
+	} else {
+		lv_obj_remove_local_style_prop(queue_btn_icon, LV_STYLE_IMAGE_RECOLOR, 0);
+		lv_obj_remove_local_style_prop(queue_btn_icon, LV_STYLE_IMAGE_RECOLOR_OPA, 0);
+	}
 }
 
 static void set_over_cover(bool on) {
@@ -1143,6 +1175,7 @@ static void set_over_cover(bool on) {
 		lv_obj_set_style_image_recolor(more_btn_icon, ink ? player_ink : lv_color_make(150, 150, 150), 0);
 		lv_obj_set_style_image_recolor_opa(more_btn_icon, LV_OPA_COVER, 0);
 	}
+	queue_btn_ink_apply(light_chrome);
 
 	// The disc: the adaptive ink over a backdrop, else white over artwork and
 	// in the dark theme, where white reads as the brightest thing on screen.
@@ -1710,6 +1743,42 @@ static void alt_take_back(void) {
 	}
 }
 static int32_t lyrics_progress; // 0 the sleeve, LYRICS_FULL the words
+
+// Alternative layout with the lyrics page up: the cover art and everything laid
+// over it leave the screen instead of sliding aside, so only the full-screen
+// backdrop remains behind the words.
+static bool alt_lyrics_art_hidden(void) { return player_alt_lyrics_hide(layout_alt_now, lyrics_progress); }
+
+static void alt_art_overlays_hide(bool hide) {
+	if (cover_img) {
+		lv_obj_set_hidden(cover_img, hide || !current_cover.pixels || layout_studio_now);
+	}
+	if (cover_placeholder_icon) {
+		lv_obj_set_hidden(cover_placeholder_icon, hide || current_cover.pixels || layout_studio_now);
+	}
+	if (hide && cover_next_img) {
+		lv_obj_set_hidden(cover_next_img, true);
+	}
+	if (alt_text_col) {
+		lv_obj_set_hidden(alt_text_col, hide);
+	}
+	if (alt_fav_circle) {
+		lv_obj_set_hidden(alt_fav_circle, hide);
+	}
+	lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, ytm_badge, podcast_badge};
+	if (hide) {
+		for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
+			if (marks[i]) {
+				lv_obj_set_hidden(marks[i], true);
+			}
+		}
+		return;
+	}
+	if (live_badge) {
+		lv_obj_set_hidden(live_badge, !live_mode);
+	}
+	update_qobuz_badge();
+}
 // A line tapped: where it plays from, and until when the column waits for the
 // player to get there rather than follow the position from before the jump.
 static int32_t lyrics_tap_ms = -1;
@@ -2270,6 +2339,7 @@ static void lyrics_find_sync(bool full) {
 	if (!show) {
 		lv_obj_set_hidden(lyrics_find_btn, true);
 		lyrics_find_make_room(NULL);
+		queue_btn_sync();
 		return;
 	}
 	int width = layout_studio_now ? studio_box_w : cover_box_w;
@@ -2294,6 +2364,7 @@ static void lyrics_find_sync(bool full) {
 	lv_obj_set_style_image_recolor(lyrics_find_icon, find_ink, 0);
 	lv_obj_set_hidden(lyrics_find_btn, false);
 	lv_obj_move_foreground(lyrics_find_btn);
+	queue_btn_sync();
 }
 
 // Everything the swipe moves, at `progress` of the way from the sleeve (0)
@@ -2336,17 +2407,21 @@ static void lyrics_progress_apply(int32_t progress) {
 		lyrics_shift(studio_quality, away);
 		return;
 	}
-	lyrics_shift(cover_img, lyrics_look_on ? 0 : away);
-	lyrics_shift(cover_placeholder_icon, away);
 	if (!layout_alt_now) {
+		lyrics_shift(cover_img, lyrics_look_on ? 0 : away);
+		lyrics_shift(cover_placeholder_icon, away);
 		return; // the names stay in their row below the sleeve
 	}
 
-	// With the shape of the track the names are pills on the sleeve, so they
-	// go with it, and come up at the top once the words are in.
-	lyrics_shift(alt_text_col, away);
-	lyrics_shift(alt_fav_circle, away);
 	bool full = progress == LYRICS_FULL;
+	// With the shape of the track the cover and its pills are hidden while the
+	// words are up, leaving the full-screen backdrop behind them; at rest they
+	// come back in place.
+	alt_art_overlays_hide(player_alt_lyrics_hide(layout_alt_now, progress));
+	lyrics_shift(cover_img, 0);
+	lyrics_shift(cover_placeholder_icon, 0);
+	lyrics_shift(alt_text_col, 0);
+	lyrics_shift(alt_fav_circle, 0);
 	lyrics_star_to_head(full);
 	if (full) {
 		lyrics_head_sync();
@@ -3523,6 +3598,18 @@ static void studio_put(void) {
 	studio_refresh_cover();
 }
 
+// Alternate layout clips the sleeve to softly rounded corners; every other
+// arrangement keeps the original square art.
+static void alt_cover_clip_apply(void) {
+	if (!cover_art_clip) {
+		return;
+	}
+	bool alt = layout_alt_now && !layout_studio_now;
+	int radius = alt ? player_alt_cover_radius(cover_box_w) : 0;
+	lv_obj_set_style_radius(cover_art_clip, radius, 0);
+	lv_obj_set_style_clip_corner(cover_art_clip, alt, 0);
+}
+
 // Moves the pieces between the two arrangements.
 //
 // Reparenting and not rebuilding: the title label carries its scrolling, the
@@ -3537,6 +3624,7 @@ static void apply_layout(void) {
 	// they have to find the ellipsis and the star where they left them.
 	studio_take_back();
 	alt_take_back();
+	alt_cover_clip_apply();
 
 	if (layout_alt_now) {
 		// A pill each, and not one pill with two lines in it: the title and the
@@ -3648,6 +3736,8 @@ static void apply_layout(void) {
 	alt_backdrop_sync();
 	paint_alt_tint();
 	bar_over_player_update(); // Studio's bar blurs nothing of its own
+	cover_show(current_cover.pixels != NULL);
+	queue_btn_sync();
 }
 
 // Decides which arrangement the thing now playing gets, and moves the pieces
@@ -5751,8 +5841,6 @@ static void player_refresh_theme(void) {
 	}
 }
 
-static void update_qobuz_badge(void);
-
 // Refreshes the now-playing info (title + artist) from the current
 // device state and resets the per-track length cache. Used both when the user
 // picks a file and when playback auto-advances to a new track.
@@ -7230,6 +7318,7 @@ void player_set_statusbar_always(bool on) {
 		studio_place();
 	}
 	lyrics_layout();
+	queue_btn_sync();
 
 	if (!on) {
 		if (sheet_open) {
@@ -7750,8 +7839,41 @@ static void player_swipe_cb(lv_event_t *e) {
 	}
 }
 
+// The queue button at the top right of the Standard arrangement, mirroring the
+// floating back chevron in style, ink and touch area. Hidden in the other
+// arrangements, on a live stream and on a book; when the lyrics page is all
+// the way in it sits to the left of the lyrics search button.
+static void queue_btn_event_cb(lv_event_t *e) {
+	(void)e;
+	if (player_sheet_drag_active()) {
+		return;
+	}
+	cover_tap_cancel();
+	trackmenu_open_queue();
+}
+
+static void queue_btn_sync(void) {
+	bool standard = !layout_alt_now && !layout_studio_now;
+	bool shown = player_queue_btn_visible(standard, live_mode, audiobook_mode);
+	if (queue_btn) {
+		lv_obj_set_hidden(queue_btn, !shown);
+		if (shown) {
+			bool lyrics_shown = lyrics_find_btn && !lv_obj_is_hidden(lyrics_find_btn);
+			int inset = player_queue_btn_inset(player_padding, lyrics_shown);
+			lv_obj_align(queue_btn, LV_ALIGN_TOP_RIGHT, -inset, back_btn_centre_y() - PLAYER_QUEUE_BTN_SIZE / 2);
+			lv_obj_move_foreground(queue_btn);
+			queue_btn_ink_apply(chrome_over_cover || metro_layout_now());
+		}
+	}
+	if (!layout_studio_now) {
+		ytm_badge_place();
+	}
+}
+
 // Builds the player sheet: artwork, controls and the poll that drives them.
 void player_init(gui_config_t *cfg) {
+	player_padding = (int)cfg->padding;
+
 	// The artwork decodes on the shared worker; make sure it exists before
 	// the first track can be started. Safe to call more than once.
 	coverloader_start();
@@ -8282,13 +8404,27 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_clickable(alt_fav_circle, false);
 	lv_obj_set_hidden(alt_fav_circle, true);
 
-	cover_img = lv_image_create(cover_panel);
+	// Dedicated crop around the sleeve alone: Alternate rounds its corners
+	// without clipping the pills, star or source badges drawn over the panel.
+	cover_art_clip = lv_obj_create(cover_panel);
+	lv_obj_remove_style_all(cover_art_clip);
+	lv_obj_set_pos(cover_art_clip, 0, 0);
+	lv_obj_set_size(cover_art_clip, cover_size, cover_size);
+	lv_obj_set_scrollable(cover_art_clip, false);
+	lv_obj_set_clickable(cover_art_clip, false);
+	lv_obj_set_style_bg_opa(cover_art_clip, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(cover_art_clip, 0, 0);
+	lv_obj_set_style_pad_all(cover_art_clip, 0, 0);
+	lv_obj_set_style_radius(cover_art_clip, 0, 0);
+	lv_obj_set_style_clip_corner(cover_art_clip, false, 0);
+
+	cover_img = lv_image_create(cover_art_clip);
 	lv_obj_center(cover_img);
 	lv_obj_set_hidden(cover_img, true);
 
 	// The neighbour sleeve of a swipe drag, beside cover_img: hidden until
-	// the neighbour's decode lands (neighbour_place), clipped by the panel.
-	cover_next_img = lv_image_create(cover_panel);
+	// the neighbour's decode lands (neighbour_place), clipped by the wrapper.
+	cover_next_img = lv_image_create(cover_art_clip);
 	lv_obj_set_clickable(cover_next_img, false);
 	lv_obj_set_hidden(cover_next_img, true);
 
@@ -8422,6 +8558,23 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_add_event_cb(panel_edge_obj, panel_edge_drag_cb, LV_EVENT_RELEASED, NULL);
 	lv_obj_add_event_cb(panel_edge_obj, panel_edge_drag_cb, LV_EVENT_PRESS_LOST, NULL);
 	lv_obj_move_foreground(panel_edge_obj);
+
+	queue_btn = lv_btn_create(player_screen);
+	lv_obj_set_ignore_layout(queue_btn, true);
+	lv_obj_set_size(queue_btn, PLAYER_QUEUE_BTN_SIZE, PLAYER_QUEUE_BTN_SIZE);
+	lv_obj_set_style_bg_opa(queue_btn, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(queue_btn, 0, 0);
+	lv_obj_set_style_shadow_width(queue_btn, 0, 0);
+	lv_obj_set_style_pad_all(queue_btn, 0, 0);
+	lv_obj_set_ext_click_area(queue_btn, CORNER_BTN_EXT_CLICK);
+	lv_obj_add_event_cb(queue_btn, queue_btn_event_cb, LV_EVENT_CLICKED, NULL);
+	lv_obj_set_hidden(queue_btn, true);
+	queue_btn_icon = lv_image_create(queue_btn);
+	lv_image_set_src(queue_btn_icon, &icon_list_queue);
+	lv_obj_add_style(queue_btn_icon, &theme_style_icon, 0);
+	lv_obj_center(queue_btn_icon);
+	lv_obj_move_foreground(queue_btn);
+	queue_btn_sync();
 
 	lv_obj_add_event_cb(player_screen, player_swipe_cb, LV_EVENT_PRESSED, NULL);
 	lv_obj_add_event_cb(player_screen, player_swipe_cb, LV_EVENT_PRESSING, NULL);

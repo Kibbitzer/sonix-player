@@ -247,6 +247,28 @@ int main(void) {
 	bits[KEY_NEXTSONG / (8 * sizeof(long))] |= 1UL << (KEY_NEXTSONG % (8 * sizeof(long)));
 	CHECK(!preboot_input_key_bits_usable(bits), "touch/media bits reported usable");
 
+	// Rockbox launch path helpers: source/destination and LD_LIBRARY_PATH.
+	char src[128], dst[64], ld[160];
+	CHECK(preboot_launch_binary_paths("/mnt/sd_0", "rockbox.r1", src, sizeof(src), dst, sizeof(dst)),
+		  "launch paths r1");
+	CHECK(strcmp(src, "/mnt/sd_0/.rockbox/rockbox.r1") == 0, "launch source %s", src);
+	CHECK(strcmp(dst, "/tmp/rockbox.r1") == 0, "launch destination %s", dst);
+	CHECK(preboot_launch_binary_paths("/mnt/sd_0", "rockbox.r3proii", src, sizeof(src), dst, sizeof(dst)),
+		  "launch paths r3proii");
+	CHECK(strcmp(src, "/mnt/sd_0/.rockbox/rockbox.r3proii") == 0, "R3 launch source %s", src);
+	CHECK(strcmp(dst, "/tmp/rockbox.r3proii") == 0, "R3 launch destination %s", dst);
+	CHECK(!preboot_launch_binary_paths(NULL, "rockbox.r1", src, sizeof(src), dst, sizeof(dst)), "NULL root paths");
+	CHECK(!preboot_launch_binary_paths("", "rockbox.r1", src, sizeof(src), dst, sizeof(dst)), "empty root paths");
+	CHECK(!preboot_launch_binary_paths("/mnt/sd_0", NULL, src, sizeof(src), dst, sizeof(dst)), "NULL name paths");
+	CHECK(!preboot_launch_binary_paths("/mnt/sd_0", "", src, sizeof(src), dst, sizeof(dst)), "empty name paths");
+	CHECK(!preboot_launch_binary_paths("/mnt/sd_0", "rockbox.r1", src, 5, dst, sizeof(dst)), "short source buffer");
+	CHECK(!preboot_launch_binary_paths("/mnt/sd_0", "rockbox.r1", src, sizeof(src), dst, 3), "short dest buffer");
+	CHECK(preboot_launch_ld_path("/mnt/sd_0", ld, sizeof(ld)), "launch ld path");
+	CHECK(strcmp(ld, "LD_LIBRARY_PATH=/mnt/sd_0/.rockbox") == 0, "ld path %s", ld);
+	CHECK(!preboot_launch_ld_path(NULL, ld, sizeof(ld)), "NULL root ld path");
+	CHECK(!preboot_launch_ld_path("", ld, sizeof(ld)), "empty root ld path");
+	CHECK(!preboot_launch_ld_path("/mnt/sd_0", ld, 8), "short ld buffer");
+
 	// Host no-op entry point.
 	preboot_run_if_wanted();
 

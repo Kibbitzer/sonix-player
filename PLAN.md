@@ -2,14 +2,24 @@
 
 Escopo: somente `/home/lucas/Projetos/sonix-player`. **Não tocar** `/home/lucas/Projetos/hiby-sonix-ytm`. Sem deps novas. Push autorizado pelo usuário nesta rodada somente para o fork `origin` (`Kibbitzer/sonix-player`, branch `main`); não tocar em `upstream`. Host Linux: `make host`, `make target`, `make check-abi`.
 
-Estado: **2026-12-26**. Base empacotada `cacd8b7` (Rev52 + preboot/sleeves/capas/home ease). **P0 (#2/#3 capas) implementado** em working tree; build host/target/check-abi OK, smoke 124, testes P0/regressão OK; revisão independente final bloqueada por infra de modelo; validação em device pendente. **P0.3 aprovado pelo usuário (2026-12-26):** prefetch em decode único + entrega (build, commit, device, push fork). P1–P3 não executados.
+Estado: **2026-12-26**; atualizado **2026-12-27**. Base empacotada `cacd8b7` (Rev52 + preboot/sleeves/capas/home ease). **P0 (#2/#3 capas) e P0.3 implementados e entregues** (`64e0dee`, fork sincronizado, HiBy copiado). **P3 revisado pelo usuário (2026-12-27):** desistir da home RageOS; restaurar Metro como única home e remover a opção/caminho RageOS Home. **P1.1/P2.1/P2.2/P2.3/P3 implementados e testados localmente em 2026-12-27** (build host/target/check-abi OK, testes/smoke/check-languages OK; commit local; sem push/cópia device nesta rodada). **Nova fila solicitada pelo usuário (2026-12-27), em ordem, após P1–P3:** P4 revamp da UI do YTM + fila de downloads + baixar álbum completo; P5 ports fáceis do repo `mr-f0xx/sonix-player-tempotec-v1` sem portar UI (fila editável, tag manager, Smart Mix offline); P6 investigar de novo delay de capas no now-playing; P7 podcasts expandidos (único item médio); P8 investigar USB do HiBy no rádio Chevrolet MyLink 2018 (PTP/UMS/iPod/outro). Nada dos itens difíceis do repo externo por enquanto.
+
+## Relatos novos para o ISSUES (registrar na execução)
+
+- **#8 (complemento, 2026-12-26):** navegação do preboot funciona, mas selecionar Rockbox não inicia o Rockbox; sempre volta ao firmware Sonix.
+- **#7 (complemento, 2026-12-27):** com tema **Metro** selecionado e a nova home do RageOS habilitada, a home RageOS aparece quebrada. Usuário pediu para **desistir da home RageOS** (não criar opção separada; remover/abandonar a home RageOS e manter somente a Metro).
 
 ## Ordem de prioridade
 
-1. **P0 — Capas:** #2 lista com scroll rápido; #3 troca de faixa no player (gesto e botão).
-2. **P1 — Preboot:** #1 mapa de teclas/toque; #8 menu inoperante em boot normal.
-3. **P2 — Now Playing:** #4 ocultar capa no Alternate em lyrics; #5 cantos arredondados no Alternate; #6 botão Fila no layout padrão.
-4. **P3 — Home:** #7 Metro de volta como padrão; RageOS Home como opção separada.
+1. **P0 — Capas (concluído/entregue):** #2 lista com scroll rápido; #3 troca de faixa no player (gesto e botão); P0.3 prefetch em decode único.
+2. **P1 — Preboot (delegado):** #1 mapa de teclas/toque; #8 menu inoperante em boot normal + Rockbox não inicia.
+3. **P2 — Now Playing (delegado):** #4 ocultar capa no Alternate em lyrics; #5 cantos arredondados no Alternate; #6 botão Fila no layout padrão.
+4. **P3 — Home (delegado):** #7 Metro de volta como única home; abandonar/remover a home RageOS.
+5. **P4 — YTM:** revamp da UI atual; gerenciar fila de downloads; baixar álbum completo a partir da visualização do álbum.
+6. **P5 — Ports fáceis (sem UI externa):** fila editável, tag manager, Smart Mix offline.
+7. **P6 — Investigação capas:** delay grande no now-playing persiste; achar causa raiz antes de novo patch.
+8. **P7 — Podcasts expandidos:** único item médio; adaptar na UI atual.
+9. **P8 — Investigação USB:** HiBy conectado no USB do Chevrolet MyLink 2018 (PTP/iPod/UMS/alternativas); só pesquisa, sem implementar.
 
 ---
 
@@ -142,21 +152,118 @@ Estado: **2026-12-26**. Base empacotada `cacd8b7` (Rev52 + preboot/sleeves/capas
 
 ---
 
-## P3 — #7 Home Metro restaurada; RageOS Home como opção separada
+## P3 — #7 Home Metro restaurada; abandonar/remover home RageOS
 
-**Problema:** o toggle único `[rageos] home_screen` mistura ordem/customização/aparência RageOS com a home; quando ativo substitui a home Metro. A home Metro precisa voltar a ser o padrão e o RageOS Home precisa de opção própria, sem ser arrastado pelos outros toggles RageOS.
+**Problema:** o toggle `[rageos] home_screen` mistura ordem/customização/aparência RageOS com a home; quando ativo substitui a home Metro. Novo relato (2026-12-27): com tema **Metro** selecionado e a nova home RageOS habilitada, a home RageOS aparece quebrada. O usuário pediu para **desistir da home RageOS** — não criar uma opção separada; remover/abandonar a home RageOS e manter somente a home Metro.
 
-**Arquivos:** `sonix-player/src/gui/settings/rageos.{c,h}`, `sonix-player/src/gui/settings/appearance.c` (ou tela de settings adequada), `sonix-player/src/gui/shell/main_menu.{c,h}`, `sonix-player/src/gui/shell/gridpage.{c,h}`, `sonix-player/src/gui/shell/rageos_ui.h`, `sonix-player/src/gui/nowplaying/miniplayer.c` se afetar inset, testes `test_rageos.c`/`test_home_text.c` e novo teste de estilo de home.
+**Arquivos:** `sonix-player/src/gui/settings/rageos.{c,h}`, `sonix-player/src/gui/settings/appearance.c` (ou tela de settings adequada), `sonix-player/src/gui/shell/main_menu.{c,h}`, `sonix-player/src/gui/shell/gridpage.{c,h}`, `sonix-player/src/gui/shell/rageos_ui.h`, `sonix-player/src/gui/nowplaying/miniplayer.c` se afetar inset, `ISSUES.md` (registrar o relato), testes `test_rageos.c`/`test_home_text.c` e novo teste de home.
 
 **Mudanças:**
-- Introduzir opção explícita de estilo da home, independente dos 5 toggles RageOS: ex. `[ui] home_style = metro|rageos` (ou inteiro 0/1), **default Metro**. Persistência e restore de RageOS não alteram a home.
-- Remover `HOME_SCREEN` da lista de toggles RageOS (ou mantê-lo apenas como alias legado não exibido) e não deixar `[rageos] home_screen` antigo sobrescrever o novo default; garantir que instalação existente volte para Metro até escolher RageOS de propósito.
-- `fill_entries`: ordem Metro fixa (`music, streaming, wireless, audiobooks, more, settings`) e ícones Metro conforme `icon_theme`; ordem RageOS (`settings` antes de `more`) e reordenação `[home] tiles` só quando `home_style=rageos`.
-- `gridpage`/`main_menu`: estilo de cards RageOS (fundo preto, cards, acentos, inset próprio do mini-player, topbar) somente quando `home_style=rageos`; com Metro, usar tema/geometria/inset Metro originais e permitir os outros toggles RageOS ligados sem trocar a home.
-- Adicionar seletor “Home: Metro / RageOS” em opção separada de settings (preferencialmente Aparência ou seção própria), com refresh imediato de `main_menu`, `gridpage` (incluindo `gridpage_home_inset_apply`/refresh de estilo) e mini-player. Textos novos de i18n nas 3 árvores se necessário.
-- Atualizar `test_rageos.c` (contagem/chaves), `test_home_text.c` e adicionar teste de estilo/default/persistência/independência.
+- Remover a home RageOS como opção/seleção de UI: remover `HOME_SCREEN` da lista de toggles RageOS e qualquer seletor de home RageOS; `[rageos] home_screen` legado deve ser ignorado/migrado e não pode ativar layout RageOS.
+- `main_menu.c`: remover o caminho de home RageOS; restaurar sempre a home Metro (ordem fixa `music, streaming, wireless, audiobooks, more, settings`, ícones/tema Metro, geometria/inset originais). Não aplicar cards, cores `rageos_ui.h`, ordem RageOS ou `[home] tiles` RageOS à home.
+- `gridpage.c`/`main_menu`: eliminar ou desabilitar definitivamente o estilo RageOS de cards/bottom band/topbar; com tema Metro e outros toggles RageOS ligados, a home Metro deve renderizar correta e sem versão quebrada.
+- Preservar as demais features RageOS (visualizador, quick settings, iPod mode, mini-player etc.) sem relação com a home; ajustar `rageos` settings/restore defaults e refresh de `main_menu`, `gridpage`, mini-player conforme necessário.
+- Atualizar textos/i18n se remover opção; remover chaves de i18n da home RageOS apenas se não houver mais uso (manter 14 idiomas + mirror host se tocar INIs).
+- Atualizar `test_rageos.c` (contagem/chaves/restore), `test_home_text.c` e adicionar teste de regressão: config limpa e config legada `[rageos] home_screen=1` mostram home Metro; tema Metro com qualquer toggle RageOS não mostra home RageOS quebrada; ausência da opção/seletor.
 
-**Aceite:** boot limpo e configs antigas mostram home Metro; ligar outros toggles RageOS não muda home; escolher RageOS Home mostra a home RageOS separada; voltar para Metro restaura exatamente a home Metro.
+**Aceite:** home Metro é a única home; nenhum toggle/configuração ativa layout RageOS; tema Metro + toggles RageOS restantes não produz home quebrada; outras features RageOS continuam funcionando; relato registrado no `ISSUES.md`.
+
+---
+
+## P4 — Revamp da UI do YouTube Music + fila de downloads + baixar álbum completo
+
+**Escopo:** melhorar a UI atual do YTM (`sonix-player/src/gui/streaming/ytmpage.c/.h`) dentro do visual/componentes existentes do Sonix; **não portar UI do repo TempoTec V1**. Incluir gestão da fila de downloads e ação explícita de baixar o álbum inteiro na tela de álbum.
+
+**Problemas atuais:** `ytmpage.c` é uma página monolítica (~3.5k linhas); `ytmdl` tem fila fixa de até 256 jobs servida por um worker, mas `ytmdl_status()` só resume state/queued/total/done/failed/current/last_path; não há listagem de jobs, cancelamento/remoção/retry nem tela de fila. O menu de contexto de álbum chama `ytmdl_enqueue_album()`, mas a visualização de álbum não oferece ação principal “baixar álbum completo” com estado/progresso.
+
+**Arquivos prováveis:** `sonix-player/src/system/streaming/ytmdl.c/.h`, `sonix-player/src/gui/streaming/ytmpage.c/.h`, `sonix-player/src/gui/nowplaying/trackmenu.c` (entrada da fila de downloads se fizer sentido), `sonix-player/assets` i18n (os 3 caminhos/idiomas usados pelo projeto), testes `tools/test_ytmdl*.c` e novo teste de UI/lógica.
+
+**Mudanças:**
+- Refatorar `ytmpage.c` em seções/componentes reutilizáveis do próprio app (home/Explore, busca, álbum/artista/playlist, biblioteca/favoritos, player/rodapé), mantendo navegação, tema, fontes, ícones, i18n e adaptação 480x800 / 320x640. Melhorar estados loading/vazio/erro, cabeçalhos, capas e ações (download, favorito, tocar, fila).
+- Estender `ytmdl` com API de gestão observável: snapshot dos jobs (tipo track/álbum/playlist, título/artista/capa, estado queued/running/done/failed/stopped, progresso done/total, erro), ID de job e operações cancelar/remover da fila, retry de falha e limpar concluídos. Definir comportamento seguro para job ativo (cancelar via streamturn/abort sem corromper `.part`; remover só depois de parar) e para coleção (cancelar lote cancela próximos tracks; progresso por faixa). Manter limites/thread única e sem novas deps.
+- Criar tela/menu de fila de downloads acessível pelo YTM (e opcionalmente pelo menu de contexto global do player), com lista rolável, status/progresso, ações por item e “limpar concluídos”; atualização periódica leve enquanto aberta (`ytmdl_status`/snapshot), sem bloquear UI.
+- Na visualização de álbum, adicionar botão/ação principal “Baixar álbum completo” (e estado “baixando/baixado/parcial”, com confirmação se já houver arquivos), chamando `ytmdl_enqueue_album(album_id)` e refletindo na fila; manter consistência com menu de contexto. Evitar duplicar download do mesmo álbum/faixa.
+- Textos novos nos 14 idiomas/mirror host conforme `python3 tools/check-languages.py`.
+- Testes: estender `test_ytmdl` para snapshot, cancelar/remover/retry/limpar e álbum completo sem quebrar path/sidecars; `test_ytmdl-menu` para ação de álbum; compilar host/target e validar visual 480x800 e 320x640.
+
+**Aceite:** YTM mantém identidade visual existente e fica navegável/legível; fila de downloads mostra ativos/queued/concluídos/falhos com cancelar/retry/limpar funcionando; álbum completo baixa todos os tracks com progresso e estado refletido na UI.
+
+---
+
+## P5 — Ports fáceis do repo `mr-f0xx/sonix-player-tempotec-v1` sem portar UI
+
+**Escopo:** trazer lógica dessas 3 features adaptando à UI/estrutura atual do fork. Referência externa é GPL-3.0; não copiar telas/tema/layout do V1. Sem deps novas.
+
+**Fontes externas de referência:** `sonix-player/src/system/tagmanager/{tagwrite,artsearch}.{c,h}`, `sonix-player/src/gui/tagmanager/tagmanager.*`, `src/library/genius*.{c,h}`, `src/gui/library/geniusui.*`, `src/library/listeningstats.*` (se necessário ao Smart Mix), `docs/tag-manager.md`, e lógica de fila editável em `playlist.c`/tela de fila externa.
+
+**5.1 Fila editável:**
+- Auditar o que já existe no fork: `trackmenu.c` já tem `queue_screen`, seleção, `queue_remove_cb`, drag/reorder com `playlist_move()`; `playlist.c` já tem `playlist_remove()` e `playlist_move()`. Comparar com o externo e portar só os comportamentos faltantes (ex.: long-press para remover/reordenar, inserir/remover faixa individual, persistência/undo se existir, feedback de posição), reutilizando `queue_screen`/`playlist.c` e tema atual.
+- Não trocar a UI da fila; no máximo ajustar gestos/feedback/estado para paridade funcional. Testes de `playlist_move/remove` e host UI se possível.
+
+**5.2 Tag manager:**
+- Portar o núcleo de leitura/escrita de tags do externo (`tagwrite.c` + adaptação ao `metadata.c`/`oggtags.c` local): FLAC, MP3/ID3, M4A/AAC, Opus/Ogg; campos título/artista/álbum/ano/gênero/faixa/disco, capa embutida, escrita atômica/segura (arquivo temporário + rename, backup/erro sem corromper), limites de tamanho e preservação de dados desconhecidos. Avaliar `artsearch.c` (busca de capa online) como parte opcional isolada; se portar, respeitar timeout/erro e cache local.
+- Criar UI de edição adaptada aos componentes existentes (acessível pelo menu da faixa/arquivo na biblioteca/player), com confirmação, teclado na tela, validação e atualização da biblioteca/cache de capas. Sem editor de temas/estilo V1.
+- Testes host com arquivos de sample FLAC/MP3/M4A/Opus/Ogg: round-trip de tags, UTF-8/Shift-JIS quando suportado, falha/arquivo somente leitura, atomicidade e leitura pelo scanner local.
+
+**5.3 Smart Mix offline:**
+- Portar `genius.c/.h`, `geniusdb.*`, `geniusbuild.*` (e módulo de stats somente se o algoritmo depender) para o banco/estrutura de biblioteca local: índice `.local/genius.db` (ou caminho equivalente local), candidatos por gênero/artista/álbum/ano, geração de 10–30 faixas, salvar como playlist local, limites de biblioteca grande, tudo offline sem rede.
+- Integrar entrada na UI existente (menu de música/playlists), adaptada ao visual atual, com loading/cancelar e feedback; sem copiar tela externa. Reusar `playlists.c`/`library` para salvar.
+- Testes host para geração/dedup/limites/seed/determinismo, biblioteca vazia/pequena/grande, persistência do DB e playlist salva.
+
+**Aceite:** paridade funcional das 3 features na UI atual; nenhum arquivo/tema/layout do V1 copiado; build/testes passam; sem novas dependências.
+
+---
+
+## P6 — Investigação do delay de capas no Now Playing (regressão persistente)
+
+**Relato do usuário (2026-12-27):** problema de carregamento das capas no now-playing **continua**, com delay muito grande. P0/P0.3 já entregues (`64e0dee`) — não aplicar patch às cegas; diagnosticar primeiro com medição.
+
+**Hipóteses a verificar:** prefetch ainda não executa/é vencido por lista/warm/backdrop, ou roda em prioridade baixa demais; preview/full não está publicado em cache no tamanho certo; caminho de botão ainda pede decode full; `ytmcache`/streaming ou capas de fontes diferentes geram chaves/cache miss; worker bloqueado em decode grande/blur/backdrop; geração/epoch descarta vizinho bom; cache de miniaturas não é compartilhado entre player/lista/Sleeves; device lento/memória/armazenamento; delay de I/O do cartão ou cache vazio após boot.
+
+**Arquivos:** `src/gui/nowplaying/player.c`, `coverloader.{c,h}`, `cover.{c,h}`, `src/gui/library/medialist.c`, `src/system/streaming/ytmcache.c` (se fonte streaming), testes `test_cover_warmup.c`/`test_coverloader.c`/`test_medialist-window.c`.
+
+**Passos:**
+- Adicionar instrumentação opcional/diagnóstico (log leve atrás de flag/debug) com timestamps por etapa: evento de troca → request → entrada na fila → início decode → fim decode → escala/cache → aplicação visual; identificar quantas vezes a mesma fonte decodifica e quanto tempo fica na fila. Medir gesto vs botão, faixa local vs YTM, cache vazio vs quente, com tela ligada e durante lista/Sleeves.
+- Reproduzir no R1 (e host se possível) em cenário controlado; comparar com o estado do `64e0dee` e verificar cache/arquivos reais e prioridades do worker. Confirmar se `coverloader_request_player`/`coverloader_prefetch_player`/`coverloader_request_player_neighbour` estão sendo chamados e se `coverloader_take`/promoção chega no frame certo.
+- Com causa raiz provada, corrigir no ponto certo (prioridade coerente, cancelar/descartar trabalho obsoleto, não bloquear animação em full/backdrop, cache/key corretos, reutilizar preview) e adicionar teste de regressão que reproduza o atraso. Evitar nova rodada de otimização sem evidência.
+
+**Aceite:** relatório de medição com gargalo identificado + correção com evidência antes/depois em device; troca de faixa (gesto e botão) mostra capa em cache imediatamente e full em tempo aceitável; nenhuma regressão em lista/backdrop.
+
+---
+
+## P7 — Podcasts expandidos (único item médio aprovado)
+
+**Escopo:** portar do repo externo apenas os recursos de podcasts ainda ausentes no fork, adaptando à UI atual (`podcastpage.c`/`podcastcard.c`), sem UI V1 e sem outros itens médios (Jellyfin/Subsonic/WebDAV/SoundCloud/DLNA/etc.).
+
+**Estado local já existente:** `podcast.c/h`, `podcastrss`, `podcastsubs`, `podcastdl`, `podcastcache`, `podcaststate`, `podcastopml`, `podcastpage`, `podcastcard`; já há assinaturas, catálogo Podcast Index, trending, downloads/cache, OPML, marcação ouvido/não ouvido, velocidade, progresso/resume, filtros e reprodução. Fazer auditoria de paridade contra o externo antes de portar.
+
+**Referências externas:** `sonix-player/src/system/streaming/{podcastcatcher,podcastcatcherworker,podcastcatcher_internal,podcastbookmark,podcastplayed,podcastdl,podcastrss,podcastsubs}.{c,h}`, `src/gui/streaming/podcastpage.*`, `podcastsaved.*`.
+
+**Mudanças prováveis (confirmar gap):**
+- Bookmarks de episódios (vários pontos por episódio, nome, ir para bookmark no player) e estado ouvido/não ouvido/posição sincronizado entre catálogo, cartão e arquivo baixado.
+- Offline podcast catcher: assinatura/feed automático (`feeds.txt`/config) que baixa episódios novos para o cartão, com limite de armazenamento, retenção/remoção e política de dados/Wi-Fi; worker em baixo consumo/segundo plano.
+- Catálogo com fallback keyless (ex.: Apple directory) além/opcional ao Podcast Index; busca/tendências/região se faltar; importar/exportar OPML já existente deve permanecer compatível.
+- Integrar tudo na página/cartão de podcasts existentes (botões/menus/estados adaptados ao tema local), sem copiar layout externo. Textos novos nos 14 idiomas/mirror host.
+- Testes host: bookmarks round-trip, estado ouvido/resume, parser feed/catcher com limite/retenção, dedup de episódios, fallback de catálogo e regressões de OPML/download; compilar host/target e smoke visual.
+
+**Aceite:** recursos expandidos funcionam na UI atual sem regressão dos podcasts existentes; sem outros itens médios; sem deps novas.
+
+---
+
+## P8 — Investigação USB do HiBy no Chevrolet MyLink 2018 (somente pesquisa)
+
+**Objetivo:** descobrir se, e como, o HiBy (R1 e/ou R3 Pro II) pode conectar no USB do rádio Chevrolet MyLink 2018 para escutar música. **Não implementar firmware nesta rodada.** Entregar relatório de viabilidade com evidências, riscos e esforço.
+
+**Perguntas/protocolos a investigar:**
+1. **USB Mass Storage (UMS) gadget:** o SoC/porta USB do HiBy suporta papel de dispositivo (UDC/configfs) e expor o cartão SD/uma pasta de música como LUN somente leitura? O MyLink 2018 indexa USB UMS? Testar coerência FAT/cache e coexistência com o player local.
+2. **MTP/PTP:** confirmar se o MyLink aceita MTP ou PTP para música (PTP geralmente é foto; MTP pode não ser suportado). Viabilidade de gadget MTP/PTP no kernel atual.
+3. **Modo iPod/iAP sobre USB:** pesquisar como o MyLink reconhece iPod (iAP1/iAP2, USB audio + protocolo Apple), se exige chip de autenticação/acessório Apple e se é viável emular no HiBy; provável bloqueio por autenticação/driver proprietário — documentar evidência.
+4. **USB Audio Class (UAC) / USB DAC:** verificar se o MyLink funciona como host de áudio USB (recebe som de um DAC/fonte) ou só lê arquivos; se não, descartar. Verificar também modo USB atual do firmware HiBy (carga/ADC/modo stock).
+5. **Alternativas:** Bluetooth A2DP do HiBy para o MyLink (se o rádio tiver BT), AUX/entrada analógica, adaptador USB-C/3.5, ou leitor USB separado — comparar com custo/qualidade.
+
+**Passos mínimos:** inspecionar kernel/config do HiBy no repo/firmware (módulos gadget, UDC, configfs, script de init USB, USB PID/VID atual); consultar manual/especificações do MyLink 2018 e relatos de compatibilidade; se possível, teste passivo de enumeração/descritores no host ou no carro sem gravar firmware; registrar comandos/arquivos analisados. Nunca alterar partições/firmware nesta fase.
+
+**Aceite:** documento em `PLAN.md`/relatório (e `ISSUES.md` se virar issue) com matriz de protocolos × suporte do HiBy × suporte do MyLink, recomendações (ex.: UMS read-only, Bluetooth, ou “inviável”), bloqueios técnicos e próximo passo proposto.
 
 ---
 

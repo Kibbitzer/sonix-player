@@ -15,7 +15,6 @@
 
 typedef enum {
 	RAGEOS_FEATURE_VISUALIZER = 0,
-	RAGEOS_FEATURE_HOME_SCREEN,
 	RAGEOS_FEATURE_QUICK_SETTINGS,
 	RAGEOS_FEATURE_IPOD_MODE,
 	RAGEOS_FEATURE_MINI_PLAYER,
@@ -34,7 +33,7 @@ void rageos_feature_set(rageos_feature_t feature, bool enabled);
 // The config key used for `feature` under [rageos], or NULL for an invalid id.
 const char *rageos_feature_config_key(rageos_feature_t feature);
 
-// "Restaurar padrões Sonix OS": turns all five toggles off, saves, and returns
+// "Restaurar padrões Sonix OS": turns all four toggles off, saves, and returns
 // the player to the original Sonix OS behaviour.
 void rageos_restore_defaults(void);
 

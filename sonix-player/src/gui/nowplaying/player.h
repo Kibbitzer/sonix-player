@@ -34,6 +34,41 @@ void player_lyrics_reload(const char *path);
 bool player_queue_position(int *position, int *count);
 
 // ---------------------------------------------------------------------------
+// Player UI rules kept pure so the host harness can check them.
+// ---------------------------------------------------------------------------
+
+// Alternative layout cover corner radius: about 12 px at 480 px wide, scaled
+// proportionally for the 320 px panel. Zero outside that layout.
+#define PLAYER_ALT_COVER_RADIUS 12
+static inline int player_alt_cover_radius(int cover_width) {
+	if (cover_width <= 0) {
+		return 0;
+	}
+	int r = (PLAYER_ALT_COVER_RADIUS * cover_width + 240) / 480;
+	return r > 0 ? r : 1;
+}
+
+// Alternative layout + lyrics page: hide the cover art and its overlays and
+// leave the full-screen backdrop behind the words.
+static inline bool player_alt_lyrics_hide(bool alt_layout, int lyrics_progress) {
+	return alt_layout && lyrics_progress > 0;
+}
+
+// Queue button: Standard arrangement (including Metro dress), and only where a
+// queue applies -- no live stream and no audiobook (its overflow is chapters).
+#define PLAYER_QUEUE_BTN_SIZE 56
+#define PLAYER_QUEUE_BTN_GAP 8
+static inline bool player_queue_btn_visible(bool standard_layout, bool live, bool audiobook) {
+	return standard_layout && !live && !audiobook;
+}
+
+// Right inset for the queue button: shifted left of the lyrics button while
+// the lyrics page is up so they sit side by side without overlapping.
+static inline int player_queue_btn_inset(int padding, bool lyrics_shown) {
+	return padding + (lyrics_shown ? PLAYER_QUEUE_BTN_SIZE + PLAYER_QUEUE_BTN_GAP : 0);
+}
+
+// ---------------------------------------------------------------------------
 // The four arrangements of the now-playing page
 //
 // Standard is the one this player has always had. Waveform moves the title and

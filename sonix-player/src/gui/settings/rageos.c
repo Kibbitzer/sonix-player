@@ -15,7 +15,6 @@ lv_obj_t *rageos_screen;
 
 static const char *const feature_keys[RAGEOS_FEATURE_COUNT] = {
 	[RAGEOS_FEATURE_VISUALIZER] = "visualizer",
-	[RAGEOS_FEATURE_HOME_SCREEN] = "home_screen",
 	[RAGEOS_FEATURE_QUICK_SETTINGS] = "quick_settings",
 	[RAGEOS_FEATURE_IPOD_MODE] = "ipod_mode",
 	[RAGEOS_FEATURE_MINI_PLAYER] = "mini_player",
@@ -23,7 +22,6 @@ static const char *const feature_keys[RAGEOS_FEATURE_COUNT] = {
 
 static const char *const feature_labels[RAGEOS_FEATURE_COUNT] = {
 	[RAGEOS_FEATURE_VISUALIZER] = "rageos_visualizer",
-	[RAGEOS_FEATURE_HOME_SCREEN] = "rageos_home_screen",
 	[RAGEOS_FEATURE_QUICK_SETTINGS] = "rageos_quick_settings",
 	[RAGEOS_FEATURE_IPOD_MODE] = "rageos_ipod_mode",
 	[RAGEOS_FEATURE_MINI_PLAYER] = "rageos_mini_player",
@@ -59,6 +57,9 @@ void rageos_restore_defaults(void) {
 	for (int i = 0; i < RAGEOS_FEATURE_COUNT; i++) {
 		config_set_bool(RAGEOS_CONFIG_SECTION, feature_keys[i], false);
 	}
+	// Legacy home-screen selector from the old Rage-os home; the Metro home is
+	// the only home now, so retire the stored key as well.
+	config_set_bool(RAGEOS_CONFIG_SECTION, "home_screen", false);
 	config_save();
 }
 

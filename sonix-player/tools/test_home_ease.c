@@ -128,8 +128,7 @@ static void fill_entries(grid_entry_t *entries, int count) {
 	static const char *labels[6] = {"music", "streaming", "wireless", "audiobooks", "settings", "more"};
 	for (int i = 0; i < count; i++) {
 		dummy_targets[i] = lv_obj_create(NULL);
-		entries[i] = (grid_entry_t){labels[i % 6], &icon_menu_music, &dummy_targets[i], NULL, false, false, NULL,
-									 NULL};
+		entries[i] = (grid_entry_t){labels[i % 6], &icon_menu_music, &dummy_targets[i], NULL, false, false, NULL};
 	}
 }
 
@@ -483,7 +482,6 @@ int main(void) {
 	config_set_bool("ui", "text_menu", false);
 	config_set_bool("ui", "animations", true);
 	config_set_bool("rageos", "mini_player", true);
-	config_set_bool("rageos", "home_screen", false);
 	config_save();
 
 	lv_init();

@@ -34,6 +34,10 @@ uint16_t *display_capture_frame(int *out_w, int *out_h) {
 }
 void display_wake_begin(lv_display_t *disp) { (void)disp; }
 void display_wake_end(lv_display_t *disp) { (void)disp; }
+bool display_set_visualiser_presentation(bool on) {
+	(void)on;
+	return false;
+}
 
 static int failures;
 static int checks;

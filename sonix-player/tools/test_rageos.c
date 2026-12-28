@@ -1,6 +1,6 @@
-// Host harness for PLAN.md Rev52 Onda 0 (52.2-52.4): five persisted Rage-os
-// feature toggles, defaults off, independent config reload, restore Sonix OS
-// defaults and the settings-page switch/action callbacks.
+// Host harness for PLAN.md Rev52 Onda 0 (52.2-52.4) and P3: four persisted
+// Rage-os feature toggles, defaults off, legacy home_screen ignored, independent
+// config reload, restore Sonix OS defaults and the settings-page callbacks.
 //
 // Includes rageos.c so the UI object pointers can be driven directly; links the
 // rest of the host objects with rageos.o and main.o left out.
@@ -109,15 +109,20 @@ int main(void) {
 	}
 	CHECK(config_init(TEST_CONFIG), "config_init failed");
 
-	// Defaults: all five off, stable keys and invalid ids harmless.
+	// Defaults: all four off, stable keys, legacy home_screen absent and invalid ids harmless.
 	check_all(false, "defaults");
 	const char *expected_keys[RAGEOS_FEATURE_COUNT] = {
-		"visualizer", "home_screen", "quick_settings", "ipod_mode", "mini_player",
+		"visualizer", "quick_settings", "ipod_mode", "mini_player",
 	};
 	for (int i = 0; i < RAGEOS_FEATURE_COUNT; i++) {
 		const char *key = rageos_feature_config_key((rageos_feature_t)i);
 		CHECK(key && strcmp(key, expected_keys[i]) == 0, "feature %d key %s", i, key ? key : "(null)");
+		CHECK(key && strcmp(key, "home_screen") != 0, "legacy home_screen still a feature key");
+		CHECK(feature_keys[i] && strcmp(feature_keys[i], "home_screen") != 0, "home_screen still in toggle list");
+		CHECK(feature_labels[i] && strcmp(feature_labels[i], "rageos_home_screen") != 0,
+			  "home screen still has a toggle label");
 	}
+	CHECK(RAGEOS_FEATURE_COUNT == 4, "feature count %d, expected 4", (int)RAGEOS_FEATURE_COUNT);
 	CHECK(rageos_feature_config_key(RAGEOS_FEATURE_COUNT) == NULL, "invalid feature key not NULL");
 	rageos_feature_set(RAGEOS_FEATURE_COUNT, true);
 	CHECK(!rageos_feature_get(RAGEOS_FEATURE_COUNT), "invalid feature get not false");
@@ -162,9 +167,22 @@ int main(void) {
 			  "feature %d wrong after independent off", i);
 	}
 
-	// Restore defaults: memory, disk reload and explicit zero values.
+	// Restore defaults: memory, disk reload, explicit zero values and legacy key retire.
+	// Legacy [rageos] home_screen from the old Rage-os home is ignored.
+	{
+		FILE *legacy = fopen(TEST_CONFIG, "w");
+		if (legacy) {
+			fputs("[rageos]\nhome_screen=1\n", legacy);
+			fclose(legacy);
+		}
+	}
+	reload_config();
+	check_all(false, "legacy home_screen ignored");
+	CHECK(config_get_bool("rageos", "home_screen", false), "legacy key not seeded");
+
 	rageos_restore_defaults();
 	check_all(false, "restore memory");
+	CHECK(!config_get_bool("rageos", "home_screen", true), "restore did not retire legacy home_screen");
 	reload_config();
 	check_all(false, "restore reload");
 	for (int i = 0; i < RAGEOS_FEATURE_COUNT; i++) {
@@ -203,7 +221,7 @@ int main(void) {
 	}
 	reload_config();
 	CHECK(rageos_feature_get(RAGEOS_FEATURE_VISUALIZER), "UI toggle not persisted");
-	CHECK(!rageos_feature_get(RAGEOS_FEATURE_HOME_SCREEN), "UI toggle leaked");
+	CHECK(!rageos_feature_get(RAGEOS_FEATURE_QUICK_SETTINGS), "UI toggle leaked");
 
 	// Tap it off again.
 	lv_obj_send_event(feature_switch[RAGEOS_FEATURE_VISUALIZER], LV_EVENT_CLICKED, NULL);
@@ -213,7 +231,7 @@ int main(void) {
 	CHECK(!rageos_feature_get(RAGEOS_FEATURE_VISUALIZER), "UI off not persisted");
 
 	// Enable several independently through the UI.
-	const rageos_feature_t picked[] = {RAGEOS_FEATURE_HOME_SCREEN, RAGEOS_FEATURE_IPOD_MODE,
+	const rageos_feature_t picked[] = {RAGEOS_FEATURE_QUICK_SETTINGS, RAGEOS_FEATURE_IPOD_MODE,
 										RAGEOS_FEATURE_MINI_PLAYER};
 	for (size_t i = 0; i < sizeof(picked) / sizeof(picked[0]); i++) {
 		lv_obj_send_event(feature_switch[picked[i]], LV_EVENT_CLICKED, NULL);
@@ -235,7 +253,7 @@ int main(void) {
 		CHECK(rageos_feature_get((rageos_feature_t)i) == on, "UI multi-toggle feature %d not persisted", i);
 	}
 
-	// Restore action: clears config and repaints all five switches.
+	// Restore action: clears config and repaints all four switches.
 	lv_obj_send_event(restore_row, LV_EVENT_CLICKED, NULL);
 	check_all(false, "restore action memory");
 	check_switches(false, "restore action switches");

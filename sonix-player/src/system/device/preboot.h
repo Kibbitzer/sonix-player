@@ -2,6 +2,7 @@
 #define PREBOOT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Pre-boot selector between Sonix OS and Rockbox. Shown only when the card
@@ -48,6 +49,13 @@ preboot_choice_t preboot_state_timeout_choice(const preboot_state_t *state);
 int preboot_touch_choice(int y, int height);
 void preboot_touch_axis_range(int size, bool declared, int lo, int hi, int *out_min, int *out_max);
 bool preboot_input_is_key_device(const char *name);
+
+// Rockbox launch path helpers (host-testable): the source binary inside the
+// card's .rockbox and the /tmp copy it is normally staged at; and the
+// LD_LIBRARY_PATH entry pointing at the card's .rockbox libraries.
+bool preboot_launch_binary_paths(const char *sd_root, const char *name, char *src, size_t src_size, char *dst,
+								 size_t dst_size);
+bool preboot_launch_ld_path(const char *sd_root, char *out, size_t size);
 
 // Target entry point. No-op on the host build; on the device shows the menu
 // when Rockbox is present and may replace this process with Rockbox.

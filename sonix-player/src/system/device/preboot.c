@@ -140,6 +140,24 @@ bool preboot_input_is_key_device(const char *name) {
 	return name && (strcmp(name, "md-gpio-keys") == 0 || strcmp(name, "jz adc keyboard") == 0);
 }
 
+bool preboot_launch_binary_paths(const char *sd_root, const char *name, char *src, size_t src_size, char *dst,
+								 size_t dst_size) {
+	if (!sd_root || !sd_root[0] || !name || !name[0] || !src || !dst || src_size == 0 || dst_size == 0) {
+		return false;
+	}
+	int ns = snprintf(src, src_size, "%s/.rockbox/%s", sd_root, name);
+	int nd = snprintf(dst, dst_size, "/tmp/%s", name);
+	return ns > 0 && (size_t)ns < src_size && nd > 0 && (size_t)nd < dst_size;
+}
+
+bool preboot_launch_ld_path(const char *sd_root, char *out, size_t size) {
+	if (!sd_root || !sd_root[0] || !out || size == 0) {
+		return false;
+	}
+	int n = snprintf(out, size, "LD_LIBRARY_PATH=%s/.rockbox", sd_root);
+	return n > 0 && (size_t)n < size;
+}
+
 static bool preboot_bits_get(const unsigned long *bits, int bit) {
 	return (bits[bit / (8 * (int)sizeof(long))] >> (bit % (8 * (int)sizeof(long)))) & 1UL;
 }
@@ -899,15 +917,23 @@ static preboot_choice_t menu_run(void) {
 static bool copy_file(const char *src, const char *dst) {
 	int in = open(src, O_RDONLY | O_CLOEXEC);
 	if (in < 0) {
+		fprintf(stderr, "preboot: open %s failed: %s\n", src, strerror(errno));
 		return false;
 	}
 	struct stat st;
-	if (fstat(in, &st) != 0 || !S_ISREG(st.st_mode)) {
+	if (fstat(in, &st) != 0) {
+		fprintf(stderr, "preboot: stat %s failed: %s\n", src, strerror(errno));
+		close(in);
+		return false;
+	}
+	if (!S_ISREG(st.st_mode)) {
+		fprintf(stderr, "preboot: %s is not a regular file\n", src);
 		close(in);
 		return false;
 	}
 	int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
 	if (out < 0) {
+		fprintf(stderr, "preboot: create %s failed: %s\n", dst, strerror(errno));
 		close(in);
 		return false;
 	}
@@ -919,6 +945,7 @@ static bool copy_file(const char *src, const char *dst) {
 			if (errno == EINTR) {
 				continue;
 			}
+			fprintf(stderr, "preboot: read %s failed: %s\n", src, strerror(errno));
 			ok = false;
 			break;
 		}
@@ -932,6 +959,7 @@ static bool copy_file(const char *src, const char *dst) {
 				if (errno == EINTR) {
 					continue;
 				}
+				fprintf(stderr, "preboot: write %s failed: %s\n", dst, strerror(errno));
 				ok = false;
 				break;
 			}
@@ -943,12 +971,15 @@ static bool copy_file(const char *src, const char *dst) {
 		}
 	}
 	if (ok && fchmod(out, 0755) != 0) {
+		fprintf(stderr, "preboot: chmod %s failed: %s\n", dst, strerror(errno));
 		ok = false;
 	}
 	if (ok && fsync(out) != 0) {
+		fprintf(stderr, "preboot: sync %s failed: %s\n", dst, strerror(errno));
 		ok = false;
 	}
 	if (close(out) != 0) {
+		fprintf(stderr, "preboot: close %s failed: %s\n", dst, strerror(errno));
 		ok = false;
 	}
 	close(in);
@@ -958,39 +989,91 @@ static bool copy_file(const char *src, const char *dst) {
 	return ok;
 }
 
+// Copies environ and replaces any LD_LIBRARY_PATH with the card's .rockbox
+// libraries. A minimal envp with only LD_LIBRARY_PATH breaks binaries that
+// expect PATH or the rest of the firmware environment.
+static char **launch_env_build(const char *ld_path) {
+	extern char **environ;
+	static char *envp[256];
+	int n = 0;
+	for (char **e = environ; e && *e && n < 254; e++) {
+		if (strncmp(*e, "LD_LIBRARY_PATH=", 16) == 0) {
+			continue;
+		}
+		envp[n++] = *e;
+	}
+	envp[n++] = (char *)ld_path;
+	envp[n] = NULL;
+	return envp;
+}
+
+static void bt_suspend_once(void) {
+	static bool done;
+	if (done) {
+		return;
+	}
+	done = true;
+	if (access("/usr/bin/bt_suspend", X_OK) == 0) {
+		int rc = system("/usr/bin/bt_suspend >/dev/null 2>&1");
+		(void)rc;
+	}
+}
+
+// Tries one execve and returns errno on failure (execve does not return on
+// success). Logs the path and reason; never falls through silently.
+static int exec_rockbox(const char *path, char **envp) {
+	char *const argv[] = {(char *)path, NULL};
+	fprintf(stderr, "preboot: exec %s\n", path);
+	execve(path, argv, envp);
+	int err = errno;
+	fprintf(stderr, "preboot: exec %s failed: %s\n", path, strerror(err));
+	return err;
+}
+
 static bool launch_rockbox(const char *sd_root) {
 	static const char *const names[] = {"rockbox.r1", "rockbox.r3proii"};
 	char src[PATH_MAX];
 	char dst[PATH_MAX];
 	char ld_path[PATH_MAX + 32];
-
-	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-		int ns = snprintf(src, sizeof(src), "%s/.rockbox/%s", sd_root, names[i]);
-		int nd = snprintf(dst, sizeof(dst), "/tmp/%s", names[i]);
-		int nl = snprintf(ld_path, sizeof(ld_path), "LD_LIBRARY_PATH=%s/.rockbox", sd_root);
-		if (ns <= 0 || (size_t)ns >= sizeof(src) || nd <= 0 || (size_t)nd >= sizeof(dst) || nl <= 0 ||
-			(size_t)nl >= sizeof(ld_path)) {
-			continue;
-		}
-		if (access(src, R_OK) != 0 || !copy_file(src, dst)) {
-			continue;
-		}
-		if (access("/usr/bin/bt_suspend", X_OK) == 0) {
-			int rc = system("/usr/bin/bt_suspend >/dev/null 2>&1");
-			(void)rc;
-		}
-		// The audio thread/device is not initialised yet (main.c starts it after
-		// preboot_run_if_wanted()), and menu_run() has already closed the
-		// framebuffer, key and touch descriptors, so hand over clean.
-		fprintf(stderr, "preboot: launching Rockbox (%s)\n", dst);
-		char *const argv[] = {dst, NULL};
-		char *const envp[] = {ld_path, NULL};
-		execve(dst, argv, envp);
-		fprintf(stderr, "preboot: Rockbox exec failed: %s\n", strerror(errno));
-		unlink(dst);
+	if (!preboot_launch_ld_path(sd_root, ld_path, sizeof(ld_path))) {
+		fprintf(stderr, "preboot: invalid SD root for Rockbox launch: %s\n", sd_root ? sd_root : "(null)");
 		return false;
 	}
-	fprintf(stderr, "preboot: .rockbox has no rockbox.r1, starting Sonix OS\n");
+	char **envp = launch_env_build(ld_path);
+	bool found = false;
+
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (!preboot_launch_binary_paths(sd_root, names[i], src, sizeof(src), dst, sizeof(dst))) {
+			fprintf(stderr, "preboot: bad Rockbox paths for %s\n", names[i]);
+			continue;
+		}
+		if (access(src, R_OK) != 0) {
+			fprintf(stderr, "preboot: missing %s: %s\n", src, strerror(errno));
+			continue;
+		}
+		found = true;
+		// Normal path: stage on /tmp (usually executable tmpfs) with the
+		// libraries loaded from the card's .rockbox. If /tmp is noexec or the
+		// copy fails, try the card binary directly -- both failures are logged
+		// with the real errno instead of falling back silently.
+		bool copied = copy_file(src, dst);
+		if (copied) {
+			bt_suspend_once();
+			int err = exec_rockbox(dst, envp);
+			unlink(dst);
+			if (err == EACCES) {
+				fprintf(stderr, "preboot: /tmp may be mounted noexec; trying direct launch from card\n");
+			}
+		} else {
+			fprintf(stderr, "preboot: staging %s failed; trying direct launch from card\n", src);
+		}
+		bt_suspend_once();
+		exec_rockbox(src, envp);
+		// Only reached when execve failed; continue to the next model name.
+	}
+	if (!found) {
+		fprintf(stderr, "preboot: .rockbox has no rockbox.r1 or rockbox.r3proii in %s\n", sd_root);
+	}
 	return false;
 }
 

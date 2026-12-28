@@ -53,6 +53,10 @@ uint16_t *display_capture_frame(int *out_w, int *out_h) {
 }
 void display_wake_begin(void *disp) { (void)disp; }
 void display_wake_end(void *disp) { (void)disp; }
+bool display_set_visualiser_presentation(bool on) {
+	(void)on;
+	return false;
+}
 
 #define GATE_ROOT "/tmp/opencode/ytmdl-gate"
 #define GATE_CONFIG GATE_ROOT "/device_config.ini"

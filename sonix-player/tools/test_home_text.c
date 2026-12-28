@@ -21,7 +21,6 @@
 #include "src/gui/shell/gridpage.c"
 #include "src/gui/shell/main_menu.h"
 #include "src/gui/shell/motion.h"
-#include "src/gui/shell/rageos_ui.h"
 #include "src/gui/shell/theme.h"
 #include "src/gui/settings/settings.h"
 #include "src/gui/settings/rageos.h"
@@ -515,95 +514,56 @@ static void run_simple_dark_scene(int w, int h) {
 	home_carousel_timer = NULL;
 }
 
-static void run_home_screen_scene(int w, int h, const char *tiles, const lv_image_dsc_t *const *expected,
-								  const char *label) {
-	gridpage_set_text_menu(false);
-	theme_set_mode(THEME_MODE_DARK);
-	config_set_bool("rageos", "home_screen", true);
-	config_set("home", "tiles", tiles ? tiles : "");
-	config_save();
-
-	uint8_t *fb = NULL;
-	lv_display_t *disp = new_display(w, h, &fb);
-	(void)disp;
-
-	main_menu_screen = lv_obj_create(NULL);
-	gui_config_t cfg = {
-		.screen_width = (uint32_t)w, .screen_height = (uint32_t)h, .top_bar_height = 44, .padding = 15,
-		.sd_root_path = TEST_ROOT};
-	lv_screen_load(main_menu_screen);
-	main_menu_init(&cfg);
-	lv_obj_update_layout(main_menu_screen);
-
+// P3: Metro is the only home. Clean and legacy configs alike keep the fixed
+// six-tile Metro order and normal card geometry; legacy [rageos] home_screen
+// and [home] tiles cannot bring back the Rage-os cards, and the remaining
+// Rage-os toggles do not break the Metro home under a Metro theme.
+static void check_metro_home(int w, int h, const gui_config_t *cfg, const lv_image_dsc_t *const *expected,
+							 const char *label) {
 	lv_obj_t *grid = main_menu_grid_now();
-	CHECK(grid != NULL && gui_obj_alive(grid), "%dx%d home %s grid missing", w, h, label);
-	if (grid) {
-		CHECK(lv_obj_get_child_count(grid) == 6, "%dx%d home %s tile count %u", w, h, label,
-			  (unsigned)lv_obj_get_child_count(grid));
-		CHECK(lv_color_eq(lv_obj_get_style_bg_color(main_menu_screen, LV_PART_MAIN), RAGEOS_COLOR_BG),
-			  "%dx%d home %s page not pure black", w, h, label);
-		int expect_h = w >= 480 && h >= 800 ? RAGEOS_TILE_H_R1 : w >= 480 && h >= 720 ? RAGEOS_TILE_H_R3 : -1;
-		for (uint32_t i = 0; i < 6; i++) {
-			lv_obj_t *tile = lv_obj_get_child(grid, (int32_t)i);
-			lv_obj_t *img = tile_icon(tile);
-			CHECK(img && lv_image_get_src(img) == expected[i], "%dx%d home %s tile %u order wrong", w, h, label,
-				  (unsigned)i);
-			CHECK(lv_obj_get_style_radius(tile, LV_PART_MAIN) == RAGEOS_TILE_RADIUS,
-				  "%dx%d home %s tile %u radius %d", w, h, label, (unsigned)i,
-				  (int)lv_obj_get_style_radius(tile, LV_PART_MAIN));
-			CHECK(lv_color_eq(lv_obj_get_style_bg_color(tile, LV_PART_MAIN), RAGEOS_COLOR_CARD),
-				  "%dx%d home %s tile %u card colour wrong", w, h, label, (unsigned)i);
-			CHECK(lv_obj_get_child_count(tile) == 3, "%dx%d home %s tile %u missing subtitle (%u children)", w, h,
-				  label, (unsigned)i, (unsigned)lv_obj_get_child_count(tile));
-			if (expect_h > 0) {
-				CHECK(lv_obj_get_height(tile) == expect_h, "%dx%d home %s tile %u height %d != %d", w, h, label,
-					  (unsigned)i, (int)lv_obj_get_height(tile), expect_h);
-			}
-			lv_area_t a;
-			lv_obj_get_coords(tile, &a);
-			CHECK(a.x1 >= RAGEOS_HOME_PAD && a.y1 >= 44 + RAGEOS_HOME_PAD,
-				  "%dx%d home %s tile %u outside card grid (%d,%d)", w, h, label, (unsigned)i, (int)a.x1, (int)a.y1);
-		}
-		CHECK(lv_obj_get_style_pad_left(grid, LV_PART_MAIN) == RAGEOS_HOME_PAD &&
-				  lv_obj_get_style_pad_column(grid, LV_PART_MAIN) == RAGEOS_HOME_GAP,
-			  "%dx%d home %s grid padding/gap wrong", w, h, label);
-	}
-
-	lv_obj_t *blank = lv_obj_create(NULL);
-	lv_screen_load(blank);
-	lv_obj_delete(main_menu_screen);
-	main_menu_screen = NULL;
-	lv_display_delete(disp);
-	free(fb);
-	tile_grid_count = 0;
-	home_carousel_timer = NULL;
-
-	config_set_bool("rageos", "home_screen", false);
-	config_set("home", "tiles", "");
-	config_save();
-}
-
-static void check_home_order(int w, int h, lv_obj_t *grid, const lv_image_dsc_t *const *expected, const char *label) {
 	CHECK(grid != NULL && gui_obj_alive(grid), "%dx%d home %s grid missing", w, h, label);
 	if (!grid) {
 		return;
 	}
 	CHECK(lv_obj_get_child_count(grid) == 6, "%dx%d home %s tile count %u", w, h, label,
 		  (unsigned)lv_obj_get_child_count(grid));
+	CHECK(lv_obj_get_style_pad_left(grid, LV_PART_MAIN) == cfg->padding &&
+			  lv_obj_get_style_pad_right(grid, LV_PART_MAIN) == cfg->padding,
+		  "%dx%d home %s grid padding %d/%d, expected %d", w, h, label,
+		  (int)lv_obj_get_style_pad_left(grid, LV_PART_MAIN), (int)lv_obj_get_style_pad_right(grid, LV_PART_MAIN),
+		  (int)cfg->padding);
+	CHECK(lv_obj_get_style_pad_column(grid, LV_PART_MAIN) == GRID_GAP, "%dx%d home %s column gap %d", w, h, label,
+		  (int)lv_obj_get_style_pad_column(grid, LV_PART_MAIN));
+	int usable_h = (h - (int)cfg->top_bar_height) - 2 * (int)cfg->padding;
+	int expect_h = (usable_h - 2 * GRID_GAP) / 3;
+	int expect_radius = theme_is_metro() ? 0 : TILE_RADIUS;
+	lv_color_t rage_card = lv_color_make(16, 16, 33);
 	for (uint32_t i = 0; i < 6; i++) {
 		lv_obj_t *tile = lv_obj_get_child(grid, (int32_t)i);
 		lv_obj_t *img = tile_icon(tile);
 		CHECK(img && lv_image_get_src(img) == expected[i], "%dx%d home %s tile %u order wrong", w, h, label,
 			  (unsigned)i);
+		CHECK(lv_obj_get_child_count(tile) == 2, "%dx%d home %s tile %u has an extra card subtitle (%u children)",
+			  w, h, label, (unsigned)i, (unsigned)lv_obj_get_child_count(tile));
+		CHECK(lv_obj_get_style_radius(tile, LV_PART_MAIN) == expect_radius,
+			  "%dx%d home %s tile %u radius %d, expected %d", w, h, label, (unsigned)i,
+			  (int)lv_obj_get_style_radius(tile, LV_PART_MAIN), expect_radius);
+		CHECK(!lv_color_eq(lv_obj_get_style_bg_color(tile, LV_PART_MAIN), rage_card),
+			  "%dx%d home %s tile %u wears the Rage-os card colour", w, h, label, (unsigned)i);
+		CHECK(lv_obj_get_height(tile) == expect_h, "%dx%d home %s tile %u height %d != %d", w, h, label,
+			  (unsigned)i, (int)lv_obj_get_height(tile), expect_h);
 	}
 }
 
-static void run_home_refresh_scene(int w, int h) {
-	gridpage_set_text_menu(false);
-	theme_set_mode(THEME_MODE_DARK);
-	config_set_bool("rageos", "home_screen", false);
-	config_set("home", "tiles", "");
-	config_save();
+static void run_home_regression_scene(int w, int h, const char *config_text, int theme,
+									  const lv_image_dsc_t *const *expected, const char *label) {
+	FILE *f = fopen(TEST_CONFIG, "w");
+	if (f) {
+		fputs(config_text, f);
+		fclose(f);
+	}
+	CHECK(config_init(TEST_CONFIG), "config_init failed for %s", label);
+	theme_set_mode(theme);
 
 	uint8_t *fb = NULL;
 	lv_display_t *disp = new_display(w, h, &fb);
@@ -615,24 +575,7 @@ static void run_home_refresh_scene(int w, int h) {
 	lv_screen_load(main_menu_screen);
 	main_menu_init(&cfg);
 	lv_obj_update_layout(main_menu_screen);
-
-	static const lv_image_dsc_t *const base_order[6] = {
-		&icon_menu_metro_music, &icon_menu_metro_streaming, &icon_menu_metro_wireless,
-		&icon_menu_metro_audiobooks, &icon_menu_metro_more, &icon_menu_metro_settings,
-	};
-	static const lv_image_dsc_t *const rage_order[6] = {
-		&icon_menu_metro_music, &icon_menu_metro_streaming, &icon_menu_metro_wireless,
-		&icon_menu_metro_audiobooks, &icon_menu_metro_settings, &icon_menu_metro_more,
-	};
-	check_home_order(w, h, main_menu_grid_now(), base_order, "base");
-	rageos_feature_set(RAGEOS_FEATURE_HOME_SCREEN, true);
-	main_menu_refresh();
-	lv_obj_update_layout(main_menu_screen);
-	check_home_order(w, h, main_menu_grid_now(), rage_order, "toggle-on");
-	rageos_feature_set(RAGEOS_FEATURE_HOME_SCREEN, false);
-	main_menu_refresh();
-	lv_obj_update_layout(main_menu_screen);
-	check_home_order(w, h, main_menu_grid_now(), base_order, "toggle-off");
+	check_metro_home(w, h, &cfg, expected, label);
 
 	lv_obj_t *blank = lv_obj_create(NULL);
 	lv_screen_load(blank);
@@ -642,10 +585,12 @@ static void run_home_refresh_scene(int w, int h) {
 	free(fb);
 	tile_grid_count = 0;
 	home_carousel_timer = NULL;
-	config_set_bool("rageos", "home_screen", false);
-	config_set("home", "tiles", "");
-	config_save();
 }
+
+static const lv_image_dsc_t *const metro_home_order[6] = {
+	&icon_menu_metro_music, &icon_menu_metro_streaming, &icon_menu_metro_wireless,
+	&icon_menu_metro_audiobooks, &icon_menu_metro_more, &icon_menu_metro_settings,
+};
 
 int main(void) {
 	mkdir(TEST_ROOT, 0755);
@@ -672,25 +617,26 @@ int main(void) {
 	run_simple_dark_scene(480, 800);
 	run_simple_dark_scene(320, 640);
 
-	// Rage-os Home screen toggle: Settings before More by default, and the
-	// optional [home] tiles list reorders the six built-in tiles (unknown or
-	// missing names left out/appended in the default order).
-	static const lv_image_dsc_t *const rage_default[6] = {
-		&icon_menu_metro_music, &icon_menu_metro_streaming, &icon_menu_metro_wireless,
-		&icon_menu_metro_audiobooks, &icon_menu_metro_settings, &icon_menu_metro_more,
-	};
-	static const lv_image_dsc_t *const rage_custom[6] = {
-		&icon_menu_metro_settings, &icon_menu_metro_music, &icon_menu_metro_wireless,
-		&icon_menu_metro_audiobooks, &icon_menu_metro_more, &icon_menu_metro_streaming,
-	};
-	run_home_screen_scene(480, 800, NULL, rage_default, "default");
-	run_home_screen_scene(320, 640, NULL, rage_default, "default");
-	run_home_screen_scene(480, 800, "settings,music,networks,audiobooks,more,streaming,bogus,music",
-						  rage_custom, "custom");
-	run_home_screen_scene(320, 640, "settings,music,networks,audiobooks,more,streaming,bogus,music",
-						  rage_custom, "custom");
-	run_home_refresh_scene(480, 800);
-	run_home_refresh_scene(320, 640);
+	// P3: clean config keeps the Metro home fixed order at both panel sizes.
+	static const char clean[] = "[ui]\ntext_menu=0\nanimations=1\nicon_theme=1\n";
+	run_home_regression_scene(480, 800, clean, THEME_MODE_DARK, metro_home_order, "clean");
+	run_home_regression_scene(320, 640, clean, THEME_MODE_DARK, metro_home_order, "clean");
+	// Legacy [rageos] home_screen and [home] tiles are ignored.
+	static const char legacy[] = "[rageos]\nhome_screen=1\n"
+								 "[home]\ntiles=settings,music,networks,audiobooks,more,streaming,bogus,music\n"
+								 "[ui]\ntext_menu=0\nanimations=1\nicon_theme=1\n";
+	run_home_regression_scene(480, 800, legacy, THEME_MODE_DARK, metro_home_order, "legacy");
+	run_home_regression_scene(320, 640, legacy, THEME_MODE_DARK, metro_home_order, "legacy");
+	// Metro theme with legacy home_screen and every remaining Rage-os toggle
+	// still shows the intact Metro home.
+	static const char metro_toggles[] = "[rageos]\nhome_screen=1\nvisualizer=1\nquick_settings=1\n"
+										"ipod_mode=1\nmini_player=1\n"
+										"[home]\ntiles=settings,music,networks,audiobooks,more,streaming\n"
+										"[ui]\ntext_menu=0\nanimations=1\nicon_theme=1\n";
+	run_home_regression_scene(480, 800, metro_toggles, THEME_MODE_METRO, metro_home_order, "metro-toggles");
+	run_home_regression_scene(320, 640, metro_toggles, THEME_MODE_METRO, metro_home_order, "metro-toggles");
+	// Legacy home_screen key absent from the Rage-os toggle list.
+	CHECK(RAGEOS_FEATURE_COUNT == 4, "Rage-os feature count %d, expected 4", (int)RAGEOS_FEATURE_COUNT);
 
 	remove(TEST_CONFIG);
 	printf("%d checks, %d failure(s)\n", checks, failures);
