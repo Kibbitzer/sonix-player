@@ -279,7 +279,7 @@ TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=buil
 			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
-.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytm-albums test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio test-rageos test-preboot test-player-ui test-medialist-window test-cover-warmup test-coverloader test-flow-sleeves
+.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytmdl-queue test-ytm-albums test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio test-rageos test-preboot test-player-ui test-medialist-window test-cover-warmup test-coverloader test-flow-sleeves
 
 all: host compile_commands.json
 
@@ -363,6 +363,20 @@ $(YTMDL_MENU_TEST): build_host/test_ytmdl_menu.o \
 	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
 
 build_host/test_ytmdl_menu.o: tools/test_ytmdl_menu.c src/system/streaming/ytmdl.h \
+		src/system/streaming/ytm.h src/system/streaming/ytmcache.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# P4 YTMDL job queue snapshot and cancel/remove/retry/clear operations.
+YTMDL_QUEUE_TEST = build_host/test_ytmdl_queue
+test-ytmdl-queue: $(YTMDL_QUEUE_TEST)
+	./$(YTMDL_QUEUE_TEST)
+
+$(YTMDL_QUEUE_TEST): build_host/test_ytmdl_queue.o \
+		$(filter-out build_host/main.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_ytmdl_queue.o: tools/test_ytmdl_queue.c src/system/streaming/ytmdl.h \
 		src/system/streaming/ytm.h src/system/streaming/ytmcache.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@

@@ -121,6 +121,16 @@ static bool worker_started;
 // cares about any more and is discarded.
 static unsigned job_serial;
 
+// Current list job, set when a list result is committed; the download queue
+// and album action need the same record.
+static job_t inflight_job;
+static bool inflight_valid;
+static bool inflight_is_back; // going back consumes a step instead of adding one
+
+static void album_dl_refresh(void);
+static void dlq_refresh(void);
+static void album_dl_cb(lv_event_t *e);
+
 // What came back. Only the worker writes here, and only while the GUI is not
 // reading (it reads inside the async, which runs after the worker is done).
 static ytm_track_t result_tracks[YTM_MAX_HELD];
@@ -237,11 +247,20 @@ static lv_obj_t *list_container;
 static lv_obj_t *list_title;
 static lv_obj_t *list_empty;
 static lv_obj_t *dl_status;
+static lv_obj_t *album_dl_row;
+static lv_obj_t *album_dl_value;
+static char album_view_id[YTM_ID_MAX];
+static char album_view_title[YTM_TITLE_MAX];
+static char album_view_artist[YTM_NAME_MAX];
+static char album_view_cover[YTM_COVER_MAX];
+static int album_view_track_count;
 static ytmdl_state_t dl_last_state = YTMDL_IDLE;
 static int dl_hold;
 
 static void dl_poll_cb(lv_timer_t *timer) {
 	(void)timer;
+	album_dl_refresh();
+	dlq_refresh();
 	if (!dl_status) {
 		return;
 	}
@@ -525,7 +544,14 @@ static void do_album_download(void *user) {
 	if (menu_index < 0 || menu_index >= result_count) {
 		return;
 	}
-	ytmdl_enqueue_album(result_albums[menu_index].id_text);
+	const ytm_album_t *a = &result_albums[menu_index];
+	if (ytmdl_album_pending(a->id_text)) {
+		toast_busy_dismissable("downloading");
+		return;
+	}
+	if (!ytmdl_enqueue_album_named(a->id_text, a->title, a->artist, a->cover)) {
+		toast_error("download_failed");
+	}
 }
 
 static void do_playlist_download(void *user) {
@@ -1013,8 +1039,26 @@ static void fill_list(int from) {
 	if (from == 0) {
 		art_forget_rows();
 		lv_obj_clean(list_container);
+		album_dl_row = NULL;
+		album_dl_value = NULL;
 	}
 	list_kind = result_kind;
+
+	// Album page: the explicit "download full album" action at the top, with
+	// its own progress/state reflected in the queue.
+	if (from == 0 && result_kind == JOB_ALBUM_TRACKS && inflight_valid && inflight_job.kind == JOB_ALBUM_TRACKS) {
+		snprintf(album_view_id, sizeof(album_view_id), "%s", inflight_job.id_text);
+		snprintf(album_view_title, sizeof(album_view_title), "%s", result_title);
+		album_view_artist[0] = '\0';
+		album_view_cover[0] = '\0';
+		if (result_count > 0) {
+			snprintf(album_view_artist, sizeof(album_view_artist), "%s", result_tracks[0].artist);
+			snprintf(album_view_cover, sizeof(album_view_cover), "%s", result_tracks[0].cover);
+		}
+		album_view_track_count = result_count;
+		album_dl_row = settingsrow_add(list_container, "ytm_download_album_full", &album_dl_value, album_dl_cb, NULL);
+		album_dl_refresh();
+	}
 
 	// Song results lead with two shortcuts to the same words searched as
 	// albums and as artists: typing a band's name should get to its albums
@@ -2323,9 +2367,6 @@ static bool have_current_list;
 // returns without fill_list() and without switch_screen() and the previous list
 // stays on screen. Pushing at request time would leave current_list_job naming
 // a page nobody ever saw, and the whole stack one step out.
-static job_t inflight_job;
-static bool inflight_valid;
-static bool inflight_is_back; // going back consumes a step instead of adding one
 
 static bool job_is_list(job_kind_t kind) {
 	switch (kind) {
@@ -3240,6 +3281,302 @@ static void open_settings_cb(lv_event_t *e) {
 	switch_screen(tsettings_screen);
 }
 
+// ---------------------------------------------------------------------------
+// Download queue screen and full-album action
+// ---------------------------------------------------------------------------
+
+static lv_obj_t *dlq_screen;
+static lv_obj_t *dlq_container;
+static lv_obj_t *dlq_clear_row;
+static lv_timer_t *dlq_timer;
+static uint32_t dlq_sig;
+static bool dlq_force;
+
+static const char *job_state_key(ytmdl_job_state_t state) {
+	switch (state) {
+	case YTMDL_JOB_QUEUED: return "ytm_job_queued";
+	case YTMDL_JOB_RUNNING: return "downloading";
+	case YTMDL_JOB_DONE: return "ytm_job_done";
+	case YTMDL_JOB_FAILED: return "ytm_job_failed";
+	case YTMDL_JOB_STOPPED: return "ytm_job_stopped";
+	}
+	return "ytm_job_queued";
+}
+
+static uint32_t sig_mix(uint32_t h, uint32_t v) {
+	h ^= v;
+	h *= 16777619u;
+	return h;
+}
+
+static uint32_t dlq_snapshot_sig(const ytmdl_job_t *jobs, int n) {
+	uint32_t h = 2166136261u;
+	h = sig_mix(h, (uint32_t)n);
+	for (int i = 0; i < n; i++) {
+		h = sig_mix(h, (uint32_t)(jobs[i].id ^ (jobs[i].id >> 32)));
+		h = sig_mix(h, (uint32_t)jobs[i].kind);
+		h = sig_mix(h, (uint32_t)jobs[i].state);
+		h = sig_mix(h, (uint32_t)jobs[i].done);
+		h = sig_mix(h, (uint32_t)jobs[i].total);
+	}
+	return h;
+}
+
+static void dlq_action_async(void *user) {
+	(void)user;
+	dlq_force = true;
+	dlq_refresh();
+}
+
+static void dlq_cancel_cb(lv_event_t *e) {
+	long long id = (long long)(intptr_t)lv_event_get_user_data(e);
+	ytmdl_job_cancel(id);
+	dlq_action_async(NULL);
+}
+
+static void dlq_retry_cb(lv_event_t *e) {
+	long long id = (long long)(intptr_t)lv_event_get_user_data(e);
+	ytmdl_job_retry(id);
+	dlq_action_async(NULL);
+}
+
+static void dlq_remove_cb(lv_event_t *e) {
+	long long id = (long long)(intptr_t)lv_event_get_user_data(e);
+	ytmdl_job_remove(id);
+	dlq_action_async(NULL);
+}
+
+static void dlq_clear_cb(lv_event_t *e) {
+	(void)e;
+	ytmdl_jobs_clear_done();
+	dlq_action_async(NULL);
+}
+
+static void dlq_btn(lv_obj_t *parent, const char *label_key, lv_event_cb_t cb, long long id) {
+	lv_obj_t *btn = lv_btn_create(parent);
+	lv_obj_set_size(btn, LV_SIZE_CONTENT, 42);
+	lv_obj_set_style_pad_hor(btn, 14, 0);
+	lv_obj_set_style_shadow_width(btn, 0, 0);
+	lv_obj_set_style_border_width(btn, 0, 0);
+	lv_obj_add_style(btn, &theme_style_card, 0);
+	lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, (void *)(intptr_t)id);
+	lv_obj_t *lbl = lv_label_create(btn);
+	lv_label_set_text(lbl, tr(label_key));
+	lv_obj_add_style(lbl, &theme_style_text, 0);
+	lv_obj_set_style_text_font(lbl, &font_ui_18, 0);
+	lv_obj_center(lbl);
+}
+
+static void dlq_refresh(void) {
+	if (!dlq_screen || lv_screen_active() != dlq_screen || !dlq_container) {
+		return;
+	}
+	ytmdl_job_t jobs[YTMDL_QUEUE_MAX];
+	int n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	uint32_t sig = dlq_snapshot_sig(jobs, n);
+	if (!dlq_force && sig == dlq_sig) {
+		return;
+	}
+	dlq_force = false;
+	dlq_sig = sig;
+	lv_obj_clean(dlq_container);
+	dlq_clear_row = settingsrow_action(dlq_container, "ytm_clear_finished", dlq_clear_cb, NULL);
+	if (n == 0) {
+		lv_obj_t *empty = lv_label_create(dlq_container);
+		lv_label_set_text(empty, tr("ytm_queue_empty"));
+		lv_obj_add_style(empty, &theme_style_text_dim, 0);
+		lv_obj_set_style_text_font(empty, &font_ui_22, 0);
+		lv_obj_set_style_text_align(empty, LV_TEXT_ALIGN_CENTER, 0);
+		lv_obj_set_width(empty, lv_pct(100));
+		lv_obj_set_style_pad_top(empty, 30, 0);
+		return;
+	}
+	for (int i = 0; i < n; i++) {
+		const ytmdl_job_t *j = &jobs[i];
+		lv_obj_t *card = lv_obj_create(dlq_container);
+		lv_obj_set_width(card, lv_pct(100));
+		lv_obj_set_height(card, LV_SIZE_CONTENT);
+		lv_obj_add_style(card, &theme_style_card, 0);
+		theme_set_radius(card, 12, 0);
+		lv_obj_set_style_border_width(card, 0, 0);
+		lv_obj_set_style_shadow_width(card, 0, 0);
+		lv_obj_set_style_pad_all(card, 14, 0);
+		lv_obj_set_style_pad_row(card, 10, 0);
+		lv_obj_set_scrollable(card, false);
+		lv_obj_set_event_bubble(card, true);
+		lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+		lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+		const char *kind_key = j->kind == YTMDL_KIND_TRACK ? "ytm_download_track"
+							   : j->kind == YTMDL_KIND_ALBUM ? "ytm_download_album"
+															 : "ytm_download_playlist";
+		char title[YTM_TITLE_MAX + 32];
+		if (j->title[0]) {
+			snprintf(title, sizeof(title), "%s", j->title);
+		} else {
+			snprintf(title, sizeof(title), "%s %s", tr(kind_key), j->key[0] ? j->key : "");
+		}
+		lv_obj_t *name = lv_label_create(card);
+		lv_label_set_text(name, title);
+		lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+		lv_obj_set_width(name, lv_pct(100));
+		lv_obj_add_style(name, &theme_style_text, 0);
+		lv_obj_set_style_text_font(name, &font_ui_20, 0);
+
+		char status[160];
+		if (j->state == YTMDL_JOB_RUNNING || j->state == YTMDL_JOB_QUEUED) {
+			if (j->total > 0) {
+				snprintf(status, sizeof(status), "%s %d/%d", tr(job_state_key(j->state)), j->done, j->total);
+			} else {
+				snprintf(status, sizeof(status), "%s", tr(job_state_key(j->state)));
+			}
+		} else if (j->state == YTMDL_JOB_FAILED && j->error[0]) {
+			snprintf(status, sizeof(status), "%s: %s", tr("ytm_job_failed"), tr(j->error));
+		} else {
+			snprintf(status, sizeof(status), "%s", tr(job_state_key(j->state)));
+		}
+		if (j->state == YTMDL_JOB_DONE && j->total > 0) {
+			snprintf(status, sizeof(status), "%s %d/%d", tr("ytm_job_done"), j->done, j->total);
+		}
+		lv_obj_t *sub = lv_label_create(card);
+		lv_label_set_text(sub, status);
+		lv_obj_set_width(sub, lv_pct(100));
+		lv_obj_add_style(sub, &theme_style_text_dim, 0);
+		lv_obj_set_style_text_font(sub, &font_ui_16, 0);
+
+		lv_obj_t *actions = lv_obj_create(card);
+		lv_obj_remove_style_all(actions);
+		lv_obj_set_size(actions, lv_pct(100), LV_SIZE_CONTENT);
+		lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW_WRAP);
+		lv_obj_set_flex_align(actions, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_pad_column(actions, 10, 0);
+		lv_obj_set_style_pad_row(actions, 8, 0);
+		lv_obj_set_scrollable(actions, false);
+		if (j->state == YTMDL_JOB_QUEUED || j->state == YTMDL_JOB_RUNNING) {
+			dlq_btn(actions, "ytm_cancel", dlq_cancel_cb, j->id);
+		} else if (j->state == YTMDL_JOB_FAILED || j->state == YTMDL_JOB_STOPPED) {
+			dlq_btn(actions, "ytm_retry", dlq_retry_cb, j->id);
+			dlq_btn(actions, "ytm_remove", dlq_remove_cb, j->id);
+		} else {
+			dlq_btn(actions, "ytm_remove", dlq_remove_cb, j->id);
+		}
+	}
+}
+
+static void dlq_timer_cb(lv_timer_t *timer) {
+	(void)timer;
+	dlq_refresh();
+}
+
+static void album_dl_refresh(void) {
+	if (!album_dl_row || !album_dl_value) {
+		return;
+	}
+	ytmdl_job_t jobs[YTMDL_QUEUE_MAX];
+	int n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	const ytmdl_job_t *match = NULL;
+	for (int i = n - 1; i >= 0; i--) {
+		if (jobs[i].kind == YTMDL_KIND_ALBUM && strcmp(jobs[i].key, album_view_id) == 0) {
+			match = &jobs[i];
+			break;
+		}
+	}
+	char text[96];
+	if (match) {
+		if (match->state == YTMDL_JOB_QUEUED || match->state == YTMDL_JOB_RUNNING) {
+			if (match->total > 0) {
+				snprintf(text, sizeof(text), "%s %d/%d", tr("downloading"), match->done, match->total);
+			} else {
+				snprintf(text, sizeof(text), "%s", tr("downloading"));
+			}
+		} else if (match->state == YTMDL_JOB_DONE) {
+			snprintf(text, sizeof(text), "%s", tr("ytm_album_downloaded"));
+		} else if (match->state == YTMDL_JOB_FAILED) {
+			snprintf(text, sizeof(text), "%s", tr("download_failed"));
+		} else {
+			snprintf(text, sizeof(text), "%s", tr("ytm_job_stopped"));
+		}
+	} else {
+		int saved = 0;
+		for (int i = 0; i < result_count && i < YTM_MAX_HELD; i++) {
+			if (ytmdl_track_saved(&result_tracks[i])) {
+				saved++;
+			}
+		}
+		if (saved > 0 && saved >= album_view_track_count && album_view_track_count > 0) {
+			snprintf(text, sizeof(text), "%s", tr("ytm_album_downloaded"));
+		} else if (saved > 0) {
+			snprintf(text, sizeof(text), "%d/%d", saved, album_view_track_count);
+		} else {
+			text[0] = '\0';
+		}
+	}
+	lv_label_set_text(album_dl_value, text);
+}
+
+static void do_album_full_start(void *user) {
+	(void)user;
+	if (!album_view_id[0]) {
+		return;
+	}
+	if (ytmdl_album_pending(album_view_id)) {
+		toast_busy_dismissable("downloading");
+		return;
+	}
+	if (!ytmdl_enqueue_album_named(album_view_id, album_view_title, album_view_artist, album_view_cover)) {
+		toast_error("download_failed");
+		return;
+	}
+	toast_success("ytm_download_album");
+	album_dl_refresh();
+	dlq_force = true;
+}
+
+static void album_dl_cb(lv_event_t *e) {
+	(void)e;
+	if (switcher_back_drag_active() || player_sheet_drag_active()) {
+		return;
+	}
+	if (!album_view_id[0]) {
+		return;
+	}
+	if (ytmdl_album_pending(album_view_id)) {
+		toast_busy_dismissable("downloading");
+		return;
+	}
+	int saved = 0;
+	for (int i = 0; i < result_count && i < YTM_MAX_HELD; i++) {
+		if (ytmdl_track_saved(&result_tracks[i])) {
+			saved++;
+		}
+	}
+	if (saved > 0 && saved < result_count) {
+		confirm_show("ytm_download_album_full", "ytm_download_album_confirm", "ytm_download_album", do_album_full_start,
+					 NULL);
+		return;
+	}
+	do_album_full_start(NULL);
+}
+
+static void open_dlq_cb(lv_event_t *e) {
+	(void)e;
+	if (!dlq_screen) {
+		return;
+	}
+	dlq_force = true;
+	dlq_refresh();
+	switch_screen(dlq_screen);
+}
+
+static void build_downloads_page(gui_config_t *cfg) {
+	dlq_screen = lv_obj_create(NULL);
+	dlq_container = settingsrow_page(dlq_screen, cfg, "ytm_download_queue");
+	switcher_attach_back_gesture(dlq_screen);
+	player_sheet_attach_drag(dlq_screen, true);
+	player_sheet_attach_drag(dlq_container, true);
+}
+
+
 static void build_settings_page(gui_config_t *cfg) {
 	tsettings_screen = lv_obj_create(NULL);
 	lv_obj_t *container = settingsrow_page(tsettings_screen, cfg, "ytm_settings");
@@ -3410,6 +3747,7 @@ static void rebuild_home(void) {
 	// when an OAuth client is in streaming-keys.ini ([youtube]).
 	settingsrow_add(home_container, "ytm_search_ytm", NULL, open_search_cb, NULL);
 	settingsrow_add(home_container, "favourite_albums", NULL, simple_job_cb, (void *)(intptr_t)JOB_FAV_ALBUMS);
+	settingsrow_add(home_container, "ytm_download_queue", NULL, open_dlq_cb, NULL);
 	if (ytm_logged_in()) {
 		settingsrow_add(home_container, "ytm_liked_songs", NULL, simple_job_cb, (void *)(intptr_t)JOB_FAV_TRACKS);
 		settingsrow_add(home_container, "my_playlists", NULL, simple_job_cb, (void *)(intptr_t)JOB_USER_PLAYLISTS);
@@ -3507,6 +3845,7 @@ void ytmpage_init(gui_config_t *cfg) {
 	build_list_page(cfg);
 	build_search_page(cfg);
 	build_settings_page(cfg);
+	build_downloads_page(cfg);
 	build_login_page(cfg);
 	build_busy_layer();
 	ytmcache_set_slow_start_cb(on_slow_start);
@@ -3521,6 +3860,7 @@ void ytmpage_init(gui_config_t *cfg) {
 	// reach. One second is enough -- these are tracks, not frames.
 	lv_timer_create(queue_watch_cb, 1000, NULL);
 	lv_timer_create(dl_poll_cb, 1000, NULL);
+	dlq_timer = lv_timer_create(dlq_timer_cb, 1000, NULL);
 	// Created paused: the first cover request resumes it.
 	art_timer = lv_timer_create(art_poll_cb, 120, NULL);
 	lv_timer_pause(art_timer);

@@ -23,6 +23,11 @@
 // Up to YTMDL_QUEUE_MAX jobs wait in a fixed queue, served by one detached
 // worker thread (256 KB stack, low priority). Album and playlist jobs are
 // expanded page by page inside that worker so the caller never blocks.
+//
+// Every job also keeps a small observable record (queued/running/done/failed/
+// stopped) so the download queue screen can list, cancel, retry or remove jobs
+// without blocking the UI. Finished records are retired by clear-done or
+// remove.
 
 #define YTMDL_QUEUE_MAX 256
 #define YTMDL_PATH_MAX 1024
@@ -44,6 +49,34 @@ typedef struct {
 	char last_path[YTMDL_PATH_MAX];
 } ytmdl_status_t;
 
+typedef enum {
+	YTMDL_KIND_TRACK = 0,
+	YTMDL_KIND_ALBUM,
+	YTMDL_KIND_PLAYLIST,
+} ytmdl_kind_t;
+
+typedef enum {
+	YTMDL_JOB_QUEUED = 0,
+	YTMDL_JOB_RUNNING,
+	YTMDL_JOB_DONE,
+	YTMDL_JOB_FAILED,
+	YTMDL_JOB_STOPPED,
+} ytmdl_job_state_t;
+
+typedef struct {
+	long long id;
+	ytmdl_kind_t kind;
+	ytmdl_job_state_t state;
+	long track_id;
+	int done;
+	int total;
+	char key[YTM_ID_MAX];
+	char title[YTM_TITLE_MAX];
+	char artist[YTM_NAME_MAX];
+	char cover[YTM_COVER_MAX];
+	char error[128];
+} ytmdl_job_t;
+
 // Destination card root. NULL or empty uses storage_sd_root().
 void ytmdl_set_root(const char *sd_root);
 
@@ -52,6 +85,23 @@ void ytmdl_set_root(const char *sd_root);
 bool ytmdl_enqueue_track(const ytm_track_t *track);
 bool ytmdl_enqueue_album(const char *album_id);
 bool ytmdl_enqueue_playlist(const char *playlist_id);
+// Album entry with display metadata for the queue screen (title/artist/cover).
+bool ytmdl_enqueue_album_named(const char *album_id, const char *title, const char *artist, const char *cover);
+
+// Snapshot of the live job records, oldest first. Returns the number written.
+int ytmdl_jobs(ytmdl_job_t *out, int max);
+// Requests cancellation. Queued jobs stop at once; a running job is aborted
+// through the cache's abandon path and becomes YTMDL_JOB_STOPPED when it exits.
+bool ytmdl_job_cancel(long long id);
+// Removes a stopped/finished job; a running job is cancelled then removed when
+// its worker exits.
+bool ytmdl_job_remove(long long id);
+// Re-queues a failed or stopped job with its original key/track metadata.
+bool ytmdl_job_retry(long long id);
+// Removes all done/failed/stopped records; returns how many were removed.
+int ytmdl_jobs_clear_done(void);
+// True while an album is queued or running (prevents duplicate album jobs).
+bool ytmdl_album_pending(const char *album_id);
 
 // Rebuilds the track from a YouTube Music cache file and its sidecar: the id
 // from the file name, the tags and album id from the sidecar (through
