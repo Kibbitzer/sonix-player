@@ -71,6 +71,12 @@ int main(void) {
 	snprintf(b.title, sizeof(b.title), "Track B");
 	snprintf(b.artist, sizeof(b.artist), "Artist B");
 	snprintf(b.cover, sizeof(b.cover), "https://example/b.jpg");
+	ytm_track_t c;
+	memset(&c, 0, sizeof(c));
+	c.id = 1003;
+	snprintf(c.title, sizeof(c.title), "Track C");
+	snprintf(c.artist, sizeof(c.artist), "Artist C");
+	snprintf(c.cover, sizeof(c.cover), "https://example/c.jpg");
 
 	CHECK(ytmdl_enqueue_track(&a), "enqueue A");
 	wait_idle();
@@ -262,6 +268,129 @@ int main(void) {
 	ytmdl_status(&qst);
 	CHECK(qst.total == 0, "removed running jobs left total %d", qst.total);
 	unsetenv("YTMDL_TEST_HOLD_MS");
+
+	// Sequence 1: a fresh-batch retry (restart=true) must not leave stale
+	// contributions on other live failed jobs; a later retry while another job
+	// is active must still count both jobs, never undercount the total.
+	unsetenv("YTMDL_TEST_HOLD_MS");
+	CHECK(ytmdl_enqueue_track(&a), "seq1 enqueue A");
+	wait_idle();
+	CHECK(ytmdl_enqueue_track(&b), "seq1 enqueue B");
+	wait_idle();
+	n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	long long seq1_a = 0, seq1_b = 0;
+	for (int i = 0; i < n; i++) {
+		if (jobs[i].track_id == a.id) seq1_a = jobs[i].id;
+		if (jobs[i].track_id == b.id) seq1_b = jobs[i].id;
+	}
+	CHECK(seq1_a > 0 && seq1_b > 0, "seq1 ids missing");
+	setenv("YTMDL_TEST_HOLD_MS", "250", 1);
+	CHECK(ytmdl_job_retry(seq1_b), "seq1 restart retry B");
+	ytmdl_status(&qst);
+	CHECK(qst.total == 1 && qst.failed == 0 && qst.done == 0, "seq1 restart status %d/%d/%d", qst.total,
+		  qst.failed, qst.done);
+	wait_idle();
+	ytmdl_status(&qst);
+	CHECK(qst.total == 1 && qst.failed == 1, "seq1 B failed status %d/%d", qst.total, qst.failed);
+	CHECK(ytmdl_enqueue_track(&c), "seq1 enqueue C");
+	usleep(30 * 1000);
+	CHECK(ytmdl_job_retry(seq1_a), "seq1 active retry A");
+	ytmdl_status(&qst);
+	CHECK(qst.total == 2, "seq1 active retry total %d expected 2", qst.total);
+	wait_idle();
+	ytmdl_status(&qst);
+	CHECK(qst.total == 2 && qst.failed == 2 && qst.done == 0, "seq1 final counts %d/%d/%d", qst.total,
+		  qst.failed, qst.done);
+	CHECK(qst.done + qst.failed <= qst.total, "seq1 invariant %d/%d/%d", qst.done, qst.failed, qst.total);
+	CHECK(ytmdl_jobs_clear_done() >= 2, "seq1 clear records");
+	unsetenv("YTMDL_TEST_HOLD_MS");
+
+	// Sequence 2: a failed album retried while another job is active
+	// (restart=false) must drop its stale failure and finish DONE after the
+	// retried collection succeeds.
+	setenv("YTMDL_TEST_HOLD_MS", "500", 1);
+	CHECK(ytmdl_enqueue_album_named("ALBSEQ2", "Seq2 Album", "Seq2 Artist", ""), "seq2 enqueue album");
+	CHECK(ytmdl_enqueue_track(&c), "seq2 enqueue C");
+	long long seq2_alb = 0, seq2_c = 0;
+	bool seq2_ready = false;
+	for (int tries = 0; tries < 400 && !seq2_ready; tries++) {
+		n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+		ytmdl_job_state_t alb_state = YTMDL_JOB_QUEUED;
+		ytmdl_job_state_t c_state = YTMDL_JOB_QUEUED;
+		seq2_alb = seq2_c = 0;
+		for (int i = 0; i < n; i++) {
+			if (jobs[i].kind == YTMDL_KIND_ALBUM && strcmp(jobs[i].key, "ALBSEQ2") == 0) {
+				seq2_alb = jobs[i].id;
+				alb_state = jobs[i].state;
+			} else if (jobs[i].kind == YTMDL_KIND_TRACK && jobs[i].track_id == c.id) {
+				seq2_c = jobs[i].id;
+				c_state = jobs[i].state;
+			}
+		}
+		if (seq2_alb > 0 && seq2_c > 0 && alb_state == YTMDL_JOB_FAILED &&
+			c_state == YTMDL_JOB_RUNNING) {
+			seq2_ready = true;
+			break;
+		}
+		usleep(5 * 1000);
+	}
+	CHECK(seq2_ready, "seq2 album failed/active C not reached");
+	setenv("YTMDL_TEST_FAKE_TRACKS", "1", 1);
+	setenv("YTMDL_TEST_FORCE_OK", "1", 1);
+	ytmdl_set_root("/tmp/opencode/ytmdl-fake-root");
+	CHECK(ytmdl_job_retry(seq2_alb), "seq2 active retry album");
+	ytmdl_status(&qst);
+	CHECK(qst.total == 2, "seq2 retry total %d expected 2", qst.total);
+	CHECK(qst.failed == 0, "seq2 retry kept stale failure %d", qst.failed);
+	wait_idle();
+	ytmdl_status(&qst);
+	CHECK(qst.total == 2 && qst.done == 2 && qst.failed == 0, "seq2 final counts %d/%d/%d", qst.total,
+		  qst.done, qst.failed);
+	CHECK(qst.state == YTMDL_DONE, "seq2 retried album left batch state %d", (int)qst.state);
+	CHECK(ytmdl_jobs_clear_done() >= 2, "seq2 clear records");
+	unsetenv("YTMDL_TEST_FAKE_TRACKS");
+	unsetenv("YTMDL_TEST_FORCE_OK");
+	unsetenv("YTMDL_TEST_HOLD_MS");
+
+	// Sequence 3: removing a running partial collection drops its counted
+	// work together, so done/failed never exceed total.
+	setenv("YTMDL_TEST_FAKE_TRACKS", "2", 1);
+	setenv("YTMDL_TEST_FORCE_OK", "1", 1);
+	setenv("YTMDL_TEST_TRACK_HOLD_MS", "300", 1);
+	ytmdl_set_root("/tmp/opencode/ytmdl-fake-root");
+	CHECK(ytmdl_enqueue_album_named("ALBSEQ3", "Seq3 Album", "Seq3 Artist", ""), "seq3 enqueue album");
+	long long seq3_alb = 0;
+	bool seq3_partial = false;
+	for (int tries = 0; tries < 400 && !seq3_partial; tries++) {
+		n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+		for (int i = 0; i < n; i++) {
+			if (jobs[i].kind == YTMDL_KIND_ALBUM && strcmp(jobs[i].key, "ALBSEQ3") == 0 &&
+				jobs[i].state == YTMDL_JOB_RUNNING && jobs[i].done == 1) {
+				seq3_alb = jobs[i].id;
+				seq3_partial = true;
+			}
+		}
+		if (!seq3_partial) {
+			usleep(5 * 1000);
+		}
+	}
+	CHECK(seq3_partial, "seq3 partial collection not reached");
+	ytmdl_status(&qst);
+	CHECK(qst.total == 1 && qst.done == 1, "seq3 pre-remove %d/%d", qst.total, qst.done);
+	CHECK(ytmdl_job_remove(seq3_alb), "seq3 remove running collection");
+	ytmdl_status(&qst);
+	CHECK(qst.done + qst.failed <= qst.total, "seq3 invariant %d/%d/%d", qst.done, qst.failed, qst.total);
+	CHECK(qst.total == 0 && qst.done == 0 && qst.failed == 0, "seq3 post-remove %d/%d/%d", qst.total,
+		  qst.done, qst.failed);
+	wait_idle();
+	CHECK(ytmdl_jobs(jobs, YTMDL_QUEUE_MAX) == 0, "seq3 removed collection still listed");
+	ytmdl_status(&qst);
+	CHECK(qst.total == 0 && qst.done == 0 && qst.failed == 0, "seq3 final %d/%d/%d", qst.total, qst.done,
+		  qst.failed);
+	unsetenv("YTMDL_TEST_FAKE_TRACKS");
+	unsetenv("YTMDL_TEST_FORCE_OK");
+	unsetenv("YTMDL_TEST_TRACK_HOLD_MS");
+	ytmdl_set_root(NULL);
 
 	printf("test_ytmdl_queue: %d checks, %d failures\n", checks, failures);
 	return failures == 0 ? 0 : 1;
