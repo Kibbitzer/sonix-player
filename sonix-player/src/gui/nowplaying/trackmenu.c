@@ -1765,27 +1765,23 @@ typedef struct {
 	int state; // 0 working, 1 cancelled, 2 committing
 } smartmix_job_t;
 
-enum { SMARTMIX_WORKING, SMARTMIX_CANCELLED, SMARTMIX_COMMITTING };
-
 static smartmix_job_t *smartmix_active;
 
 static bool smartmix_job_cancelled(void *user) {
 	smartmix_job_t *job = user;
-	return __atomic_load_n(&job->state, __ATOMIC_SEQ_CST) == SMARTMIX_CANCELLED;
+	return smartmix_state_cancelled(&job->state);
 }
 
 static void smartmix_cancel_cb(void *user) {
 	smartmix_job_t *job = user;
 	// Once the commit starts the playlist is being replaced: cancel too late,
 	// so the save is reported as done rather than hidden.
-	int expected = SMARTMIX_WORKING;
-	__atomic_compare_exchange_n(&job->state, &expected, SMARTMIX_CANCELLED, false, __ATOMIC_SEQ_CST,
-								__ATOMIC_SEQ_CST);
+	smartmix_state_cancel(&job->state);
 }
 
 static void smartmix_done_cb(void *user) {
 	smartmix_job_t *job = user;
-	bool cancelled = __atomic_load_n(&job->state, __ATOMIC_SEQ_CST) == SMARTMIX_CANCELLED;
+	bool cancelled = smartmix_state_cancelled(&job->state);
 	if (smartmix_active == job) {
 		smartmix_active = NULL;
 	}
@@ -1811,10 +1807,7 @@ static void *smartmix_worker(void *arg) {
 	thread_be_low_priority("smart mix");
 	job->count = smartmix_build_cancellable(job->seed, SMARTMIX_WANT_DEFAULT, job->rand_seed, job->paths,
 											SMARTMIX_MAX, smartmix_job_cancelled, job);
-	int expected = SMARTMIX_WORKING;
-	if (job->count > 0 &&
-		__atomic_compare_exchange_n(&job->state, &expected, SMARTMIX_COMMITTING, false,
-									__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+	if (job->count > 0 && smartmix_state_begin_commit(&job->state)) {
 		const char *const *list = (const char *const *)job->paths;
 		job->saved = playlists_replace_tracks("Smart Mix", list, job->count);
 	}

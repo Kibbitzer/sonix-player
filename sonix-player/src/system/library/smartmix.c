@@ -159,3 +159,19 @@ int smartmix_build_cancellable(const char *seed_path, int want, unsigned seed, c
 int smartmix_build(const char *seed_path, int want, unsigned seed, char out[][SMARTMIX_PATH_MAX], int max_out) {
 	return smartmix_build_cancellable(seed_path, want, seed, out, max_out, NULL, NULL);
 }
+
+bool smartmix_state_cancel(int *state) {
+	int expected = SMARTMIX_STATE_WORKING;
+	return __atomic_compare_exchange_n(state, &expected, SMARTMIX_STATE_CANCELLED, false, __ATOMIC_SEQ_CST,
+									   __ATOMIC_SEQ_CST);
+}
+
+bool smartmix_state_begin_commit(int *state) {
+	int expected = SMARTMIX_STATE_WORKING;
+	return __atomic_compare_exchange_n(state, &expected, SMARTMIX_STATE_COMMITTING, false, __ATOMIC_SEQ_CST,
+									   __ATOMIC_SEQ_CST);
+}
+
+bool smartmix_state_cancelled(const int *state) {
+	return __atomic_load_n(state, __ATOMIC_SEQ_CST) == SMARTMIX_STATE_CANCELLED;
+}

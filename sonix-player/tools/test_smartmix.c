@@ -167,6 +167,35 @@ int main(void) {
 		}
 	}
 
+	// Smart Mix job CAS: cancel before commit wins and prevents the save;
+	// commit first makes a later cancel a no-op, so the saved playlist is
+	// reported instead of silently hidden. No transition can overwrite a
+	// terminal state.
+	int state = SMARTMIX_STATE_WORKING;
+	CHECK(!smartmix_state_cancelled(&state), "new job started cancelled");
+	CHECK(smartmix_state_cancel(&state) && state == SMARTMIX_STATE_CANCELLED, "cancel before commit failed");
+	CHECK(smartmix_state_cancelled(&state), "cancelled state not visible");
+	CHECK(!smartmix_state_begin_commit(&state) && state == SMARTMIX_STATE_CANCELLED,
+		  "commit overwrote cancel and would silently save");
+	CHECK(!smartmix_state_cancel(&state) && state == SMARTMIX_STATE_CANCELLED, "repeated cancel changed state");
+	state = SMARTMIX_STATE_WORKING;
+	CHECK(smartmix_state_begin_commit(&state) && state == SMARTMIX_STATE_COMMITTING, "commit after work failed");
+	CHECK(!smartmix_state_cancelled(&state), "committing job reported cancelled");
+	CHECK(!smartmix_state_cancel(&state) && state == SMARTMIX_STATE_COMMITTING, "late cancel overwrote commit");
+	CHECK(!smartmix_state_begin_commit(&state) && state == SMARTMIX_STATE_COMMITTING, "commit ran twice");
+	// Worker decision mirrors this: only a successful WORKING->COMMITTING CAS
+	// reaches the playlist replace; a cancelled job leaves it untouched.
+	bool saved = false;
+	int cancel_state = SMARTMIX_STATE_WORKING;
+	smartmix_state_cancel(&cancel_state);
+	if (smartmix_state_begin_commit(&cancel_state)) {
+		saved = true;
+	}
+	CHECK(!saved && cancel_state == SMARTMIX_STATE_CANCELLED, "cancelled job reached save");
+	int commit_state = SMARTMIX_STATE_WORKING;
+	saved = smartmix_state_begin_commit(&commit_state);
+	CHECK(saved && commit_state == SMARTMIX_STATE_COMMITTING, "commit did not reach save");
+
 	// Library closed: no mix, no crash.
 	memset(a, 0, sizeof(a));
 	CHECK(smartmix_build("/music/00.mp3", 20, 7, a, SMARTMIX_MAX) == 0, "closed library should build nothing");

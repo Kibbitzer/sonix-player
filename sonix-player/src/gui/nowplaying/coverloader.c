@@ -376,6 +376,48 @@ static int next_prefetch_locked(void) {
 	return -1;
 }
 
+enum { WORKER_ID, WORKER_PLAYER, WORKER_NEIGHBOUR, WORKER_TRANSITION, WORKER_PREFETCH, WORKER_ALBUM,
+	   WORKER_SLOT, WORKER_SAVER, WORKER_FLOW_IDLE, WORKER_WARM };
+
+// The worker's job order, with the lock held. Kept as one function so the
+// host harness can assert the real priority order: player artwork, then
+// neighbour, then next/previous prefetch, then the album grid, list slots,
+// screensaver and warm-up last. Prefetch ahead of stale list slots is the P6
+// fix: a hidden list page must not starve the neighbour cover.
+static int worker_pick_locked(int *slot_out) {
+	*slot_out = -1;
+	if (id_on_worker && player_id_job.pending && !player_id_job.running) {
+		return WORKER_ID;
+	}
+	if (player_job.pending && !player_job.running) {
+		return WORKER_PLAYER;
+	}
+	if (neighbour_job.pending && !neighbour_job.running) {
+		return WORKER_NEIGHBOUR;
+	}
+	if (transition_active) {
+		return WORKER_TRANSITION;
+	}
+	if (next_prefetch_locked() >= 0) {
+		return WORKER_PREFETCH;
+	}
+	if (album_job.pending && !album_job.running) {
+		return WORKER_ALBUM;
+	}
+	int index = next_pending();
+	if (index >= 0) {
+		*slot_out = index;
+		return WORKER_SLOT;
+	}
+	if (saver_job.pending && !saver_job.running) {
+		return WORKER_SAVER;
+	}
+	if (flow_fast_motion) {
+		return WORKER_FLOW_IDLE;
+	}
+	return WORKER_WARM;
+}
+
 // Answers the question waiting in player_id_job. Called without the lock.
 static void answer_id(void) {
 	pthread_mutex_lock(&lock);
@@ -581,42 +623,30 @@ static void *worker(void *arg) {
 		}
 		warm_ready = false;
 
-		// First of all, when it is the worker's: the question that can spare
-		// every other piece of work on this list.
-		if (id_on_worker && player_id_job.pending && !player_id_job.running) {
+		int pick_slot = -1;
+		int pick = worker_pick_locked(&pick_slot);
+		if (pick == WORKER_ID) {
 			pthread_mutex_unlock(&lock);
 			answer_id();
 			continue;
 		}
-
-		// The player's artwork is the picture the user is actually looking
-		// at; it goes before any list thumbnail.
-		if (player_job.pending && !player_job.running) {
+		if (pick == WORKER_PLAYER) {
 			run_dual_job(&player_job, cover_load_player_images); // returns unlocked
 			continue;
 		}
-
-		// The sleeve under the finger: wanted now, but never ahead of the
-		// artwork the player itself is changing to.
-		if (neighbour_job.pending && !neighbour_job.running) {
+		if (pick == WORKER_NEIGHBOUR) {
 			run_dual_job(&neighbour_job, cover_load_player_images); // returns unlocked
 			continue;
 		}
-
-		if (transition_active) {
+		if (pick == WORKER_TRANSITION) {
 			// Track change in progress: hold list, prefetch and background work
 			// until the player has its preview/cover.
 			pthread_cond_wait(&wakeup, &lock);
 			pthread_mutex_unlock(&lock);
 			continue;
 		}
-
-		// Next/previous prefetch goes before list/album work and warm-up: one
-		// decode fills the player cover and shared thumbnails while the
-		// current track plays. Stale list rows left from a page that is no
-		// longer on screen must not starve it.
-		int pj = next_prefetch_locked();
-		if (pj >= 0) {
+		if (pick == WORKER_PREFETCH) {
+			int pj = next_prefetch_locked();
 			char path[sizeof(prefetch_jobs[pj].path)];
 			memcpy(path, prefetch_jobs[pj].path, sizeof(path));
 			int w = prefetch_jobs[pj].w, h = prefetch_jobs[pj].h;
@@ -635,29 +665,27 @@ static void *worker(void *arg) {
 			pthread_mutex_unlock(&lock);
 			continue;
 		}
-
-		// The cover grid's list of albums: a single walk, then the grid's own
-		// tile thumbnails below it.
-		if (album_job.pending && !album_job.running) {
+		if (pick == WORKER_ALBUM) {
+			// The cover grid's list of albums: a single walk, then the grid's own
+			// tile thumbnails below it.
 			run_album_job();
 			continue;
 		}
-
-		int index = next_pending();
-		if (index < 0) {
-			if (saver_job.pending && !saver_job.running) {
-				// It is a picture for a screen that is off, and nothing on screen
-				// is waiting for it.
-				run_dual_job(&saver_job, cover_load_screensaver_images); // returns unlocked
-				continue;
-			}
-			// Nothing visible is waiting: warm one album in the background,
-			// unless Cover Flow is moving fast and wants the card for its own frames.
-			if (flow_fast_motion) {
-				pthread_mutex_unlock(&lock);
-				usleep(20000);
-				continue;
-			}
+		if (pick == WORKER_SAVER) {
+			// It is a picture for a screen that is off, and nothing on screen
+			// is waiting for it.
+			run_dual_job(&saver_job, cover_load_screensaver_images); // returns unlocked
+			continue;
+		}
+		if (pick == WORKER_FLOW_IDLE) {
+			// Nothing visible is waiting: Cover Flow moving fast wants the card
+			// for its own frames.
+			pthread_mutex_unlock(&lock);
+			usleep(20000);
+			continue;
+		}
+		if (pick == WORKER_WARM) {
+			// Nothing visible is waiting: warm one album in the background.
 			pthread_mutex_unlock(&lock);
 			if (warm_step()) {
 				warm_ready = true;
@@ -665,6 +693,7 @@ static void *worker(void *arg) {
 			continue;
 		}
 
+		int index = pick_slot; // WORKER_SLOT
 		// Copy what the job needs, then let go of the lock: the decode is the
 		// slow part and the interface must not wait behind it for anything.
 		slot_t *slot = &slots[index];

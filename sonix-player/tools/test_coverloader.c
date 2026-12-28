@@ -50,6 +50,12 @@ static void reset_state(void) {
 	pthread_mutex_lock(&lock);
 	memset(slots, 0, sizeof(slots));
 	memset(prefetch_jobs, 0, sizeof(prefetch_jobs));
+	memset(&album_job, 0, sizeof(album_job));
+	memset(&player_job, 0, sizeof(player_job));
+	memset(&neighbour_job, 0, sizeof(neighbour_job));
+	memset(&saver_job, 0, sizeof(saver_job));
+	memset(&player_id_job, 0, sizeof(player_id_job));
+	id_on_worker = false;
 	priority_slot = -1;
 	flow_fast_motion = false;
 	transition_active = false;
@@ -160,18 +166,47 @@ int main(void) {
 	CHECK(next_pending() == 3, "sharp load did not run after previews");
 	pthread_mutex_unlock(&lock);
 
-	// Next/previous prefetch must be pickable while stale list-window sharp
-	// loads are still pending; the worker runs it before next_pending() so a
-	// hidden list page cannot starve the neighbour cover.
+	// Scheduler priority (the worker's real picker): prefetch is served before
+	// pending album/list/saver/warm work, while player/neighbour artwork still
+	// goes first. A stale list-window sharp load cannot starve the neighbour
+	// cover, and warm-up is the last resort.
 	reset_state();
 	pthread_mutex_lock(&lock);
 	slot_request_locked(0, "/music/stale-list.mp3", 72, false, true, 0);
+	album_job.pending = true;
 	CHECK(next_pending() == 0, "stale list row not pending");
 	pthread_mutex_unlock(&lock);
 	coverloader_prefetch_player("/music/next-track.mp3", 360, 360);
 	pthread_mutex_lock(&lock);
 	CHECK(next_prefetch_locked() >= 0, "prefetch not available while list slots pend");
 	CHECK(next_pending() == 0, "list slot disappeared unexpectedly");
+	int pick_slot = -2;
+	CHECK(worker_pick_locked(&pick_slot) == WORKER_PREFETCH && pick_slot == -1,
+		  "worker did not pick prefetch before album/list work");
+	player_job.pending = true;
+	CHECK(worker_pick_locked(&pick_slot) == WORKER_PLAYER, "player artwork lost priority to prefetch");
+	player_job.pending = false;
+	neighbour_job.pending = true;
+	CHECK(worker_pick_locked(&pick_slot) == WORKER_NEIGHBOUR, "neighbour artwork lost priority to prefetch");
+	neighbour_job.pending = false;
+	int pf = next_prefetch_locked();
+	prefetch_jobs[pf].pending = false;
+	prefetch_jobs[pf].running = true;
+	CHECK(worker_pick_locked(&pick_slot) == WORKER_ALBUM && pick_slot == -1,
+		  "album grid did not run after prefetch and before list slots");
+	album_job.pending = false;
+	CHECK(worker_pick_locked(&pick_slot) == WORKER_SLOT && pick_slot == 0,
+		  "list slot did not follow album work");
+	slots[0].pending = false;
+	slots[0].running = true;
+	saver_job.pending = true;
+	CHECK(worker_pick_locked(&pick_slot) == WORKER_SAVER && pick_slot == -1,
+		  "screensaver did not wait for list slots");
+	saver_job.pending = false;
+	flow_fast_motion = true;
+	CHECK(worker_pick_locked(&pick_slot) == WORKER_FLOW_IDLE, "fast Cover Flow did not hold warm-up");
+	flow_fast_motion = false;
+	CHECK(worker_pick_locked(&pick_slot) == WORKER_WARM && pick_slot == -1, "warm-up was not the last resort");
 	pthread_mutex_unlock(&lock);
 
 	// Neighbour prefetch: one job per source, deduplicated while pending or

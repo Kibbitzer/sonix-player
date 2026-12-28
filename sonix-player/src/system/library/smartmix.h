@@ -29,4 +29,12 @@ int smartmix_build_cancellable(const char *seed_path, int want, unsigned seed, c
 // Deterministic Fisher-Yates over a path array; exposed for host tests.
 void smartmix_shuffle(char (*paths)[SMARTMIX_PATH_MAX], int count, unsigned seed);
 
+// Smart Mix job state machine. Cancel and commit race through a single CAS from
+// WORKING: cancel before commit wins and blocks the save; commit first makes a
+// later cancel a no-op so the save is reported instead of silently hidden.
+enum { SMARTMIX_STATE_WORKING, SMARTMIX_STATE_CANCELLED, SMARTMIX_STATE_COMMITTING };
+bool smartmix_state_cancel(int *state);
+bool smartmix_state_begin_commit(int *state);
+bool smartmix_state_cancelled(const int *state);
+
 #endif
