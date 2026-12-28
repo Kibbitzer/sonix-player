@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Byte-level tag rewrite tests, independent of the player and audio libraries."""
 import ctypes
+import json
 import os
 import pathlib
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -67,6 +69,16 @@ with tempfile.TemporaryDirectory() as td:
     frames,audio=parse_id3(path.read_bytes()); assert (b'TCON',b'\x01\xff\xfe'+ 'é'.encode('utf-16le')) in frames and audio==AUDIO
     assert run(path,2,'Tïtle 🎵')==0 and run(path,3,'Björk')==0 and run(path,6,'2/3')==0
     frames,audio=parse_id3(path.read_bytes()); assert (b'TIT2',b'\x01\xff\xfe'+'Tïtle 🎵'.encode('utf-16le')) in frames and (b'TPE1',b'\x01\xff\xfe'+'Björk'.encode('utf-16le')) in frames and (b'TPOS',b'\x002/3') in frames and audio==AUDIO
+    # Year frames follow the ID3 version: TYER in v2.3, TDRC in v2.4.
+    path.write_bytes(id3([frame(b'TYER',b'\x002001',version=3)],version=3))
+    assert run(path,5,'2020')==0
+    frames,audio=parse_id3(path.read_bytes()); assert (b'TYER',b'\x002020') in frames and not any(f[0]==b'TDRC' for f in frames) and audio==AUDIO
+    path.write_bytes(id3([frame(b'TDRC',b'\x002011',version=3)],version=3))
+    assert run(path,5,'2021')==0
+    frames,audio=parse_id3(path.read_bytes()); assert (b'TYER',b'\x002021') in frames and not any(f[0]==b'TDRC' for f in frames) and audio==AUDIO
+    path.write_bytes(id3([frame(b'TYER',b'\x002011',version=4)],version=4))
+    assert run(path,5,'2022')==0
+    frames,audio=parse_id3(path.read_bytes()); assert (b'TDRC',b'\x032022') in frames and not any(f[0]==b'TYER' for f in frames) and audio==AUDIO
     path.write_bytes(id3([frame(b'TRCK',b'\x003',version=3,flags=b'\0\x80')],version=3)); original=path.read_bytes()
     assert run(path,0,'4')==2 and path.read_bytes()==original
     path.write_bytes(id3([title],flags=0x80)); original=path.read_bytes(); assert run(path,1,'Rock')==2 and path.read_bytes()==original
@@ -116,21 +128,25 @@ with tempfile.TemporaryDirectory() as td:
     def mbox(typ, payload): return struct.pack('>I', 8+len(payload)) + typ + payload
     def mdata(payload, flag=1): return mbox(b'data', struct.pack('>II', flag, 0) + payload)
     def mitem(typ, payload, flag=1): return mbox(typ, mdata(payload, flag))
-    def build_m4a(moov_before=True, with_free=False, genre_gnre=False):
-        ilst = b''.join([mitem(b'\xa9nam', b'Old Title'), mitem(b'\xa9ART', b'Old Artist'),
+    def build_m4a(moov_before=True, with_free=False, genre_gnre=False, co64=False, between=b'', chunks=1,
+                  title=b'Old Title'):
+        ilst = b''.join([mitem(b'\xa9nam', title), mitem(b'\xa9ART', b'Old Artist'),
             mbox(b'gnre', mdata(struct.pack('>H', 1), 0)) if genre_gnre else mitem(b'\xa9gen', b'Old Genre'),
             mitem(b'trkn', struct.pack('>HHHH', 0, 3, 9, 0), 0)])
         meta = mbox(b'meta', b'\x00\x00\x00\x00' + mbox(b'hdlr', b'\x00'*24) + mbox(b'ilst', ilst))
         udta = mbox(b'udta', meta)
         ftyp = mbox(b'ftyp', b'M4A \x00\x00\x00\x00M4A ')
-        def moov(stco):
-            stbl = mbox(b'stbl', mbox(b'stco', b'\x00\x00\x00\x00' + struct.pack('>II', 1, stco)))
+        def moov(base):
+            entries = b''.join((struct.pack('>Q', base + i*100) if co64 else struct.pack('>I', base + i*100))
+                    for i in range(chunks))
+            box = mbox(b'co64' if co64 else b'stco', b'\x00\x00\x00\x00' + struct.pack('>I', chunks) + entries)
+            stbl = mbox(b'stbl', box)
             return mbox(b'moov', mbox(b'trak', mbox(b'mdia', mbox(b'minf', stbl))) + udta)
         mdat = mbox(b'mdat', AUDIO)
-        freeb = mbox(b'free', b'\x00'*200) if with_free else b''
+        middle = (mbox(b'free', b'\x00'*200) if with_free else b'') + between
         if moov_before:
-            off = len(ftyp) + len(moov(0)) + len(freeb) + 8
-            return ftyp + moov(off) + freeb + mdat
+            off = len(ftyp) + len(moov(0)) + len(middle) + 8
+            return ftyp + moov(off) + middle + mdat
         return ftyp + mdat + moov(len(ftyp) + 8)
     def parse_m4a(data):
         idx = data.find(b'ilst'); start = idx - 4; end = start + struct.unpack('>I', data[start:start+4])[0]
@@ -141,9 +157,25 @@ with tempfile.TemporaryDirectory() as td:
             assert payload[4:8] == b'data'
             out[typ] = (struct.unpack('>I', payload[8:12])[0], payload[16:dsz]); pos += sz
         return out
+    def m4a_top_boxes(data):
+        pos=0; out=[]
+        while pos < len(data):
+            sz=struct.unpack('>I', data[pos:pos+4])[0]
+            out.append((data[pos+4:pos+8], pos, sz)); pos += sz
+        assert pos == len(data)
+        return out
+    def m4a_chunk_offsets(data):
+        for typ, width in ((b'stco',4),(b'co64',8)):
+            si=data.find(typ)
+            if si >= 0:
+                n=struct.unpack('>I', data[si+8:si+12])[0]
+                return [int.from_bytes(data[si+12+j*width:si+12+(j+1)*width],'big') for j in range(n)]
+        raise AssertionError('no chunk offset box')
     def m4a_stco_ok(data):
-        mi = data.find(b'mdat'); si = data.find(b'stco')
-        return struct.unpack('>I', data[si+12:si+16])[0] == mi - 4 + 8
+        boxes=m4a_top_boxes(data); mdat=[b for b in boxes if b[0]==b'mdat']
+        assert len(mdat)==1
+        base=mdat[0][1]+8; offs=m4a_chunk_offsets(data)
+        return offs == [base+i*100 for i in range(len(offs))]
     m4a = tmp/'song.m4a'
     m4a.write_bytes(build_m4a()); assert run(m4a, 1, 'Jazz') == 0
     tags = parse_m4a(m4a.read_bytes()); assert tags[b'\xa9gen'][1] == b'Jazz' and tags[b'\xa9nam'][1] == b'Old Title' and AUDIO in m4a.read_bytes() and m4a_stco_ok(m4a.read_bytes())
@@ -155,6 +187,51 @@ with tempfile.TemporaryDirectory() as td:
     m4a.write_bytes(build_m4a(moov_before=False)); assert run(m4a, 0, '5/12') == 0 and parse_m4a(m4a.read_bytes())[b'trkn'][1] == struct.pack('>HHHH', 0, 5, 12, 0)
     m4a.write_bytes(build_m4a(moov_before=False)); assert run(m4a, 6, '2/3') == 0 and parse_m4a(m4a.read_bytes())[b'disk'][1] == struct.pack('>HHHH', 0, 2, 3, 0)
     m4a.write_bytes(build_m4a(moov_before=False)); assert setcover(m4a, jpeg) == 0 and parse_m4a(m4a.read_bytes())[b'covr'] == (13, jpeg)
+    # Non-adjacent boxes between moov and mdat: grow and shrink must keep
+    # every middle box and patch all chunk offsets.
+    between = mbox(b'wide', b'WIDE') + mbox(b'free', b'\x00'*40)
+    grow = b'Old Title' + b'A'*16
+    m4a.write_bytes(build_m4a(title=b'Old Title', between=between, chunks=2))
+    before = m4a.read_bytes()
+    assert run(m4a, 2, grow.decode()) == 0
+    after = m4a.read_bytes()
+    assert len(after) == len(before) + 16
+    assert [b[0] for b in m4a_top_boxes(after)] == [b'ftyp', b'moov', b'wide', b'free', b'mdat']
+    assert m4a_stco_ok(after) and parse_m4a(after)[b'\xa9nam'][1] == grow
+    long_title = b'Old Title' + b'B'*16
+    m4a.write_bytes(build_m4a(title=long_title, between=between, chunks=2))
+    before = m4a.read_bytes()
+    before_mdat = [b[1] for b in m4a_top_boxes(before) if b[0] == b'mdat'][0]
+    assert run(m4a, 2, 'Old Title') == 0
+    after = m4a.read_bytes()
+    assert len(after) == len(before)
+    assert [b[0] for b in m4a_top_boxes(after)] == [b'ftyp', b'moov', b'free', b'wide', b'free', b'mdat']
+    assert [b[1] for b in m4a_top_boxes(after) if b[0] == b'mdat'][0] == before_mdat
+    assert m4a_stco_ok(after) and parse_m4a(after)[b'\xa9nam'][1] == b'Old Title'
+    # A shrink too small for a free box shifts and patches the offsets.
+    m4a.write_bytes(build_m4a(title=b'Old Title' + b'B'*4, between=between, chunks=2))
+    before = m4a.read_bytes()
+    assert run(m4a, 2, 'Old Title') == 0
+    after = m4a.read_bytes()
+    assert len(after) == len(before) - 4
+    assert [b[0] for b in m4a_top_boxes(after)] == [b'ftyp', b'moov', b'wide', b'free', b'mdat']
+    assert m4a_stco_ok(after) and parse_m4a(after)[b'\xa9nam'][1] == b'Old Title'
+    # Adjacent free absorbs the growth in place, keeping mdat and offsets put.
+    m4a.write_bytes(build_m4a(with_free=True, chunks=2))
+    before = m4a.read_bytes()
+    assert run(m4a, 2, grow.decode()) == 0
+    after = m4a.read_bytes()
+    assert len(after) == len(before) and m4a_stco_ok(after)
+    fboxes = [b for b in m4a_top_boxes(after) if b[0] == b'free']
+    assert len(fboxes) == 1 and fboxes[0][2] == 208 - 16
+    # co64 offsets are patched the same way.
+    m4a.write_bytes(build_m4a(co64=True, between=between, chunks=2))
+    before = m4a.read_bytes()
+    assert run(m4a, 2, grow.decode()) == 0
+    after = m4a.read_bytes()
+    assert len(after) == len(before) + 16 and b'co64' in after and b'stco' not in after
+    assert [b[0] for b in m4a_top_boxes(after)] == [b'ftyp', b'moov', b'wide', b'free', b'mdat']
+    assert m4a_stco_ok(after) and parse_m4a(after)[b'\xa9nam'][1] == grow
     m4a.write_bytes(build_m4a(moov_before=False, genre_gnre=True)); assert run(m4a, 1, 'Rock') == 0
     tags = parse_m4a(m4a.read_bytes()); assert tags[b'\xa9gen'][1] == b'Rock' and b'gnre' not in tags
     # An MP4 without ilst is refused unchanged.
@@ -209,22 +286,102 @@ with tempfile.TemporaryDirectory() as td:
     opus.write_bytes(build_opus([b'TITLE=Song'])); assert setcover(opus, jpeg) == 0
     packets, _ = parse_opus(opus.read_bytes()); pics = [c for c in fields(packets[1][8:]) if c.startswith(b'METADATA_BLOCK_PICTURE=')]
     assert len(pics) == 1 and jpeg in _b64.b64decode(pics[0].split(b'=', 1)[1])
-    opus.write_bytes(build_opus([b'TITLE=Song', b'METADATA_BLOCK_PICTURE=' + _b64.b64encode(b'OLD')])); assert setcover(opus, jpeg) == 0
-    packets, _ = parse_opus(opus.read_bytes()); pics = [c for c in fields(packets[1][8:]) if c.startswith(b'METADATA_BLOCK_PICTURE=')]
-    assert len(pics) == 1 and jpeg in _b64.b64decode(pics[0].split(b'=', 1)[1])
+    def mbp(ptype, payload=b'PIC'):
+        return b'METADATA_BLOCK_PICTURE=' + _b64.b64encode(struct.pack('>I', ptype) + b'image/jpeg\x00' + payload)
+    opus.write_bytes(build_opus([b'TITLE=Song', b'METADATA_BLOCK_PICTURE=' + _b64.b64encode(b'OLD')]))
+    original = opus.read_bytes(); assert setcover(opus, jpeg) == 2 and opus.read_bytes() == original
+    opus.write_bytes(build_opus([b'TITLE=Song', mbp(4, b'back-cover'), b'COVERART=' + _b64.b64encode(b'legacy'), b'COVERARTMIME=image/jpeg']))
+    assert setcover(opus, jpeg) == 0
+    packets, _ = parse_opus(opus.read_bytes()); vals = fields(packets[1][8:])
+    pics = [c for c in vals if c.startswith(b'METADATA_BLOCK_PICTURE=')]
+    assert len(pics) == 2
+    assert struct.unpack('>I', _b64.b64decode(pics[0].split(b'=', 1)[1])[:4])[0] == 4 and b'back-cover' in _b64.b64decode(pics[0].split(b'=', 1)[1])
+    assert struct.unpack('>I', _b64.b64decode(pics[1].split(b'=', 1)[1])[:4])[0] == 3 and jpeg in _b64.b64decode(pics[1].split(b'=', 1)[1])
+    assert not any(c.startswith(b'COVERART') for c in vals)
     big = b'\xff\xd8' + b'X'*100000 + b'\xff\xd9'; opus.write_bytes(build_opus([b'TITLE=A'])); assert setcover(opus, big) == 0
     packets, pages = parse_opus(opus.read_bytes()); assert [struct.unpack('<I', pg[18:22])[0] for pg in pages] == list(range(len(pages)))
+    # Opus comment sharing its page with an audio packet is refused unchanged.
+    ohead = b'OpusHead' + bytes([1, 2]) + struct.pack('<H', 312) + struct.pack('<I', 48000) + struct.pack('<h', 0) + bytes([0])
+    otags = b'OpusTags' + vorbis([b'TITLE=Old'])
+    otail = b'AUDIO'*4
+    ohp, _ = ogg_packets(0x1234, 0, 2, ohead)
+    mixed = ogg_page(0x1234, 1, 0, 0, [len(otags), len(otail)], otags + otail)
+    opus.write_bytes(b''.join(ohp) + mixed + ogg_page(0x1234, 2, 4, 960, [len(otail)], otail))
+    original = opus.read_bytes(); assert run(opus, 2, 'New') == 2 and opus.read_bytes() == original
     # Vorbis in Ogg shares the comment writer.
-    vid = b'\x01vorbis' + b'\x00'*23; vtags = b'\x03vorbis' + vorbis([b'TITLE=Old'])
+    vid = b'\x01vorbis' + b'\x00'*23; vtags = b'\x03vorbis' + vorbis([b'TITLE=Old']) + b'\x01'
+    vsetup = b'\x05vorbis' + b'S'*80
     pages, seq = ogg_packets(0x9999, 0, 2, vid); more, seq = ogg_packets(0x9999, seq, 0, vtags); pages += more
+    more, seq = ogg_packets(0x9999, seq, 0, vsetup); pages += more
     pages.append(ogg_page(0x9999, seq, 4, 960, [50], b'AUDIO'*10))
     ogg = tmp/'song.ogg'; ogg.write_bytes(b''.join(pages)); assert run(ogg, 2, 'New') == 0
-    packets, _ = parse_opus(ogg.read_bytes()); assert packets[1].startswith(b'\x03vorbis') and b'TITLE=New' in fields(packets[1][7:])
+    packets, _ = parse_opus(ogg.read_bytes()); assert packets[1].startswith(b'\x03vorbis') and b'TITLE=New' in fields(packets[1][7:-1]) and packets[1].endswith(b'\x01') and packets[2] == vsetup and packets[3] == b'AUDIO'*10
+    # Setup packet sharing the comment page must survive repagination.
+    comment = b'\x03vorbis' + vorbis([b'TITLE=Old']) + b'\x01'
+    shared = ogg_page(0x9999, 1, 0, 0, [len(comment), len(vsetup)], comment + vsetup)
+    audio2 = ogg_page(0x9999, 2, 4, 960, [50], b'AUDIO'*10)
+    ogg.write_bytes(pages[0] + shared + audio2); assert run(ogg, 2, 'New') == 0
+    packets, _ = parse_opus(ogg.read_bytes()); assert packets[1].startswith(b'\x03vorbis') and b'TITLE=New' in fields(packets[1][7:-1]) and packets[2] == vsetup and packets[3] == b'AUDIO'*10
+    # A Vorbis comment without its framing bit is refused unchanged.
+    badv = b'\x03vorbis' + vorbis([b'TITLE=Old'])
+    badpage = ogg_page(0x9999, 1, 0, 0, [len(badv)], badv)
+    ogg.write_bytes(pages[0] + badpage + audio2); original = ogg.read_bytes()
+    assert run(ogg, 2, 'New') == 2 and ogg.read_bytes() == original
     # An Ogg with an ID3 prefix is refused unchanged.
     opus.write_bytes(id3([title])[:10+sync(id3([title])[6:10])] + build_opus([b'TITLE=Old'])); original = opus.read_bytes()
     assert run(opus, 2, 'New') == 2 and opus.read_bytes() == original
     # ID3-tagged AAC (ADTS) edits through the ID3 writer.
     aac = tmp/'song.aac'; aac.write_bytes(id3([title])); assert run(aac, 2, 'New title') == 0
     frames, audio = parse_id3(aac.read_bytes()); assert (b'TIT2', b'\x03New title') in frames and audio == AUDIO
+    # Real container samples from ffmpeg when it is installed. Exercises the
+    # same writers on files another tool produced, then reads the tags and
+    # embedded cover back with ffprobe/ffmpeg.
+    if shutil.which('ffmpeg') and shutil.which('ffprobe'):
+        cover_jpg = tmp / 'real-cover.jpg'
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=32x32',
+                        '-frames:v', '1', str(cover_jpg)], check=True)
+        real_jpeg = cover_jpg.read_bytes()
+        assert real_jpeg[:2] == b'\xff\xd8' and real_jpeg[-2:] == b'\xff\xd9'
+        def probe_tags(path):
+            out = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+                                           'format_tags:stream_tags', '-of', 'json', str(path)], text=True)
+            data = json.loads(out)
+            tags = {}
+            for k, v in data.get('format', {}).get('tags', {}).items():
+                tags[k.lower()] = v
+            for st in data.get('streams', []):
+                for k, v in st.get('tags', {}).items():
+                    tags.setdefault(k.lower(), v)
+            return tags
+        def probe_cover(path):
+            out = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+                                           'stream=codec_name:stream_disposition=attached_pic',
+                                           '-of', 'json', str(path)], text=True)
+            streams = json.loads(out).get('streams', [])
+            return any(st.get('disposition', {}).get('attached_pic') for st in streams)
+        for ext, codec in (('mp3', 'libmp3lame'), ('flac', 'flac'), ('m4a', 'aac'),
+                           ('opus', 'libopus'), ('ogg', 'libvorbis')):
+            real = tmp / ('real.' + ext)
+            cmd = ['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                   'sine=frequency=440:duration=0.12', '-metadata', 'title=Old',
+                   '-metadata', 'artist=Old', '-c:a', codec]
+            if ext == 'mp3':
+                cmd += ['-id3v2_version', '3']
+            cmd += [str(real)]
+            subprocess.run(cmd, check=True)
+            for field, value in ((2, 'Real Title'), (3, 'Real Artist'), (4, 'Real Album'),
+                                 (1, 'Rock'), (5, '2024'), (0, '3/7'), (6, '1/2')):
+                assert run(real, field, value) == 0, (ext, field)
+            assert setcover(real, real_jpeg) == 0, ext
+            tags = probe_tags(real)
+            assert tags.get('title') == 'Real Title', (ext, tags)
+            assert tags.get('artist') == 'Real Artist', (ext, tags)
+            assert tags.get('album') == 'Real Album', (ext, tags)
+            assert tags.get('genre') == 'Rock', (ext, tags)
+            assert (tags.get('date') or tags.get('year')) == '2024', (ext, tags)
+            assert probe_cover(real), (ext, 'embedded cover not readable')
+            assert not list(tmp.glob('real.' + ext + '.sonix-*'))
+    else:
+        print('real sample tests skipped: ffmpeg/ffprobe not found')
     assert not list(tmp.glob('*.sonix-*'))
 print('tag writer tests passed')

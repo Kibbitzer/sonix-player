@@ -48,6 +48,28 @@ static lv_obj_t *busy_spinner;
 // The busy card is about work that carries on without anybody watching it, so
 // a tap off the card may put it away (toast_busy_dismissable).
 static bool busy_dismissable;
+// Optional Cancel button for work that can be stopped.
+static lv_obj_t *busy_cancel_btn;
+static void (*busy_cancel_cb)(void *user);
+static void *busy_cancel_user;
+
+static void clear_busy_cancel(void) {
+	if (busy_cancel_btn) {
+		lv_obj_set_hidden(busy_cancel_btn, true);
+	}
+	busy_cancel_cb = NULL;
+	busy_cancel_user = NULL;
+}
+
+static void busy_cancel_clicked(lv_event_t *e) {
+	lv_event_stop_bubbling(e);
+	void (*cb)(void *user) = busy_cancel_cb;
+	void *user = busy_cancel_user;
+	toast_busy_end();
+	if (cb) {
+		cb(user);
+	}
+}
 
 static void toast_dismiss(void) {
 	if (busy_spinner) {
@@ -57,6 +79,7 @@ static void toast_dismiss(void) {
 		lv_obj_delete(busy_spinner);
 		busy_spinner = NULL;
 		busy_dismissable = false;
+		clear_busy_cancel();
 	}
 	if (veil) {
 		lv_obj_set_hidden(veil, true);
@@ -124,6 +147,20 @@ void toast_init(gui_config_t *cfg) {
 	lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
 	lv_obj_set_width(label, lv_pct(100));
 
+	busy_cancel_btn = lv_btn_create(card);
+	lv_obj_set_size(busy_cancel_btn, 160, 46);
+	lv_obj_add_style(busy_cancel_btn, &theme_style_switch, 0);
+	theme_set_radius(busy_cancel_btn, LV_RADIUS_CIRCLE, 0);
+	lv_obj_set_style_border_width(busy_cancel_btn, 0, 0);
+	lv_obj_set_style_shadow_width(busy_cancel_btn, 0, 0);
+	lv_obj_add_event_cb(busy_cancel_btn, busy_cancel_clicked, LV_EVENT_CLICKED, NULL);
+	lv_obj_t *cancel_label = lv_label_create(busy_cancel_btn);
+	lv_label_set_text(cancel_label, tr("cancel"));
+	lv_obj_add_style(cancel_label, &theme_style_text, 0);
+	lv_obj_set_style_text_font(cancel_label, &font_ui_22, 0);
+	lv_obj_center(cancel_label);
+	lv_obj_set_hidden(busy_cancel_btn, true);
+
 	hide_timer = lv_timer_create(hide_cb, TOAST_MS, NULL);
 	lv_timer_pause(hide_timer);
 }
@@ -166,6 +203,7 @@ static void show(const lv_image_dsc_t *glyph, lv_color_t colour, const char *tex
 		busy_spinner = NULL;
 	}
 	busy_dismissable = false;
+	clear_busy_cancel();
 
 	const char *shown = text ? tr(text) : "";
 	if (glyph) {
@@ -198,6 +236,7 @@ void toast_busy(const char *text) {
 		return;
 	}
 	busy_dismissable = false;
+	clear_busy_cancel();
 	lv_timer_pause(hide_timer);
 	lv_obj_set_hidden(icon, true);
 	if (!busy_spinner) {
@@ -218,7 +257,17 @@ void toast_busy_end(void) {
 	lv_obj_delete(busy_spinner);
 	busy_spinner = NULL;
 	busy_dismissable = false;
+	clear_busy_cancel();
 	lv_obj_set_hidden(veil, true);
+}
+
+void toast_busy_cancellable(const char *text, void (*on_cancel)(void *user), void *user) {
+	toast_busy(text);
+	busy_cancel_cb = on_cancel;
+	busy_cancel_user = user;
+	if (busy_cancel_btn) {
+		lv_obj_set_hidden(busy_cancel_btn, on_cancel == NULL);
+	}
 }
 
 void toast_busy_dismissable(const char *text) {

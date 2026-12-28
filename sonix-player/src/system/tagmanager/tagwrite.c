@@ -252,7 +252,8 @@ static int mp3(FILE *in, buf *out, const edit_t *edit) {
 	}
 	buf frames = {0};
 	size_t pos = 0;
-	const char *id = edit->image ? "APIC" : id3_id(edit->field);
+	const char *id = edit->image ? "APIC"
+		: (edit->field == TAGWRITE_YEAR ? (h[3] == 3 ? "TYER" : "TDRC") : id3_id(edit->field));
 	int ok = 1, offsets = 0;
 	while (pos < size) {
 		if (tag[pos] == 0) {
@@ -280,7 +281,9 @@ static int mp3(FILE *in, buf *out, const edit_t *edit) {
 			offsets = 1;
 		// Do not discard an encrypted, compressed, grouped, or otherwise
 		// flagged target frame. Unknown frames are retained byte-for-byte.
-		int replace = !memcmp(f, id, 4);
+		int replace = !memcmp(f, id, 4) ||
+			(edit->field == TAGWRITE_YEAR && !edit->image &&
+			 (!memcmp(f, "TYER", 4) || !memcmp(f, "TDRC", 4)));
 		if (replace && (f[8] || f[9])) {
 			ok = 0;
 			break;
@@ -872,7 +875,9 @@ static int mp4_write(FILE *in, FILE *out, const edit_t *edit) {
 	if (delta != 0 && mdat_after) {
 		if (delta < 0 && -delta >= 8)
 			insert_free = 1;
-		else if (delta > 0 && have_free && (freebox.total - (uint64_t)delta == 0 || freebox.total - (uint64_t)delta >= 8))
+		else if (delta > 0 && have_free && freebox.header == 8 && freebox.off == moov.off + moov.total &&
+			 freebox.total >= (uint64_t)delta && freebox.total - (uint64_t)delta <= 0xffffffffu &&
+			 (freebox.total - (uint64_t)delta == 0 || freebox.total - (uint64_t)delta >= 8))
 			absorb = 1;
 		else
 			need_fixup = 1;
@@ -1040,6 +1045,68 @@ static int ogg_build_page(buf *out, uint32_t serial, uint32_t seq, uint8_t type,
 	out->p[start + 25] = (unsigned char)(crc >> 24);
 	return 1;
 }
+// Writes one logical packet across as many pages as it needs. Header packets
+// have granule 0; the first page is fresh and the rest are continuations.
+static int ogg_build_packet_pages(buf *out, uint32_t serial, uint32_t *seq, const unsigned char *packet, size_t n,
+								  size_t *pages) {
+	size_t off = 0, count = 0;
+	int ended = 0;
+	while (!ended) {
+		size_t left = n - off;
+		size_t segs_needed = left / 255 + 1;
+		size_t segs_here = segs_needed > 255 ? 255 : segs_needed;
+		size_t data_here = segs_here == segs_needed ? left : 255 * segs_here;
+		if (!ogg_build_page(out, serial, *seq, count ? 0x01 : 0, packet + off, data_here, 0))
+			return 0;
+		(*seq)++;
+		off += data_here;
+		count++;
+		ended = segs_here == segs_needed;
+	}
+	if (pages)
+		*pages += count;
+	return 1;
+}
+// Decodes enough of a base64 value to read the picture type. Returns 1 when
+// the value decodes to at least four bytes, 0 too short, -1 malformed.
+static int b64_head(const unsigned char *s, size_t n, unsigned char out[4]) {
+	uint32_t acc = 0;
+	int bits = 0, bytes = 0, pad = 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = s[i];
+		int v;
+		if (c == '=') {
+			if (++pad > 2)
+				return -1;
+			continue;
+		}
+		if (pad)
+			return -1;
+		if (c >= 'A' && c <= 'Z')
+			v = c - 'A';
+		else if (c >= 'a' && c <= 'z')
+			v = c - 'a' + 26;
+		else if (c >= '0' && c <= '9')
+			v = c - '0' + 52;
+		else if (c == '+')
+			v = 62;
+		else if (c == '/')
+			v = 63;
+		else
+			return -1;
+		acc = (acc << 6) | (uint32_t)v;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			if (bytes < 4)
+				out[bytes] = (unsigned char)(acc >> bits);
+			bytes++;
+		}
+	}
+	if (n % 4 == 1 || (pad && n % 4 != 0))
+		return -1;
+	return bytes >= 4 ? 1 : 0;
+}
 // Replaces the front-cover picture in a Vorbis comment block (vendor+count).
 static int ogg_cover_comments(const unsigned char *p, size_t n, const edit_t *edit, buf *out) {
 	if (n < 8)
@@ -1106,9 +1173,22 @@ static int ogg_cover_comments(const unsigned char *p, size_t n, const edit_t *ed
 			free(b64.p);
 			return 0;
 		}
-		int picture = (len > 22 && p[pos + 22] == '=' && !strncasecmp((const char *)p + pos, "METADATA_BLOCK_PICTURE", 22)) ||
-			      (len > 8 && p[pos + 8] == '=' && !strncasecmp((const char *)p + pos, "COVERART", 8));
-		if (!picture) {
+		int drop = 0;
+		int mbp = len > 22 && p[pos + 22] == '=' && !strncasecmp((const char *)p + pos, "METADATA_BLOCK_PICTURE", 22);
+		int legacy = (len > 8 && p[pos + 8] == '=' && !strncasecmp((const char *)p + pos, "COVERART", 8)) ||
+				 (len > 12 && p[pos + 12] == '=' && !strncasecmp((const char *)p + pos, "COVERARTMIME", 12));
+		if (mbp) {
+			unsigned char head[4];
+			int r = b64_head(p + pos + 23, len - 23, head);
+			if (r <= 0) { // malformed picture block: refuse like FLAC/MP3
+				free(b64.p);
+				return 0;
+			}
+			drop = be(head) == 3;
+		} else if (legacy) {
+			drop = 1; // legacy front cover and its MIME type
+		}
+		if (!drop) {
 			unsigned char sz[4];
 			putle(sz, len);
 			if (!add(out, sz, 4) || !add(out, p + pos, len)) {
@@ -1183,10 +1263,13 @@ static int ogg_write(FILE *in, FILE *out, const edit_t *edit) {
 		return 0;
 	}
 	ogg_page_free(&pg);
-	// Read pages until the comment packet is complete.
+	// Read pages until the comment packet is complete. A Vorbis setup packet
+	// can share the comment page; its bytes are kept and repaginated after
+	// the new comment packet.
 	buf tags_packet = {0};
 	size_t tags_pages = 0;
 	int tags_done = 0, first = 1;
+	size_t comment_len = 0, trailing_len = 0;
 	while (!tags_done) {
 		r = ogg_read_page(in, &pg);
 		if (r != 1 || pg.serial != serial) {
@@ -1198,6 +1281,7 @@ static int ogg_write(FILE *in, FILE *out, const edit_t *edit) {
 		tags_pages++;
 		const unsigned char *pd = pg.data + pg.data_off;
 		size_t plen = pg.len - pg.data_off;
+		size_t page_start = tags_packet.n;
 		if (first && pg.type & 0x01) { // continued from the BOS page: unexpected
 			ogg_page_free(&pg);
 			free(id_packet.p);
@@ -1211,24 +1295,39 @@ static int ogg_write(FILE *in, FILE *out, const edit_t *edit) {
 			free(tags_packet.p);
 			return 0;
 		}
-		// Packet ends when a segment <255 is the last segment of the page.
-		if (pg.nseg > 0 && pg.segs[pg.nseg - 1] < 255) {
-			// Must be the only packet ending here: no earlier segment <255
-			// (that would mean a previous packet ended on this page).
-			for (int i = 0; i + 1 < pg.nseg; i++) {
-				if (pg.segs[i] < 255) {
-					ogg_page_free(&pg);
-					free(id_packet.p);
-					free(tags_packet.p);
-					return 0;
-				}
-			}
-			tags_done = 1;
-		} else if (pg.nseg == 0) {
+		if (pg.nseg == 0) {
 			ogg_page_free(&pg);
 			free(id_packet.p);
 			free(tags_packet.p);
 			return 0;
+		}
+		size_t seg_off = 0;
+		for (int i = 0; i < pg.nseg; i++) {
+			seg_off += pg.segs[i];
+			if (pg.segs[i] < 255) {
+				comment_len = page_start + seg_off;
+				if (i + 1 < pg.nseg) {
+					// Only one complete trailing packet can follow the
+					// comment on this page; anything else is refused.
+					if (pg.segs[pg.nseg - 1] >= 255) {
+						ogg_page_free(&pg);
+						free(id_packet.p);
+						free(tags_packet.p);
+						return 0;
+					}
+					for (int k = i + 1; k + 1 < pg.nseg; k++) {
+						if (pg.segs[k] < 255) {
+							ogg_page_free(&pg);
+							free(id_packet.p);
+							free(tags_packet.p);
+							return 0;
+						}
+					}
+					trailing_len = plen - seg_off;
+				}
+				tags_done = 1;
+				break;
+			}
 		}
 		ogg_page_free(&pg);
 		if (tags_pages > 1000) { // a comment packet this large is not a comment
@@ -1237,69 +1336,75 @@ static int ogg_write(FILE *in, FILE *out, const edit_t *edit) {
 			return 0;
 		}
 	}
-	// Validate the comment packet magic and rebuild it.
-	size_t magic_len = opus ? 8 : 7;
-	const char *magic = opus ? "OpusTags" : "\x03vorbis";
-	if (tags_packet.n < magic_len || memcmp(tags_packet.p, magic, magic_len)) {
+	// Opus has no header packet after the comment; a trailing packet would be
+	// audio, whose granule position a header repage cannot preserve.
+	if (opus && trailing_len) {
 		free(id_packet.p);
 		free(tags_packet.p);
 		return 0;
 	}
+	// Validate the comment packet magic and rebuild it.
+	size_t magic_len = opus ? 8 : 7;
+	const char *magic = opus ? "OpusTags" : "\x03vorbis";
+	if (comment_len < magic_len || memcmp(tags_packet.p, magic, magic_len)) {
+		free(id_packet.p);
+		free(tags_packet.p);
+		return 0;
+	}
+	size_t body_len = comment_len - magic_len;
+	if (!opus) {
+		// Vorbis comments carry a one-byte framing bit.
+		if (body_len < 1 || tags_packet.p[comment_len - 1] != 0x01) {
+			free(id_packet.p);
+			free(tags_packet.p);
+			return 0;
+		}
+		body_len--;
+	}
 	buf new_block = {0};
 	int ok;
 	if (edit->image)
-		ok = ogg_cover_comments(tags_packet.p + magic_len, tags_packet.n - magic_len, edit, &new_block);
+		ok = ogg_cover_comments(tags_packet.p + magic_len, body_len, edit, &new_block);
 	else
-		ok = comments(tags_packet.p + magic_len, tags_packet.n - magic_len, &new_block, edit->field, edit->value);
-	free(tags_packet.p);
+		ok = comments(tags_packet.p + magic_len, body_len, &new_block, edit->field, edit->value);
 	if (!ok) {
 		free(id_packet.p);
+		free(tags_packet.p);
 		free(new_block.p);
 		return 0;
 	}
 	buf new_tags = {0};
-	ok = add(&new_tags, magic, magic_len) && add(&new_tags, new_block.p, new_block.n);
+	ok = add(&new_tags, magic, magic_len) && add(&new_tags, new_block.p, new_block.n) &&
+		 (opus || add(&new_tags, "\x01", 1));
 	free(new_block.p);
 	if (!ok) {
 		free(id_packet.p);
+		free(tags_packet.p);
 		free(new_tags.p);
 		return 0;
 	}
-	// Repaginate: identification page, then comment pages.
+	// Repaginate: identification page, comment pages, then any trailing
+	// header packet such as the Vorbis setup.
 	buf header = {0};
 	ok = ogg_build_page(&header, serial, 0, 0x02, id_packet.p, id_packet.n, 1);
 	free(id_packet.p);
-	if (!ok) {
-		free(new_tags.p);
-		return 0;
+	uint32_t next_seq = 1;
+	size_t new_tags_pages = 0, trailing_pages = 0;
+	if (ok) {
+		ok = ogg_build_packet_pages(&header, serial, &next_seq, new_tags.p, new_tags.n, &new_tags_pages);
 	}
-	size_t new_tags_pages = 0;
-	{
-		size_t off = 0;
-		uint32_t seq = 1;
-		while (off < new_tags.n || new_tags_pages == 0) {
-			size_t left = new_tags.n - off;
-			size_t segs_needed = left / 255 + 1;
-			size_t segs_here = segs_needed > 255 ? 255 : segs_needed;
-			size_t data_here = segs_here == segs_needed ? left : 255 * segs_here;
-			uint8_t type = (new_tags_pages == 0) ? 0 : 0x01;
-			if (!ogg_build_page(&header, serial, seq++, type, new_tags.p + off, data_here, 0)) {
-				ok = 0;
-				break;
-			}
-			off += data_here;
-			new_tags_pages++;
-			if (off >= new_tags.n)
-				break;
-		}
+	if (ok && trailing_len) {
+		ok = ogg_build_packet_pages(&header, serial, &next_seq, tags_packet.p + comment_len, trailing_len,
+									&trailing_pages);
 	}
 	free(new_tags.p);
+	free(tags_packet.p);
 	if (!ok) {
 		free(header.p);
 		return 0;
 	}
 	size_t old_header_pages = 1 + tags_pages;
-	int64_t delta = (int64_t)(1 + new_tags_pages) - (int64_t)old_header_pages;
+	int64_t delta = (int64_t)(1 + new_tags_pages + trailing_pages) - (int64_t)old_header_pages;
 	if (fwrite(header.p, 1, header.n, out) != header.n) {
 		free(header.p);
 		return -1;

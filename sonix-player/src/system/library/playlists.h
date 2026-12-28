@@ -90,6 +90,13 @@ void playlists_free_list(char **list, int count);
 // Drops the playlist. Its backup, if it has one, is left alone.
 bool playlists_delete(const char *name);
 
+// Makes the playlist hold exactly these tracks, replacing any playlist of the
+// same name. The new list is written under a temporary name first and the old
+// one is kept as a backup until the rename succeeds; a failure leaves the old
+// playlist as it was. Returns false when the card-folder mode is on, the
+// name/paths are unusable, or anything went in fewer than `count`.
+bool playlists_replace_tracks(const char *name, const char *const *track_paths, int count);
+
 // Renames the playlist, which is to say its table. Fails when either name is
 // unusable or when another playlist already answers to the new one; renaming a
 // playlist to what it is already called succeeds and does nothing. An existing

@@ -2,7 +2,7 @@
 
 Escopo: somente `/home/lucas/Projetos/sonix-player`. **Não tocar** `/home/lucas/Projetos/hiby-sonix-ytm`. Sem deps novas. Push autorizado pelo usuário nesta rodada somente para o fork `origin` (`Kibbitzer/sonix-player`, branch `main`); não tocar em `upstream`. Host Linux: `make host`, `make target`, `make check-abi`.
 
-Estado: **2026-12-26**; atualizado **2026-12-27**. Base empacotada `cacd8b7` (Rev52 + preboot/sleeves/capas/home ease). **P0 (#2/#3 capas) e P0.3 implementados e entregues** (`64e0dee`, fork sincronizado, HiBy copiado). **P3 revisado pelo usuário (2026-12-27):** desistir da home RageOS; restaurar Metro como única home e remover a opção/caminho RageOS Home. **P1.1/P2.1/P2.2/P2.3/P3 implementados e testados localmente em 2026-12-27** (build host/target/check-abi OK, testes/smoke/check-languages OK; commit local; sem push/cópia device nesta rodada). **P4 implementado e testado localmente em 2026-12-27** (ytmdl job record/snapshot/cancel/remove/retry/clear, YTM download queue screen, album download action/state, i18n 42 INIs, test-ytmdl-queue; build host/target/check-abi OK; sem push/cópia device nesta rodada). **Correções P4 aplicadas e testadas localmente em 2026-12-27** (contadores derivados dos jobs em cancel/remove/retry/novo lote, aborto de download em remove, cache de salvos do álbum; regressões de sequência em test-ytmdl-queue/test-album-state; build host/target/check-abi OK). **P5 implementado e testado localmente em 2026-12-27** (fila editável auditada/reutilizada com teste playlist; tagwrite FLAC/MP3/M4A/Opus/Ogg/título/artista/álbum/ano/gênero/faixa/disco/capa atômica + editor no menu da faixa/player e biblioteca; Smart Mix offline pela biblioteca com 10–30 faixas, dedup/seed/prioridade, teste em biblioteca real escaneada/persistência/playlist salva; i18n 14 idiomas; build host/target/check-abi OK; sem push/cópia device). **Nova fila solicitada pelo usuário (2026-12-27), em ordem, após P1–P3:** P4 revamp da UI do YTM + fila de downloads + baixar álbum completo; P5 ports fáceis do repo `mr-f0xx/sonix-player-tempotec-v1` sem portar UI (fila editável, tag manager, Smart Mix offline); P6 investigar de novo delay de capas no now-playing; P7 podcasts expandidos (único item médio); P8 investigar USB do HiBy no rádio Chevrolet MyLink 2018 (PTP/UMS/iPod/outro). Nada dos itens difíceis do repo externo por enquanto.
+Estado: **2026-12-26**; atualizado **2026-12-27**. Base empacotada `cacd8b7` (Rev52 + preboot/sleeves/capas/home ease). **P0 (#2/#3 capas) e P0.3 implementados e entregues** (`64e0dee`, fork sincronizado, HiBy copiado). **P3 revisado pelo usuário (2026-12-27):** desistir da home RageOS; restaurar Metro como única home e remover a opção/caminho RageOS Home. **P1.1/P2.1/P2.2/P2.3/P3 implementados e testados localmente em 2026-12-27** (build host/target/check-abi OK, testes/smoke/check-languages OK; commit local; sem push/cópia device nesta rodada). **P4 implementado e testado localmente em 2026-12-27** (ytmdl job record/snapshot/cancel/remove/retry/clear, YTM download queue screen, album download action/state, i18n 42 INIs, test-ytmdl-queue; build host/target/check-abi OK; sem push/cópia device nesta rodada). **Correções P4 aplicadas e testadas localmente em 2026-12-27** (contadores derivados dos jobs em cancel/remove/retry/novo lote, aborto de download em remove, cache de salvos do álbum; regressões de sequência em test-ytmdl-queue/test-album-state; build host/target/check-abi OK). **P5 implementado e testado localmente em 2026-12-27** (fila editável auditada/reutilizada com teste playlist; tagwrite FLAC/MP3/M4A/Opus/Ogg/título/artista/álbum/ano/gênero/faixa/disco/capa atômica + editor no menu da faixa/player e biblioteca; Smart Mix offline pela biblioteca com 10–30 faixas, dedup/seed/prioridade, teste em biblioteca real escaneada/persistência/playlist salva; i18n 14 idiomas; build host/target/check-abi OK; sem push/cópia device). **Nova fila solicitada pelo usuário (2026-12-27), em ordem, após P1–P3:** P4 revamp da UI do YTM + fila de downloads + baixar álbum completo; P5 ports fáceis do repo `mr-f0xx/sonix-player-tempotec-v1` sem portar UI (fila editável, tag manager, Smart Mix offline); P6 investigar de novo delay de capas no now-playing; P7 podcasts expandidos (único item médio); P8 investigar USB do HiBy no rádio Chevrolet MyLink 2018 (PTP/UMS/iPod/outro). Nada dos itens difíceis do repo externo por enquanto. **Ajuste do usuário (2026-12-28):** completar somente até **P6**; **P7 adiado para outra hora**. Após terminar o build/commit do P6, **sincronizar com o HiBy (se montado; não montar/desmontar)** e então fazer somente a **pesquisa dos modos USB (P8)**, sem implementar firmware.
 
 ## Relatos novos para o ISSUES (registrar na execução)
 
@@ -17,9 +17,9 @@ Estado: **2026-12-26**; atualizado **2026-12-27**. Base empacotada `cacd8b7` (Re
 4. **P3 — Home (delegado):** #7 Metro de volta como única home; abandonar/remover a home RageOS.
 5. **P4 — YTM:** revamp da UI atual; gerenciar fila de downloads; baixar álbum completo a partir da visualização do álbum.
 6. **P5 — Ports fáceis (sem UI externa):** fila editável, tag manager, Smart Mix offline.
-7. **P6 — Investigação capas:** delay grande no now-playing persiste; achar causa raiz antes de novo patch.
-8. **P7 — Podcasts expandidos:** único item médio; adaptar na UI atual.
-9. **P8 — Investigação USB:** HiBy conectado no USB do Chevrolet MyLink 2018 (PTP/iPod/UMS/alternativas); só pesquisa, sem implementar.
+7. **P6 — Investigação capas (último item desta rodada):** delay grande no now-playing persiste; achar causa raiz antes de novo patch.
+8. **P7 — Podcasts expandidos (ADIADO pelo usuário em 2026-12-28):** não executar nesta rodada; único item médio; adaptar na UI atual.
+9. **P8 — Investigação USB (após P6):** executar depois do build/commit do P6 e da sincronização com o HiBy (sem montar/desmontar); HiBy conectado no USB do Chevrolet MyLink 2018 (PTP/iPod/UMS/alternativas); só pesquisa, sem implementar firmware.
 
 ---
 
@@ -212,6 +212,8 @@ Estado: **2026-12-26**; atualizado **2026-12-27**. Base empacotada `cacd8b7` (Re
 
 **Aceite:** paridade funcional das 3 features na UI atual; nenhum arquivo/tema/layout do V1 copiado; build/testes passam; sem novas dependências.
 
+**Correções pós-revisão P5 (2026-12-27):** MP4 deixa de assumir caixa `free` adjacente e reescreve `stco`/`co64` para caixas intermediárias arbitrárias; Ogg/Opus preserva imagens não-frontais (substitui só `front`/legado), valida framing Vorbis/pacote de setup e recusa pacote extra na página de comentário Opus; ID3v2.3 grava `TYER` (v2.4 `TDRC`); Smart Mix usa gênero/ano do seed sem álbum, gera/cancela fora da thread de UI com loading/cancelar e substitui a playlist salva de forma segura (playlist antiga preservada em falha); editor de tags confirma e grava em background. Regressões adicionadas em `tools/test_tagwrite.py` (MP4 não adjacente/`co64`/adjacente, Ogg não-frontal/Vorbis, `TYER`, samples reais via ffmpeg quando presente) e `tools/test_smartmix.c` (seed sem álbum, cancelamento, replace seguro, scanner/leitura real de MP3/FLAC/M4A/Opus/Ogg via ffmpeg quando presente). `make test-tagwrite`, `make test-smartmix`, `make test-playlist-edit`, builds e smoke host verificados localmente; device pendente.
+
 ---
 
 ## P6 — Investigação do delay de capas no Now Playing (regressão persistente)
@@ -231,7 +233,9 @@ Estado: **2026-12-26**; atualizado **2026-12-27**. Base empacotada `cacd8b7` (Re
 
 ---
 
-## P7 — Podcasts expandidos (único item médio aprovado)
+## P7 — Podcasts expandidos (ADIADO em 2026-12-28 — não executar nesta rodada)
+
+**Status:** adiado pelo usuário para outra hora; manter especificação abaixo como backlog.
 
 **Escopo:** portar do repo externo apenas os recursos de podcasts ainda ausentes no fork, adaptando à UI atual (`podcastpage.c`/`podcastcard.c`), sem UI V1 e sem outros itens médios (Jellyfin/Subsonic/WebDAV/SoundCloud/DLNA/etc.).
 
@@ -251,6 +255,8 @@ Estado: **2026-12-26**; atualizado **2026-12-27**. Base empacotada `cacd8b7` (Re
 ---
 
 ## P8 — Investigação USB do HiBy no Chevrolet MyLink 2018 (somente pesquisa)
+
+**Ordem (usuário, 2026-12-28):** executar somente após fechar build/commit do P6 e sincronizar com o HiBy **se já montado** (não montar nem desmontar). Só pesquisa; não implementar firmware.
 
 **Objetivo:** descobrir se, e como, o HiBy (R1 e/ou R3 Pro II) pode conectar no USB do rádio Chevrolet MyLink 2018 para escutar música. **Não implementar firmware nesta rodada.** Entregar relatório de viabilidade com evidências, riscos e esforço.
 

@@ -361,6 +361,10 @@ int library_match_basenames(const char *const *names, int count, library_basenam
 // query to name them.
 bool library_track_names(const char *path, char *title_out, size_t title_size, char *artist_out, size_t artist_size);
 
+// Genre and release year of an indexed track, in one lookup. Empty string and
+// year 0 when the tags do not say. False when the path is not in the index.
+bool library_track_genre_year(const char *path, char *genre_out, size_t genre_size, int *year_out);
+
 // The artist an album is credited to: the album artist of its first track, or
 // that track's artist when it has none -- the name the album list shows. False
 // when the album has no tracks. `album` is an album value (see above).

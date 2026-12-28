@@ -1927,6 +1927,39 @@ bool library_track_names(const char *path, char *title_out, size_t title_size, c
 	return found;
 }
 
+bool library_track_genre_year(const char *path, char *genre_out, size_t genre_size, int *year_out) {
+	if (genre_out && genre_size) {
+		genre_out[0] = '\0';
+	}
+	if (year_out) {
+		*year_out = 0;
+	}
+	if (!path || !path[0]) {
+		return false;
+	}
+
+	pthread_mutex_lock(&db_lock);
+	bool found = false;
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "SELECT genre, year FROM MEDIA_TABLE WHERE path=? LIMIT 1", -1, &stmt, NULL) ==
+				  SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			const unsigned char *genre = sqlite3_column_text(stmt, 0);
+			if (genre_out && genre_size && genre) {
+				snprintf(genre_out, genre_size, "%s", (const char *)genre);
+			}
+			if (year_out && sqlite3_column_type(stmt, 1) != SQLITE_NULL) {
+				*year_out = sqlite3_column_int(stmt, 1);
+			}
+			found = true;
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+	return found;
+}
+
 library_quality_t library_track_quality(const char *path, int *rate_out, int *bits_out) {
 	if (rate_out) {
 		*rate_out = 0;

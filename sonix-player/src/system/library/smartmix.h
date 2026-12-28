@@ -20,6 +20,12 @@
 // Returns the number of tracks written (0 when the library has no other track).
 int smartmix_build(const char *seed_path, int want, unsigned seed, char out[][SMARTMIX_PATH_MAX], int max_out);
 
+// Same, with an optional cancellation check polled while reading the index.
+// Returns 0 when cancelled.
+typedef bool (*smartmix_cancel_fn)(void *user);
+int smartmix_build_cancellable(const char *seed_path, int want, unsigned seed, char out[][SMARTMIX_PATH_MAX],
+							   int max_out, smartmix_cancel_fn cancelled, void *cancel_user);
+
 // Deterministic Fisher-Yates over a path array; exposed for host tests.
 void smartmix_shuffle(char (*paths)[SMARTMIX_PATH_MAX], int count, unsigned seed);
 

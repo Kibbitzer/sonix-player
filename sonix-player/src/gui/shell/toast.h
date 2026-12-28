@@ -38,6 +38,10 @@ void toast_glyph(const lv_image_dsc_t *glyph, const char *text);
 void toast_busy(const char *text);
 void toast_busy_end(void);
 
+// The busy card with a Cancel button. The callback runs on the interface
+// thread after the card is put away; the caller owns cancelling its job.
+void toast_busy_cancellable(const char *text, void (*on_cancel)(void *user), void *user);
+
 // The same card for work that goes on in the background whether or not
 // anybody waits for it: a tap off the card puts it away, and the work carries
 // on. toast_busy_showing() says whether it is still up -- put away by a tap,

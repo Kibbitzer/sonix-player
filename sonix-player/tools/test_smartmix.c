@@ -98,6 +98,14 @@ static void wait_scan(void) {
 	}
 }
 
+static int cancel_calls;
+static int cancel_after;
+static bool cancel_cb(void *user) {
+	(void)user;
+	cancel_calls++;
+	return cancel_after > 0 && cancel_calls >= cancel_after;
+}
+
 static int failures;
 static int checks;
 #define CHECK(cond, ...)                                                                                               \
@@ -250,6 +258,22 @@ int main(void) {
 	CHECK(smartmix_build(seed_path, 1, 42, a, SMARTMIX_MAX) == 10, "minimum want clamp");
 	CHECK(smartmix_build(seed_path, 99, 42, a, SMARTMIX_MAX) == 30, "maximum want clamp");
 	CHECK(smartmix_build(seed_path, 20, 42, a, 4) == 4, "max_out clamp");
+	// Cancellable build stops and reports nothing.
+	cancel_calls = 0;
+	cancel_after = 1;
+	CHECK(smartmix_build_cancellable(seed_path, 20, 42, a, SMARTMIX_MAX, cancel_cb, NULL) == 0,
+		  "pre-cancelled mix should return 0");
+	CHECK(cancel_calls >= 1, "pre-cancel callback not called");
+	cancel_calls = 0;
+	cancel_after = 3;
+	CHECK(smartmix_build_cancellable(seed_path, 20, 42, a, SMARTMIX_MAX, cancel_cb, NULL) == 0,
+		  "mid-scan cancelled mix should return 0");
+	CHECK(cancel_calls >= 3, "mid-scan cancel callback not polled [%d]", cancel_calls);
+	cancel_calls = 0;
+	cancel_after = 0;
+	CHECK(smartmix_build_cancellable(seed_path, 20, 42, b, SMARTMIX_MAX, cancel_cb, NULL) == n,
+		  "uncancelled cancellable mix count");
+	CHECK(memcmp(b, first, sizeof(first)) == 0, "uncancelled cancellable mix differs");
 
 	// Saved local playlist uses the same library index.
 	char pl_root[512];
@@ -262,6 +286,25 @@ int main(void) {
 	CHECK(playlists_add_tracks("Smart Mix", save_list, 2) == 2, "save Smart Mix tracks");
 	CHECK(playlists_count_tracks("Smart Mix") == 2, "saved Smart Mix count");
 	CHECK(playlists_has_track("Smart Mix", save_list[1]), "saved track lookup");
+	// Replacing an existing playlist writes the new rows before replacing, keeps
+	// the old list on failure, and leaves no temp/backup names behind.
+	const char *const replacement[1] = {"/tmp/opencode/smartmix-test/small/t00.mp3"};
+	CHECK(playlists_replace_tracks("Smart Mix", replacement, 1), "replace existing playlist");
+	CHECK(playlists_count_tracks("Smart Mix") == 1 &&
+			  playlists_has_track("Smart Mix", replacement[0]) &&
+			  !playlists_has_track("Smart Mix", save_list[1]),
+		  "replacement playlist contents");
+	CHECK(!playlists_exists("Smart Mix (replace)") && !playlists_exists("Smart Mix (replace backup)"),
+		  "replacement left temp/backup playlist");
+	const char *const bad_replacement[2] = {save_list[1], ""};
+	CHECK(!playlists_replace_tracks("Smart Mix", bad_replacement, 2), "invalid replacement must fail");
+	CHECK(playlists_count_tracks("Smart Mix") == 1 && playlists_has_track("Smart Mix", replacement[0]),
+		  "failed replacement destroyed old playlist");
+	CHECK(!playlists_exists("Smart Mix (replace)") && !playlists_exists("Smart Mix (replace backup)"),
+		  "failed replacement left temp/backup playlist");
+	// Replacing an absent name creates the playlist.
+	CHECK(playlists_replace_tracks("New Mix", save_list, 2) && playlists_count_tracks("New Mix") == 2,
+		  "replace absent playlist");
 
 	// Persistence: close and reopen the same database, regenerate the mix.
 	library_close();
@@ -270,6 +313,100 @@ int main(void) {
 	CHECK(smartmix_build(seed_path, 20, 42, a, SMARTMIX_MAX) == n, "reopened mix count");
 	CHECK(memcmp(a, first, sizeof(first)) == 0, "reopened database changed the mix");
 	library_close();
+
+	// Seed with genre/year and no album must still pull same genre/year tracks
+	// ahead of unrelated fallback even though album filtering has nothing.
+	const char *na_root = "/tmp/opencode/smartmix-test/noalbum";
+	mkdir(na_root, 0755);
+	const char *na_db = "/tmp/opencode/smartmix-test/noalbum.db";
+	unlink(na_db);
+	for (int i = 0; i < 40; i++) {
+		char genre[16], year[16], album[16];
+		if (i == 0) {
+			snprintf(genre, sizeof(genre), "Rock");
+			snprintf(year, sizeof(year), "2001");
+			album[0] = '\0';
+		} else if (i <= 10) {
+			snprintf(genre, sizeof(genre), "Rock");
+			snprintf(year, sizeof(year), "2002");
+			snprintf(album, sizeof(album), "Other");
+		} else if (i <= 20) {
+			snprintf(genre, sizeof(genre), "Jazz");
+			snprintf(year, sizeof(year), "2001");
+			snprintf(album, sizeof(album), "Other");
+		} else {
+			snprintf(genre, sizeof(genre), "Jazz");
+			snprintf(year, sizeof(year), "1999");
+			snprintf(album, sizeof(album), "Other");
+		}
+		CHECK(make_track(na_root, i, genre, i ? "Other Artist" : "SeedOnly", album, year), "write noalbum %d", i);
+	}
+	CHECK(library_open(na_db) && library_scan_start(na_root), "open/scan noalbum library");
+	wait_scan();
+	CHECK(library_track_count() == 40, "noalbum count %d", library_track_count());
+	char seed_genre[64] = "";
+	int seed_year = 0;
+	CHECK(library_track_genre_year("/tmp/opencode/smartmix-test/noalbum/t00.mp3", seed_genre, sizeof(seed_genre),
+								   &seed_year) &&
+				  strcmp(seed_genre, "Rock") == 0 && seed_year == 2001,
+				  "seed genre/year lookup [%s:%d]", seed_genre, seed_year);
+	memset(a, 0, sizeof(a));
+	CHECK(smartmix_build("/tmp/opencode/smartmix-test/noalbum/t00.mp3", 10, 17, a, SMARTMIX_MAX) == 10,
+			  "noalbum mix count");
+	bool close_only = true;
+	for (int i = 0; i < 10; i++) {
+		int idx = -1;
+		if (sscanf(a[i], "/tmp/opencode/smartmix-test/noalbum/t%d.mp3", &idx) != 1 || idx < 1 || idx > 20) {
+			close_only = false;
+		}
+	}
+	CHECK(close_only, "no-album seed did not prioritize its genre/year");
+	library_close();
+
+	// Real-container scanner/metadata coverage across the tag manager formats.
+	// Uses ffmpeg only when present; no new build dependency.
+	if (system("command -v ffmpeg >/dev/null 2>&1") == 0) {
+		static const char *exts[] = {"mp3", "flac", "m4a", "opus", "ogg"};
+		static const char *codecs[] = {"libmp3lame", "flac", "aac", "libopus", "libvorbis"};
+		const char *fmt_root = "/tmp/opencode/smartmix-test/formats";
+		mkdir(fmt_root, 0755);
+		char fmt_paths[5][512];
+		for (int i = 0; i < 5; i++) {
+			snprintf(fmt_paths[i], sizeof(fmt_paths[i]), "%s/sample.%s", fmt_root, exts[i]);
+			char cmd[4096];
+			snprintf(cmd, sizeof(cmd),
+					 "ffmpeg -v error -y -f lavfi -i 'sine=frequency=440:duration=0.12' "
+					 "-metadata title='Format Title' -metadata artist='Format Artist' "
+					 "-metadata album='Format Album' -metadata genre='Rock' -metadata date=2023 "
+					 "-c:a %s %s '%s' >/dev/null 2>&1",
+					 codecs[i], strcmp(exts[i], "mp3") == 0 ? "-id3v2_version 3" : "", fmt_paths[i]);
+			CHECK(system(cmd) == 0, "ffmpeg generate %s", exts[i]);
+			song_metadata_t fm;
+			memset(&fm, 0, sizeof(fm));
+			metadata_read(fmt_paths[i], &fm);
+			CHECK(strcmp(fm.title, "Format Title") == 0 && strcmp(fm.artist, "Format Artist") == 0 &&
+					  strcmp(fm.album, "Format Album") == 0 && strcmp(fm.genre, "Rock") == 0 && fm.year == 2023,
+				  "metadata_read %s [%s|%s|%s|%s|%d]", exts[i], fm.title, fm.artist, fm.album, fm.genre, fm.year);
+		}
+		const char *fmt_db = "/tmp/opencode/smartmix-test/formats.db";
+		unlink(fmt_db);
+		CHECK(library_open(fmt_db) && library_scan_start(fmt_root), "open/scan real formats");
+		wait_scan();
+		CHECK(library_track_count() == 5, "real formats scan count %d", library_track_count());
+		for (int i = 0; i < 5; i++) {
+			char title[128] = "", artist[128] = "", genre[64] = "";
+			int year = 0;
+			CHECK(library_track_names(fmt_paths[i], title, sizeof(title), artist, sizeof(artist)) &&
+					  strcmp(title, "Format Title") == 0 && strcmp(artist, "Format Artist") == 0,
+				  "scanner read %s title/artist [%s|%s]", exts[i], title, artist);
+			CHECK(library_track_genre_year(fmt_paths[i], genre, sizeof(genre), &year) &&
+					  strcmp(genre, "Rock") == 0 && year == 2023,
+				  "scanner read %s genre/year [%s|%d]", exts[i], genre, year);
+		}
+		library_close();
+	} else {
+		printf("test_smartmix: real format scan skipped: ffmpeg not found\n");
+	}
 
 	printf("test_smartmix: %d checks, %d failures\n", checks, failures);
 	return failures == 0 ? 0 : 1;

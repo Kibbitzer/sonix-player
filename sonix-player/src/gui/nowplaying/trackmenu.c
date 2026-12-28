@@ -1,11 +1,13 @@
 #include "trackmenu.h"
 
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "src/gui/nowplaying/miniplayer.h"
 #include "src/gui/fonts/fonts.h"
@@ -1753,28 +1755,91 @@ static void open_tagedit_cb(void *user) {
 
 // Offline Smart Mix: a local queue around the playing track built from the
 // library index, also saved as a playlist so it can be brought back later.
+// The index walk and the playlist write run off the interface thread.
+typedef struct {
+	char seed[512];
+	unsigned rand_seed;
+	char paths[SMARTMIX_MAX][SMARTMIX_PATH_MAX];
+	int count;
+	bool saved;
+	int cancelled;
+} smartmix_job_t;
+
+static smartmix_job_t *smartmix_active;
+
+static bool smartmix_job_cancelled(void *user) {
+	smartmix_job_t *job = user;
+	return __atomic_load_n(&job->cancelled, __ATOMIC_ACQUIRE) != 0;
+}
+
+static void smartmix_cancel_cb(void *user) {
+	smartmix_job_t *job = user;
+	__atomic_store_n(&job->cancelled, 1, __ATOMIC_RELEASE);
+}
+
+static void smartmix_done_cb(void *user) {
+	smartmix_job_t *job = user;
+	bool cancelled = __atomic_load_n(&job->cancelled, __ATOMIC_ACQUIRE) != 0;
+	if (smartmix_active == job) {
+		smartmix_active = NULL;
+	}
+	if (!cancelled) {
+		toast_busy_end();
+		if (job->count <= 0) {
+			toast_error("no_results");
+		} else if (!job->saved) {
+			toast_error("smart_mix_failed");
+		} else {
+			const char *const *list = (const char *const *)job->paths;
+			device_state_play_list(list, job->count, 0);
+			player_refresh_now_playing();
+			player_sheet_open(false);
+			toast_success("smart_mix_saved");
+		}
+	}
+	free(job);
+}
+
+static void *smartmix_worker(void *arg) {
+	smartmix_job_t *job = arg;
+	thread_be_low_priority("smart mix");
+	job->count = smartmix_build_cancellable(job->seed, SMARTMIX_WANT_DEFAULT, job->rand_seed, job->paths,
+											SMARTMIX_MAX, smartmix_job_cancelled, job);
+	if (!smartmix_job_cancelled(job) && job->count > 0) {
+		const char *const *list = (const char *const *)job->paths;
+		job->saved = playlists_replace_tracks("Smart Mix", list, job->count);
+	}
+	while (!gui_post(smartmix_done_cb, job)) {
+		usleep(50 * 1000);
+	}
+	return NULL;
+}
+
 static void open_smart_mix_cb(void *user) {
 	(void)user;
-	device_state_t state;
-	device_state_get(&state);
-	char paths[SMARTMIX_MAX][SMARTMIX_PATH_MAX];
-	unsigned seed = (unsigned)time(NULL) ^ (unsigned)lv_tick_get();
-	int n = smartmix_build(state.current_file, SMARTMIX_WANT_DEFAULT, seed, paths, SMARTMIX_MAX);
-	if (n <= 0) {
-		toast_error("no_results");
+	if (smartmix_active) {
 		return;
 	}
-	const char *const *list = (const char *const *)paths;
-	if (playlists_exists("Smart Mix")) {
-		playlists_delete("Smart Mix");
+	device_state_t state;
+	device_state_get(&state);
+	smartmix_job_t *job = calloc(1, sizeof(*job));
+	if (!job) {
+		toast_error("smart_mix_failed");
+		return;
 	}
-	if (playlists_create("Smart Mix")) {
-		playlists_add_tracks("Smart Mix", list, n);
+	snprintf(job->seed, sizeof(job->seed), "%s", state.current_file);
+	job->rand_seed = (unsigned)time(NULL) ^ (unsigned)lv_tick_get();
+	smartmix_active = job;
+	toast_busy_cancellable("loading", smartmix_cancel_cb, job);
+	pthread_t thread;
+	if (pthread_create(&thread, NULL, smartmix_worker, job) != 0) {
+		smartmix_active = NULL;
+		toast_busy_end();
+		free(job);
+		toast_error("smart_mix_failed");
+		return;
 	}
-	device_state_play_list(list, n, 0);
-	player_refresh_now_playing();
-	player_sheet_open(false);
-	toast_success("smart_mix_saved");
+	pthread_detach(thread);
 }
 
 // "Add to playlist" for the track the player has loaded: the same picker the
