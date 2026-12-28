@@ -65,6 +65,7 @@
 #include "src/system/playback/playlist.h"
 #include "src/system/library/playlists.h"
 #include "src/system/device/brightnessschedule.h"
+#include "src/system/device/colortemp.h"
 #include "src/system/device/preboot.h"
 #include "src/system/device/power.h"
 #include "src/system/streaming/radio.h"
@@ -1152,6 +1153,18 @@ static int host_key_watch(void *userdata, SDL_Event *event) {
 	return 1;
 }
 
+// P9 colour temperature: SDL renders in PARTIAL mode, so every flush hands
+// over a contiguous w*h RGB565 block in logical coordinates. Map it in place
+// before the driver rotates/upload it; neutral skips this completely.
+static lv_display_flush_cb_t host_flush_orig;
+
+static void host_colortemp_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
+	if (!colortemp_is_neutral() && lv_display_get_color_format(disp) == LV_COLOR_FORMAT_RGB565) {
+		colortemp_map_span((uint16_t *)px, (int)(lv_area_get_width(area) * lv_area_get_height(area)));
+	}
+	host_flush_orig(disp, area, px);
+}
+
 static lv_display_t *init_host_display(void) {
 	int width = 0, height = 0;
 	panel_size(&width, &height, 0, 0); // the window is made from it: nothing to ask
@@ -1160,6 +1173,11 @@ static lv_display_t *init_host_display(void) {
 	if (!disp) {
 		fprintf(stderr, "Error: Failed to create SDL2 window\n");
 		return NULL;
+	}
+
+	host_flush_orig = lv_display_get_flush_cb(disp);
+	if (host_flush_orig) {
+		lv_display_set_flush_cb(disp, host_colortemp_flush_cb);
 	}
 
 	// Non-resizeable, which also makes tiling window managers float it.
@@ -1433,10 +1451,15 @@ static void area_set_full(lv_area_t *a) {
 	a->y2 = (int32_t)(swapped ? fb_var.xres : fb_var.yres) - 1;
 }
 
+// Colour temperature (P9) is folded into the copy from the logical page to the
+// framebuffer page, so the source stays a clean LVGL frame and each destination
+// pixel is mapped exactly once. Neutral passes `map` as false and uses the
+// original copy loop untouched.
+//
 // Copies one dirty rectangle into `dst` (a whole framebuffer page) rotated by
 // 180 degrees: the pixel at (x, y) lands at (W-1-x, H-1-y).
 static void blit_rotated_180(uint16_t *dst, const uint16_t *src, const lv_area_t *area, int32_t width,
-							 int32_t height) {
+							 int32_t height, bool map) {
 	int32_t x1 = area->x1 < 0 ? 0 : area->x1;
 	int32_t y1 = area->y1 < 0 ? 0 : area->y1;
 	int32_t x2 = area->x2 >= width ? width - 1 : area->x2;
@@ -1445,8 +1468,14 @@ static void blit_rotated_180(uint16_t *dst, const uint16_t *src, const lv_area_t
 	for (int32_t y = y1; y <= y2; y++) {
 		const uint16_t *src_row = src + (size_t)y * width;
 		uint16_t *dst_row = dst + (size_t)(height - 1 - y) * width;
-		for (int32_t x = x1; x <= x2; x++) {
-			dst_row[width - 1 - x] = src_row[x];
+		if (map) {
+			for (int32_t x = x1; x <= x2; x++) {
+				dst_row[width - 1 - x] = colortemp_map_pixel(src_row[x]);
+			}
+		} else {
+			for (int32_t x = x1; x <= x2; x++) {
+				dst_row[width - 1 - x] = src_row[x];
+			}
 		}
 	}
 }
@@ -1459,7 +1488,7 @@ static void blit_rotated_180(uint16_t *dst, const uint16_t *src, const lv_area_t
 // The source is the logical frame, phys_h wide (e.g. 800), the
 // destination the portrait page, phys_w wide (480) -- strides differ.
 static void blit_rotated_270(uint16_t *dst, const uint16_t *src, const lv_area_t *area, int32_t src_stride,
-							 int32_t phys_w, int32_t phys_h) {
+							 int32_t phys_w, int32_t phys_h, bool map) {
 	int32_t x1 = area->x1 < 0 ? 0 : area->x1;
 	int32_t y1 = area->y1 < 0 ? 0 : area->y1;
 	int32_t x2 = area->x2 >= phys_h ? phys_h - 1 : area->x2;
@@ -1467,8 +1496,14 @@ static void blit_rotated_270(uint16_t *dst, const uint16_t *src, const lv_area_t
 
 	for (int32_t ly = y1; ly <= y2; ly++) {
 		const uint16_t *src_row = src + (size_t)ly * src_stride;
-		for (int32_t lx = x1; lx <= x2; lx++) {
-			dst[(size_t)lx * phys_w + (phys_w - 1 - ly)] = src_row[lx];
+		if (map) {
+			for (int32_t lx = x1; lx <= x2; lx++) {
+				dst[(size_t)lx * phys_w + (phys_w - 1 - ly)] = colortemp_map_pixel(src_row[lx]);
+			}
+		} else {
+			for (int32_t lx = x1; lx <= x2; lx++) {
+				dst[(size_t)lx * phys_w + (phys_w - 1 - ly)] = src_row[lx];
+			}
 		}
 	}
 }
@@ -1479,7 +1514,7 @@ static void blit_rotated_270(uint16_t *dst, const uint16_t *src, const lv_area_t
 // lx = phys_h-1-py, ly = px (the map lv_display_rotate_point applies
 // for 90). Strides differ exactly as for 270.
 static void blit_rotated_90(uint16_t *dst, const uint16_t *src, const lv_area_t *area, int32_t src_stride,
-							int32_t phys_w, int32_t phys_h) {
+							int32_t phys_w, int32_t phys_h, bool map) {
 	int32_t x1 = area->x1 < 0 ? 0 : area->x1;
 	int32_t y1 = area->y1 < 0 ? 0 : area->y1;
 	int32_t x2 = area->x2 >= phys_h ? phys_h - 1 : area->x2;
@@ -1487,15 +1522,22 @@ static void blit_rotated_90(uint16_t *dst, const uint16_t *src, const lv_area_t 
 
 	for (int32_t ly = y1; ly <= y2; ly++) {
 		const uint16_t *src_row = src + (size_t)ly * src_stride;
-		for (int32_t lx = x1; lx <= x2; lx++) {
-			dst[(size_t)(phys_h - 1 - lx) * phys_w + ly] = src_row[lx];
+		if (map) {
+			for (int32_t lx = x1; lx <= x2; lx++) {
+				dst[(size_t)(phys_h - 1 - lx) * phys_w + ly] = colortemp_map_pixel(src_row[lx]);
+			}
+		} else {
+			for (int32_t lx = x1; lx <= x2; lx++) {
+				dst[(size_t)(phys_h - 1 - lx) * phys_w + ly] = src_row[lx];
+			}
 		}
 	}
 }
 
 // Copies one dirty rectangle into `dst` without turning it: the visualiser's
 // staging page uses the same page bookkeeping as the rotated modes.
-static void blit_plain(uint16_t *dst, const uint16_t *src, const lv_area_t *area, int32_t width, int32_t height) {
+static void blit_plain(uint16_t *dst, const uint16_t *src, const lv_area_t *area, int32_t width, int32_t height,
+					   bool map) {
 	int32_t x1 = area->x1 < 0 ? 0 : area->x1;
 	int32_t y1 = area->y1 < 0 ? 0 : area->y1;
 	int32_t x2 = area->x2 >= width ? width - 1 : area->x2;
@@ -1505,13 +1547,22 @@ static void blit_plain(uint16_t *dst, const uint16_t *src, const lv_area_t *area
 	}
 	size_t span = (size_t)(x2 - x1 + 1) * sizeof(uint16_t);
 	for (int32_t y = y1; y <= y2; y++) {
-		memcpy(dst + (size_t)y * width + x1, src + (size_t)y * width + x1, span);
+		if (map) {
+			uint16_t *dst_row = dst + (size_t)y * width;
+			const uint16_t *src_row = src + (size_t)y * width;
+			for (int32_t x = x1; x <= x2; x++) {
+				dst_row[x] = colortemp_map_pixel(src_row[x]);
+			}
+		} else {
+			memcpy(dst + (size_t)y * width + x1, src + (size_t)y * width + x1, span);
+		}
 	}
 }
 
 static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
 	bool second_page;
 	bool staged = fb_rot_mode != LV_DISPLAY_ROTATION_0 || fb_visualiser;
+	bool map = !colortemp_is_neutral();
 
 	if (staged) {
 		// Collect this frame's damage; the copy happens once, on the last
@@ -1538,15 +1589,16 @@ static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *
 			uint16_t *dst_page = (uint16_t *)(fb_mem + (second_page ? fb_page_size : 0));
 			if (fb_rot_mode == LV_DISPLAY_ROTATION_270) {
 				blit_rotated_270(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.yres,
-								 (int32_t)fb_var.xres, (int32_t)fb_var.yres);
+								 (int32_t)fb_var.xres, (int32_t)fb_var.yres, map);
 			} else if (fb_rot_mode == LV_DISPLAY_ROTATION_90) {
 				blit_rotated_90(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.yres,
-								(int32_t)fb_var.xres, (int32_t)fb_var.yres);
+								(int32_t)fb_var.xres, (int32_t)fb_var.yres, map);
 			} else if (fb_rot_mode == LV_DISPLAY_ROTATION_180) {
 				blit_rotated_180(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.xres,
-								 (int32_t)fb_var.yres);
+								 (int32_t)fb_var.yres, map);
 			} else {
-				blit_plain(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.xres, (int32_t)fb_var.yres);
+				blit_plain(dst_page, (const uint16_t *)px, &redraw, (int32_t)fb_var.xres, (int32_t)fb_var.yres,
+						   map);
 			}
 		}
 		if (fb_visualiser) {
@@ -1558,6 +1610,18 @@ static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *
 		area_clear(&rot_frame_dirty);
 	} else {
 		second_page = (px >= fb_mem + fb_page_size);
+		// Unrotated direct mode: LVGL renders into the framebuffer page itself,
+		// so map only this dirty rectangle in place as it is flushed. The other
+		// page's sync copy is not flushed (and already carries its own mapped
+		// pixels), so no pixel is mapped twice and the page bookkeeping above is
+		// untouched.
+		if (map && lv_display_get_color_format(disp) == LV_COLOR_FORMAT_RGB565) {
+			int32_t x1 = area->x1 < 0 ? 0 : area->x1;
+			int32_t y1 = area->y1 < 0 ? 0 : area->y1;
+			int32_t x2 = area->x2 >= (int32_t)fb_var.xres ? (int32_t)fb_var.xres - 1 : area->x2;
+			int32_t y2 = area->y2 >= (int32_t)fb_var.yres ? (int32_t)fb_var.yres - 1 : area->y2;
+			colortemp_map_rect((uint16_t *)px, (int)fb_var.xres, (int)x1, (int)y1, (int)x2, (int)y2);
+		}
 	}
 
 	if (lv_display_flush_is_last(disp)) {
@@ -1961,6 +2025,18 @@ static bool find_touch_node(char *out, size_t out_size) {
 	return false;
 }
 
+// P9 colour temperature on the plain fbdev fallback. LV_LINUX_FBDEV_RENDER_MODE
+// is PARTIAL, so the driver hands over a contiguous area in logical
+// coordinates; map it in place before the driver rotates/copies it to /dev/fb0.
+static lv_display_flush_cb_t fbdev_flush_orig;
+
+static void fbdev_colortemp_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
+	if (!colortemp_is_neutral() && lv_display_get_color_format(disp) == LV_COLOR_FORMAT_RGB565) {
+		colortemp_map_span((uint16_t *)px, (int)(lv_area_get_width(area) * lv_area_get_height(area)));
+	}
+	fbdev_flush_orig(disp, area, px);
+}
+
 static lv_display_t *init_target_display(void) {
 	// Tear-free page flipping when the framebuffer supports it...
 	lv_display_t *disp = try_panned_display();
@@ -1974,6 +2050,10 @@ static lv_display_t *init_target_display(void) {
 			return NULL;
 		}
 		lv_linux_fbdev_set_file(disp, "/dev/fb0");
+		fbdev_flush_orig = lv_display_get_flush_cb(disp);
+		if (fbdev_flush_orig) {
+			lv_display_set_flush_cb(disp, fbdev_colortemp_flush_cb);
+		}
 	}
 
 	// The panel as the kernel describes it, not by its number; event1 and then
@@ -2163,6 +2243,8 @@ int main(int argc, char **argv) {
 	playlist_set_mode((playback_mode_t)config_get_int("player", "playback_mode", 0));
 	// The equalizer's bands and switch, before any playback can start.
 	eq_init();
+	// P9 screen colour temperature, before the first frame is flushed.
+	colortemp_init();
 	// Gapless playback, before anything can start: the engine reads this at
 	// the end of every track.
 	audio_set_gapless(config_get_int("audio", "gapless", 0) != 0);

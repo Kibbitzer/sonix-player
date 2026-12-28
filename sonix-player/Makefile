@@ -279,7 +279,7 @@ TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=buil
 			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
-.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytmdl-queue test-ytm-albums test-tagwrite test-smartmix test-playlist-edit test-album-state test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio test-rageos test-preboot test-player-ui test-medialist-window test-cover-warmup test-coverloader test-flow-sleeves
+.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytmdl-queue test-ytm-albums test-tagwrite test-smartmix test-playlist-edit test-album-state test-theme-schedule test-brightness-schedule test-colortemp test-home-text test-visualiser-audio test-rageos test-preboot test-player-ui test-medialist-window test-cover-warmup test-coverloader test-flow-sleeves
 
 all: host compile_commands.json
 
@@ -593,6 +593,20 @@ $(BRIGHTNESS_SCHEDULE_TEST): build_host/test_brightness_schedule.o \
 
 build_host/test_brightness_schedule.o: tools/test_brightness_schedule.c \
 		src/system/device/brightnessschedule.h src/system/device/power.h src/system/core/config.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+# P9 software screen colour temperature: neutral identity, warm/cool channel
+# shifts, RGB565 clamping, level bounds, rectangle mapping and config round-trip.
+COLORTEMP_TEST = build_host/test_colortemp
+test-colortemp: $(COLORTEMP_TEST)
+	./$(COLORTEMP_TEST)
+
+$(COLORTEMP_TEST): build_host/test_colortemp.o build_host/system/device/colortemp.o \
+		build_host/system/core/config.o
+	$(CC) -o $@ $^
+
+build_host/test_colortemp.o: tools/test_colortemp.c src/system/device/colortemp.h src/system/core/config.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
 

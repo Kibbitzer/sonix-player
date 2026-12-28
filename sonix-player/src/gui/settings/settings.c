@@ -28,6 +28,7 @@
 #include "src/system/audio/headset.h"
 #include "src/system/core/lang.h"
 #include "src/system/device/brightnessschedule.h"
+#include "src/system/device/colortemp.h"
 #include "src/system/device/power.h"
 #include "src/system/device/screenshot.h"
 #include "src/system/device/system.h"
@@ -64,6 +65,9 @@ static lv_obj_t *brightness_slider;
 static lv_obj_t *brightness_value;
 static lv_obj_t *brightness_auto_switch;
 static bool brightness_syncing;
+static lv_obj_t *color_temp_slider;
+static lv_obj_t *color_temp_value;
+static bool color_temp_syncing;
 static lv_obj_t *screen_off_value;
 static lv_obj_t *screen_off_slider;
 static lv_obj_t *doubletap_switch;
@@ -317,6 +321,41 @@ static void brightness_auto_toggle_cb(lv_event_t *e) {
 	brightness_schedule_set_enabled(lv_obj_has_state(brightness_auto_switch, LV_STATE_CHECKED));
 }
 
+// P9 screen colour temperature: live preview while dragging, persisted when
+// the finger lifts (like the brightness slider). Neutral does no pixel work.
+static void color_temp_show_value(int level) {
+	const char *text = level < COLORTEMP_NEUTRAL	? tr("screen_color_temp_warm")
+					   : level > COLORTEMP_NEUTRAL ? tr("screen_color_temp_cool")
+												   : tr("screen_color_temp_neutral");
+	lv_label_set_text(color_temp_value, text);
+}
+
+static void color_temp_redraw(void) {
+	lv_obj_invalidate(lv_screen_active());
+	lv_obj_invalidate(lv_layer_top());
+	lv_obj_invalidate(lv_layer_sys());
+}
+
+static void color_temp_changed_cb(lv_event_t *e) {
+	(void)e;
+	if (color_temp_syncing) {
+		return;
+	}
+	int level = (int)lv_slider_get_value(color_temp_slider);
+	colortemp_set_level(level);
+	color_temp_show_value(level);
+	color_temp_redraw();
+}
+
+static void color_temp_released_cb(lv_event_t *e) {
+	(void)e;
+	if (color_temp_syncing) {
+		return;
+	}
+	colortemp_set_level((int)lv_slider_get_value(color_temp_slider));
+	colortemp_save();
+}
+
 // The panel's real range is only known after power_init() has run, which is
 // after the GUI is built -- so the slider syncs itself every time the page
 // comes up.
@@ -337,6 +376,14 @@ static void screensettings_loaded_cb(lv_event_t *e) {
 	brightness_syncing = false;
 	brightness_show_value(value, max);
 	brightness_auto_refresh();
+
+	if (color_temp_slider) {
+		int color_temp = colortemp_get_level();
+		color_temp_syncing = true;
+		lv_slider_set_value(color_temp_slider, color_temp, LV_ANIM_OFF);
+		color_temp_syncing = false;
+		color_temp_show_value(color_temp);
+	}
 
 	// The emulator settings page writes the same preference: resync
 	// from it (any landscape mode reads as on).
@@ -427,6 +474,21 @@ static void build_screen_page(gui_config_t *cfg) {
 	lv_label_set_text(brightness_auto_note, tr("screen_brightness_auto_note"));
 	brightness_schedule_set_enabled_listener(brightness_auto_refresh);
 	brightness_auto_refresh();
+
+	// P9 colour temperature: 0 warm, 50 neutral, 100 cool. The card's slider is
+	// continuous (101 steps, no tick marks); the value label names the end.
+	settingsrow_slider(container, "screen_color_temp", COLORTEMP_MAX - COLORTEMP_MIN + 1, &color_temp_value,
+					   &color_temp_slider, color_temp_changed_cb);
+	lv_obj_add_event_cb(color_temp_slider, color_temp_released_cb, LV_EVENT_RELEASED, NULL);
+	int color_temp = colortemp_get_level();
+	lv_slider_set_value(color_temp_slider, color_temp, LV_ANIM_OFF);
+	color_temp_show_value(color_temp);
+	lv_obj_t *color_temp_note = lv_label_create(container);
+	lv_label_set_long_mode(color_temp_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(color_temp_note, lv_pct(100));
+	lv_obj_add_style(color_temp_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(color_temp_note, &font_ui_22, 0);
+	lv_label_set_text(color_temp_note, tr("screen_color_temp_note"));
 
 	// How long the panel waits before it goes dark. Straight under the
 	// brightness: both are about the panel, and the one that switches it off is
