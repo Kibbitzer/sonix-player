@@ -231,6 +231,8 @@ Estado: **2026-12-26**; atualizado **2026-12-27**. Base empacotada `cacd8b7` (Re
 
 **Aceite:** relatório de medição com gargalo identificado + correção com evidência antes/depois em device; troca de faixa (gesto e botão) mostra capa em cache imediatamente e full em tempo aceitável; nenhuma regressão em lista/backdrop.
 
+**Resultado P6 (2026-12-28, local; device não testado):** instrumentação leve `SONIX_COVER_TRACE` adicionada em `coverloader.c` (timestamps monotônicos de request, queue/start/done do prefetch, preview_ready/take, cover_ready/backdrop_ready). Gargalo de agendamento identificado no worker: o prefetch do próximo/anterior rodava depois de `album_job` e de `next_pending()` (todas as linhas `list_window` pendentes, inclusive de página de lista já oculta cujos timers foram pausados); em troca rápida/lista com decodes lentos o prefetch da faixa vizinha ficava na fila por trás de decodes antigos e a troca seguinte caía em decode frio. Corrigido no worker: `next_prefetch_locked()` agora é atendido antes de album/lista/saver/warm (após player/neighbour/transição, que continuam à frente). Regressão em `tools/test_coverloader.c` cobre prefetch disponível enquanto linha de lista pendente existe. Medição host (`test_cover_warmup`): hit do player cover pré-aquecido ~5,2 ms vs decode frio ~9,0 ms; preview em cache ~0,28 ms; `test_coverloader` 28 checks OK. Device (R1) não disponível nesta sessão: sem medição/validação em hardware; permanece validar `SONIX_COVER_TRACE` no R1 (gesto vs botão, local vs YTM).
+
 ---
 
 ## P7 — Podcasts expandidos (ADIADO em 2026-12-28 — não executar nesta rodada)
@@ -270,6 +272,7 @@ Estado: **2026-12-26**; atualizado **2026-12-27**. Base empacotada `cacd8b7` (Re
 **Passos mínimos:** inspecionar kernel/config do HiBy no repo/firmware (módulos gadget, UDC, configfs, script de init USB, USB PID/VID atual); consultar manual/especificações do MyLink 2018 e relatos de compatibilidade; se possível, teste passivo de enumeração/descritores no host ou no carro sem gravar firmware; registrar comandos/arquivos analisados. Nunca alterar partições/firmware nesta fase.
 
 **Aceite:** documento em `PLAN.md`/relatório (e `ISSUES.md` se virar issue) com matriz de protocolos × suporte do HiBy × suporte do MyLink, recomendações (ex.: UMS read-only, Bluetooth, ou “inviável”), bloqueios técnicos e próximo passo proposto.
+
 
 ---
 

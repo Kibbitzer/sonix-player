@@ -160,6 +160,20 @@ int main(void) {
 	CHECK(next_pending() == 3, "sharp load did not run after previews");
 	pthread_mutex_unlock(&lock);
 
+	// Next/previous prefetch must be pickable while stale list-window sharp
+	// loads are still pending; the worker runs it before next_pending() so a
+	// hidden list page cannot starve the neighbour cover.
+	reset_state();
+	pthread_mutex_lock(&lock);
+	slot_request_locked(0, "/music/stale-list.mp3", 72, false, true, 0);
+	CHECK(next_pending() == 0, "stale list row not pending");
+	pthread_mutex_unlock(&lock);
+	coverloader_prefetch_player("/music/next-track.mp3", 360, 360);
+	pthread_mutex_lock(&lock);
+	CHECK(next_prefetch_locked() >= 0, "prefetch not available while list slots pend");
+	CHECK(next_pending() == 0, "list slot disappeared unexpectedly");
+	pthread_mutex_unlock(&lock);
+
 	// Neighbour prefetch: one job per source, deduplicated while pending or
 	// running, only two neighbours kept, and discard bumps generation/clears
 	// pending work.

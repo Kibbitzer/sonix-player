@@ -150,6 +150,23 @@ static int priority_slot = -1;
 static bool flow_fast_motion;
 static bool transition_active;
 
+// Light timing trace, off unless SONIX_COVER_TRACE is set in the environment.
+// Events are written on the thread that did the work; only for diagnosis.
+static void cover_trace(const char *event, const char *path) {
+	static int enabled = -1;
+	if (enabled < 0) {
+		enabled = getenv("SONIX_COVER_TRACE") != NULL;
+	}
+	if (!enabled) {
+		return;
+	}
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	const char *base = path ? strrchr(path, '/') : NULL;
+	fprintf(stderr, "[cover %ld.%03ld] %s %s\n", (long)ts.tv_sec, ts.tv_nsec / 1000000, event,
+			base ? base + 1 : (path ? path : ""));
+}
+
 static int slot_rank(const slot_t *slot, int i) {
 	if (slot->flow) {
 		return slot->rank;
@@ -265,6 +282,7 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 				job->preview = preview;
 				job->preview.dsc.data = job->preview.pixels;
 				job->preview_done = true;
+				cover_trace("preview_ready", path);
 			} else {
 				cover_free(&preview);
 			}
@@ -293,6 +311,7 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 		job->first = first;
 		job->found = found;
 		job->cover_done = true;
+		cover_trace("cover_ready", path);
 		if (!found || sw <= 0 || sh <= 0) {
 			job->done = true;
 			job->running = false;
@@ -313,6 +332,7 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 		} else {
 			job->second = second;
 			job->done = true;
+			cover_trace("backdrop_ready", path);
 		}
 		pthread_mutex_unlock(&lock);
 		return;
@@ -343,6 +363,17 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 		}
 	}
 	pthread_mutex_unlock(&lock);
+}
+
+// Next/previous cover prefetch waiting for the worker. Kept separate so the
+// worker can run it ahead of stale list-window sharp decodes.
+static int next_prefetch_locked(void) {
+	for (int i = 0; i < PREFETCH_MAX; i++) {
+		if (prefetch_jobs[i].pending && !prefetch_jobs[i].running) {
+			return i;
+		}
+	}
+	return -1;
 }
 
 // Answers the question waiting in player_id_job. Called without the lock.
@@ -580,6 +611,31 @@ static void *worker(void *arg) {
 			continue;
 		}
 
+		// Next/previous prefetch goes before list/album work and warm-up: one
+		// decode fills the player cover and shared thumbnails while the
+		// current track plays. Stale list rows left from a page that is no
+		// longer on screen must not starve it.
+		int pj = next_prefetch_locked();
+		if (pj >= 0) {
+			char path[sizeof(prefetch_jobs[pj].path)];
+			memcpy(path, prefetch_jobs[pj].path, sizeof(path));
+			int w = prefetch_jobs[pj].w, h = prefetch_jobs[pj].h;
+			uint32_t generation = prefetch_jobs[pj].generation;
+			prefetch_jobs[pj].pending = false;
+			prefetch_jobs[pj].running = true;
+			pthread_mutex_unlock(&lock);
+			cover_trace("prefetch_start", path);
+			cover_prefetch_player(path, w, h, prefetch_preview_sizes,
+								  (int)(sizeof(prefetch_preview_sizes) / sizeof(prefetch_preview_sizes[0])));
+			cover_trace("prefetch_done", path);
+			pthread_mutex_lock(&lock);
+			if (prefetch_jobs[pj].generation == generation) {
+				prefetch_jobs[pj].running = false;
+			}
+			pthread_mutex_unlock(&lock);
+			continue;
+		}
+
 		// The cover grid's list of albums: a single walk, then the grid's own
 		// tile thumbnails below it.
 		if (album_job.pending && !album_job.running) {
@@ -589,33 +645,6 @@ static void *worker(void *arg) {
 
 		int index = next_pending();
 		if (index < 0) {
-			// Next/previous prefetch, after visible list rows and before saver
-			// and background warm: one decode fills the player cover and the
-			// shared thumbnail cache.
-			int pj = -1;
-			for (int i = 0; i < PREFETCH_MAX; i++) {
-				if (prefetch_jobs[i].pending && !prefetch_jobs[i].running) {
-					pj = i;
-					break;
-				}
-			}
-			if (pj >= 0) {
-				char path[sizeof(prefetch_jobs[pj].path)];
-				memcpy(path, prefetch_jobs[pj].path, sizeof(path));
-				int w = prefetch_jobs[pj].w, h = prefetch_jobs[pj].h;
-				uint32_t generation = prefetch_jobs[pj].generation;
-				prefetch_jobs[pj].pending = false;
-				prefetch_jobs[pj].running = true;
-				pthread_mutex_unlock(&lock);
-				cover_prefetch_player(path, w, h, prefetch_preview_sizes,
-									  (int)(sizeof(prefetch_preview_sizes) / sizeof(prefetch_preview_sizes[0])));
-				pthread_mutex_lock(&lock);
-				if (prefetch_jobs[pj].generation == generation) {
-					prefetch_jobs[pj].running = false;
-				}
-				pthread_mutex_unlock(&lock);
-				continue;
-			}
 			if (saver_job.pending && !saver_job.running) {
 				// It is a picture for a screen that is off, and nothing on screen
 				// is waiting for it.
@@ -1086,6 +1115,7 @@ static void dual_request(dual_job_t *job, const char *path, int first_w, int fir
 	job->second_w = second_w;
 	job->second_h = second_h;
 	job->pending = true;
+	cover_trace(job == &player_job ? "player_request" : (job == &neighbour_job ? "neighbour_request" : "job_request"), job->path);
 
 	pthread_cond_signal(&wakeup);
 	pthread_mutex_unlock(&lock);
@@ -1242,6 +1272,7 @@ bool coverloader_take_player_preview(cover_image_t *out) {
 	out->dsc.data = out->pixels;
 	memset(&player_job.preview, 0, sizeof(player_job.preview));
 	player_job.preview_done = false;
+	cover_trace("preview_take", player_job.path);
 	pthread_mutex_unlock(&lock);
 	return true;
 }
@@ -1298,6 +1329,7 @@ void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {
 		prefetch_jobs[slot].w = cover_w;
 		prefetch_jobs[slot].h = cover_h;
 		prefetch_jobs[slot].pending = true;
+		cover_trace("prefetch_queue", path);
 		pthread_cond_signal(&wakeup);
 		pthread_mutex_unlock(&lock);
 		return;
@@ -1327,6 +1359,7 @@ void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {
 	prefetch_jobs[slot].h = cover_h;
 	prefetch_jobs[slot].pending = true;
 	prefetch_jobs[slot].running = false;
+	cover_trace("prefetch_queue", path);
 	pthread_cond_signal(&wakeup);
 	pthread_mutex_unlock(&lock);
 }
