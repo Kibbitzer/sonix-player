@@ -315,6 +315,42 @@ Recomendação: testar primeiro UMS atual (modo armazenamento do HiBy, cartão F
 
 ---
 
+## P9.1 — Refinar granularidade da temperatura de cor (white balance)
+
+**Pedido (2026-12-28):** reduzir o range do controle de temperatura de cor para 1/3 do atual, focado no centro neutro (clamping das extremidades), para aumentar granularidade; e adicionar opção extra, habilitada por toggle, para ajustar canais R, G e B individualmente.
+
+**Escopo:** alterar apenas o módulo/UI existente de P9 (`colortemp.{c,h}`, settings Tela, i18n, testes). Sem mudanças de kernel/firmware/dependências.
+
+**Mudanças:**
+- Redefinir range persistido `[screen] color_temp` para escala reduzida (1/3 do range atual) com neutro no centro e clamp dos extremos; manter compatibilidade/backward com valores antigos (migrar/clamp) ou documentar reset.
+- Aumentar granularidade do slider (passo menor) e preview imediato.
+- Adicionar toggle (ex.: `color_temp_advanced`/`color_temp_rgb`) em Configurações → Tela para habilitar ajuste individual de R/G/B.
+- Quando toggle ativo, mostrar 3 sliders/campos R/G/B (0–100 ou offset) com preview e persistência (`[screen] color_temp_r/g/b`), aplicando LUT por canal; quando desativo, usar apenas temperatura global e ignorar/ocultar os canais.
+- Manter neutro global e neutro RGB como no-op exato; recalcular LUTs ao mudar qualquer valor.
+- i18n 14 idiomas + mirror host; testes host para range/clamp/migração/toggle/Round-trip RGB; build/test/smoke.
+
+**Aceite:** slider global mais fino e centrado; toggle ativa ajuste RGB individual com preview/persistência; neutro continua no-op; sem regressão de FPS/UI; build/testes passam.
+
+---
+
+## P10 — Simplificar UI do preboot (estilo TTY/bootloader antigo)
+
+**Pedido (2026-12-28):** refazer a UI do preboot com visual mais simples, estilo TTY/bootloader Android antigo tradicional. Navegação com Vol Up/Down, seleção com Power ou Play/Pause.
+
+**Escopo:** alterar apenas a tela/mensagem/fluxo do preboot existente (`src/system/device/preboot.c` e módulos de input/display associados), sem mudar a lógica de boot/selector de Rockbox já implementada. Sem novas dependências, kernel/firmware intocados.
+
+**Mudanças:**
+- Substituir UI gráfica atual do preboot por tela texto simples (TTY): fundo preto, texto monoespaçado, cursor/destaque simples, sem animações/ícones pesados.
+- Layout mínimo: título curto, lista de opções (Sonix / Rockbox / talvez recovery), instrução de teclas, timeout curto.
+- Mapear Vol Up/Down para navegar, Power ou Play/Pause para selecionar; manter fallback de teclas existentes se necessário.
+- Manter timeout e seleção padrão (Sonix) segura; logar escolha.
+- Textos curtos e tradução se aplicável; evitar i18n complexa se preboot rodar antes de montar recursos.
+- Testes host/device: build host/target/check-abi, smoke preboot, validação manual no R1 quando montado; sem push.
+
+**Aceite:** preboot simples estilo TTY, navegação Vol Up/Down e seleção Power/Play-Pause funcionando, sem regressão no boot normal/Rockbox, build/testes OK.
+
+---
+
 ## Build, testes e verificação
 
 ```sh

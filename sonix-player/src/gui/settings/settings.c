@@ -67,6 +67,10 @@ static lv_obj_t *brightness_auto_switch;
 static bool brightness_syncing;
 static lv_obj_t *color_temp_slider;
 static lv_obj_t *color_temp_value;
+static lv_obj_t *color_temp_rgb_switch;
+static lv_obj_t *color_temp_ch_sliders[3];
+static lv_obj_t *color_temp_ch_values[3];
+static lv_obj_t *color_temp_ch_cards[3];
 static bool color_temp_syncing;
 static lv_obj_t *screen_off_value;
 static lv_obj_t *screen_off_slider;
@@ -336,12 +340,35 @@ static void color_temp_redraw(void) {
 	lv_obj_invalidate(lv_layer_sys());
 }
 
+static void color_temp_channel_show(int channel) {
+	lv_label_set_text_fmt(color_temp_ch_values[channel], "%d", colortemp_get_channel(channel));
+	lv_slider_set_value(color_temp_ch_sliders[channel], colortemp_get_channel(channel), LV_ANIM_OFF);
+}
+
+// Shows the RGB toggle state and its three sliders; the sliders (and their
+// note) are hidden while the toggle is off, when they have no effect.
+static void color_temp_rgb_refresh(void) {
+	bool on = colortemp_get_rgb_enabled();
+	if (on) {
+		lv_obj_add_state(color_temp_rgb_switch, LV_STATE_CHECKED);
+	} else {
+		lv_obj_remove_state(color_temp_rgb_switch, LV_STATE_CHECKED);
+	}
+	for (int i = 0; i < 3; i++) {
+		if (!color_temp_ch_cards[i]) {
+			continue;
+		}
+		lv_obj_set_hidden(color_temp_ch_cards[i], !on);
+		color_temp_channel_show(i);
+	}
+}
+
 static void color_temp_changed_cb(lv_event_t *e) {
 	(void)e;
 	if (color_temp_syncing) {
 		return;
 	}
-	int level = (int)lv_slider_get_value(color_temp_slider);
+	int level = COLORTEMP_MIN + (int)lv_slider_get_value(color_temp_slider);
 	colortemp_set_level(level);
 	color_temp_show_value(level);
 	color_temp_redraw();
@@ -352,7 +379,34 @@ static void color_temp_released_cb(lv_event_t *e) {
 	if (color_temp_syncing) {
 		return;
 	}
-	colortemp_set_level((int)lv_slider_get_value(color_temp_slider));
+	colortemp_set_level(COLORTEMP_MIN + (int)lv_slider_get_value(color_temp_slider));
+	colortemp_save();
+}
+
+static void color_temp_rgb_toggle_cb(lv_event_t *e) {
+	(void)e;
+	colortemp_set_rgb_enabled(lv_obj_has_state(color_temp_rgb_switch, LV_STATE_CHECKED));
+	colortemp_save();
+	color_temp_rgb_refresh();
+	color_temp_redraw();
+}
+
+static void color_temp_channel_changed_cb(lv_event_t *e) {
+	int channel = (int)(intptr_t)lv_event_get_user_data(e);
+	if (channel < 0 || channel > 2 || !color_temp_ch_sliders[channel]) {
+		return;
+	}
+	colortemp_set_channel(channel, (int)lv_slider_get_value(color_temp_ch_sliders[channel]));
+	lv_label_set_text_fmt(color_temp_ch_values[channel], "%d", colortemp_get_channel(channel));
+	color_temp_redraw();
+}
+
+static void color_temp_channel_released_cb(lv_event_t *e) {
+	int channel = (int)(intptr_t)lv_event_get_user_data(e);
+	if (channel < 0 || channel > 2 || !color_temp_ch_sliders[channel]) {
+		return;
+	}
+	colortemp_set_channel(channel, (int)lv_slider_get_value(color_temp_ch_sliders[channel]));
 	colortemp_save();
 }
 
@@ -380,9 +434,10 @@ static void screensettings_loaded_cb(lv_event_t *e) {
 	if (color_temp_slider) {
 		int color_temp = colortemp_get_level();
 		color_temp_syncing = true;
-		lv_slider_set_value(color_temp_slider, color_temp, LV_ANIM_OFF);
+		lv_slider_set_value(color_temp_slider, color_temp - COLORTEMP_MIN, LV_ANIM_OFF);
 		color_temp_syncing = false;
 		color_temp_show_value(color_temp);
+		color_temp_rgb_refresh();
 	}
 
 	// The emulator settings page writes the same preference: resync
@@ -475,13 +530,14 @@ static void build_screen_page(gui_config_t *cfg) {
 	brightness_schedule_set_enabled_listener(brightness_auto_refresh);
 	brightness_auto_refresh();
 
-	// P9 colour temperature: 0 warm, 50 neutral, 100 cool. The card's slider is
-	// continuous (101 steps, no tick marks); the value label names the end.
+	// P9 colour temperature: MIN warm, NEUTRAL centre, MAX cool. The persisted
+	// scale is the centre third of the original range, in tenths, so the slider
+	// offers finer steps around neutral.
 	settingsrow_slider(container, "screen_color_temp", COLORTEMP_MAX - COLORTEMP_MIN + 1, &color_temp_value,
 					   &color_temp_slider, color_temp_changed_cb);
 	lv_obj_add_event_cb(color_temp_slider, color_temp_released_cb, LV_EVENT_RELEASED, NULL);
 	int color_temp = colortemp_get_level();
-	lv_slider_set_value(color_temp_slider, color_temp, LV_ANIM_OFF);
+	lv_slider_set_value(color_temp_slider, color_temp - COLORTEMP_MIN, LV_ANIM_OFF);
 	color_temp_show_value(color_temp);
 	lv_obj_t *color_temp_note = lv_label_create(container);
 	lv_label_set_long_mode(color_temp_note, LV_LABEL_LONG_WRAP);
@@ -489,6 +545,22 @@ static void build_screen_page(gui_config_t *cfg) {
 	lv_obj_add_style(color_temp_note, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(color_temp_note, &font_ui_22, 0);
 	lv_label_set_text(color_temp_note, tr("screen_color_temp_note"));
+
+	// Optional individual R/G/B adjustment; hidden and ignored while off.
+	settingsrow_toggle(container, "screen_color_temp_rgb", &color_temp_rgb_switch, color_temp_rgb_toggle_cb);
+	static const char *const RGB_NAMES[3] = {"screen_color_temp_r", "screen_color_temp_g", "screen_color_temp_b"};
+	for (int i = 0; i < 3; i++) {
+		color_temp_ch_cards[i] =
+			settingsrow_slider(container, RGB_NAMES[i], COLORTEMP_CHANNEL_MAX - COLORTEMP_CHANNEL_MIN + 1,
+							   &color_temp_ch_values[i], &color_temp_ch_sliders[i], NULL);
+		lv_obj_add_event_cb(color_temp_ch_sliders[i], color_temp_channel_changed_cb, LV_EVENT_VALUE_CHANGED,
+							(void *)(intptr_t)i);
+		lv_obj_add_event_cb(color_temp_ch_sliders[i], color_temp_channel_released_cb, LV_EVENT_RELEASED,
+							(void *)(intptr_t)i);
+		lv_slider_set_value(color_temp_ch_sliders[i], colortemp_get_channel(i), LV_ANIM_OFF);
+		lv_label_set_text_fmt(color_temp_ch_values[i], "%d", colortemp_get_channel(i));
+	}
+	color_temp_rgb_refresh();
 
 	// How long the panel waits before it goes dark. Straight under the
 	// brightness: both are about the panel, and the one that switches it off is

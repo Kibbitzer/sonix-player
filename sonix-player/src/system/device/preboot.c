@@ -200,7 +200,6 @@ void preboot_run_if_wanted(void) {}
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <ft2build.h>
 #include <limits.h>
 #include <linux/fb.h>
 #include <poll.h>
@@ -211,7 +210,6 @@ void preboot_run_if_wanted(void) {}
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include FT_FREETYPE_H
 
 #include "src/system/core/respath.h"
 #include "src/system/device/system.h"
@@ -325,134 +323,133 @@ static void fb_clear(const preboot_fb_t *fb, preboot_rgb_t c) {
 	}
 }
 
-static void fb_blend_px(const preboot_fb_t *fb, int x, int y, preboot_rgb_t c, int a) {
-	if (!fb->mem || a <= 0 || x < 0 || y < 0 || x >= (int)fb->var.xres || y >= (int)fb->var.yres) {
+static void fb_set_px(const preboot_fb_t *fb, int x, int y, preboot_rgb_t c) {
+	if (!fb->mem || x < 0 || y < 0 || x >= (int)fb->var.xres || y >= (int)fb->var.yres) {
 		return;
 	}
-	if (a > 255) {
-		a = 255;
-	}
 	uint8_t *p = fb->mem + (size_t)y * (size_t)fb->stride + (size_t)x * (fb->var.bits_per_pixel / 8);
-	int r, g, b;
 	if (fb->var.bits_per_pixel == 16) {
-		uint16_t v = (uint16_t)(p[0] | (p[1] << 8));
-		r = (v >> 8) & 0xF8;
-		g = (v >> 3) & 0xFC;
-		b = (v << 3) & 0xF8;
-	} else {
-		b = p[0];
-		g = p[1];
-		r = p[2];
-	}
-	r += (c.r - r) * a / 255;
-	g += (c.g - g) * a / 255;
-	b += (c.b - b) * a / 255;
-	if (fb->var.bits_per_pixel == 16) {
-		uint16_t v = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+		uint16_t v = (uint16_t)(((c.r & 0xF8) << 8) | ((c.g & 0xFC) << 3) | (c.b >> 3));
 		p[0] = (uint8_t)v;
 		p[1] = (uint8_t)(v >> 8);
 	} else {
-		p[0] = (uint8_t)b;
-		p[1] = (uint8_t)g;
-		p[2] = (uint8_t)r;
+		p[0] = c.b;
+		p[1] = c.g;
+		p[2] = c.r;
 		p[3] = 0xFF;
 	}
 }
 
-static void font_open(FT_Library *lib, FT_Face *face) {
-	static const char *const files[] = {
-		SONIX_RESOURCE_DIR "/fonts/bold.ttf",
-		SONIX_RESOURCE_DIR "/fonts/bold.otf",
-		SONIX_RESOURCE_DIR "/fonts/default.otf",
-	};
-	*lib = NULL;
-	*face = NULL;
-	if (FT_Init_FreeType(lib) != 0) {
-		return;
-	}
-	for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
-		if (access(files[i], R_OK) == 0 && FT_New_Face(*lib, files[i], 0, face) == 0) {
-			return;
+static void fb_fill_rect(const preboot_fb_t *fb, int x, int y, int w, int h, preboot_rgb_t c) {
+	for (int yy = y; yy < y + h; yy++) {
+		for (int xx = x; xx < x + w; xx++) {
+			fb_set_px(fb, xx, yy, c);
 		}
-	}
-	*face = NULL;
-}
-
-static void font_close(FT_Library lib, FT_Face face) {
-	if (face) {
-		FT_Done_Face(face);
-	}
-	if (lib) {
-		FT_Done_FreeType(lib);
 	}
 }
 
-static void draw_text(const preboot_fb_t *fb, FT_Face face, const char *text, int px, int center_x, int baseline,
-					  preboot_rgb_t c) {
-	if (!face || FT_Set_Pixel_Sizes(face, 0, (FT_UInt)px) != 0) {
-		return;
-	}
-	int width = 0;
-	for (const char *p = text; *p; p++) {
-		if (FT_Load_Char(face, (unsigned char)*p, FT_LOAD_DEFAULT) == 0) {
-			width += (int)(face->glyph->advance.x >> 6);
+// Fixed 5x7 monospace glyphs: classic TTY look without FreeType/font files,
+// so the menu works before any resource partition is mounted.
+typedef struct {
+	char ch;
+	uint8_t row[7];
+} preboot_glyph_t;
+
+static const preboot_glyph_t preboot_font[] = {
+	{'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}}, {'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
+	{'C', {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}}, {'D', {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}},
+	{'E', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}}, {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
+	{'G', {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F}}, {'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+	{'I', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1F}}, {'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C}},
+	{'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}}, {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},
+	{'M', {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}}, {'N', {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}},
+	{'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}}, {'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
+	{'Q', {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}}, {'R', {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},
+	{'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}}, {'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+	{'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}}, {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},
+	{'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11}}, {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},
+	{'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}}, {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
+	{'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}}, {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+	{'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}}, {'3', {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E}},
+	{'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}}, {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
+	{'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}}, {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
+	{'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}}, {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
+	{'>', {0x10, 0x08, 0x04, 0x02, 0x04, 0x08, 0x10}}, {'+', {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00}},
+	{'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}}, {'/', {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10}},
+	{':', {0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00}}, {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06}},
+	{',', {0x00, 0x00, 0x00, 0x00, 0x06, 0x04, 0x08}}, {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}},
+	{')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
+};
+
+static const uint8_t *glyph_rows(char ch) {
+	for (size_t i = 0; i < sizeof(preboot_font) / sizeof(preboot_font[0]); i++) {
+		if (preboot_font[i].ch == ch) {
+			return preboot_font[i].row;
 		}
 	}
-	int pen = center_x - width / 2;
+	return NULL;
+}
+
+static int text_width(const char *text, int scale) {
+	size_t n = strlen(text);
+	return n ? (int)n * 6 * scale - scale : 0;
+}
+
+static void draw_text(const preboot_fb_t *fb, const char *text, int x, int y, int scale, preboot_rgb_t c) {
 	for (const char *p = text; *p; p++) {
-		if (FT_Load_Char(face, (unsigned char)*p, FT_LOAD_RENDER) != 0) {
-			continue;
-		}
-		FT_GlyphSlot g = face->glyph;
-		if (g->bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
-			for (unsigned row = 0; row < g->bitmap.rows; row++) {
-				const uint8_t *src = g->bitmap.buffer + (ptrdiff_t)row * g->bitmap.pitch;
-				for (unsigned col = 0; col < g->bitmap.width; col++) {
-					fb_blend_px(fb, pen + g->bitmap_left + (int)col, baseline - g->bitmap_top + (int)row, c, src[col]);
+		const uint8_t *rows = glyph_rows(*p);
+		if (rows) {
+			for (int ry = 0; ry < 7; ry++) {
+				for (int rx = 0; rx < 5; rx++) {
+					if (rows[ry] & (1u << (4 - rx))) {
+						fb_fill_rect(fb, x + rx * scale, y + ry * scale, scale, scale, c);
+					}
 				}
 			}
 		}
-		pen += (int)(g->advance.x >> 6);
+		x += 6 * scale;
 	}
 }
 
-static void paint_menu(const preboot_fb_t *fb, FT_Face face, preboot_choice_t selection) {
-	const preboot_rgb_t bg = {6, 8, 12};
-	const preboot_rgb_t accent = {255, 204, 0};
-	const preboot_rgb_t label = {245, 245, 245};
-	const preboot_rgb_t dim = {150, 158, 170};
+static void paint_menu(const preboot_fb_t *fb, preboot_choice_t selection) {
+	const preboot_rgb_t bg = {0, 0, 0};
+	const preboot_rgb_t fg = {230, 230, 230};
+	const preboot_rgb_t dim = {140, 140, 140};
+	const preboot_rgb_t inv_bg = {230, 230, 230};
+	const preboot_rgb_t inv_fg = {0, 0, 0};
 
 	fb_clear(fb, bg);
 	int w = (int)fb->var.xres;
 	int h = (int)fb->var.yres;
+	int scale = w / 160;
+	if (scale < 2) {
+		scale = 2;
+	}
+	int margin = w * 8 / 100;
 
-	int title_px = w / 13;
-	draw_text(fb, face, "Boot menu", title_px, w / 2, h * 15 / 100, accent);
+	const char *title = "SONIX PREBOOT";
+	int title_scale = scale + 1;
+	draw_text(fb, title, (w - text_width(title, title_scale)) / 2, h * 10 / 100, title_scale, fg);
+	fb_fill_rect(fb, margin, h * 19 / 100, w - margin * 2, 2, dim);
 
-	int first_top = h * 24 / 100;
-	int first_bottom = h * 46 / 100;
-	int second_top = h * 54 / 100;
-	int second_bottom = h * 76 / 100;
-	int label_px = w / 12;
-	int font_pad = label_px * 35 / 100;
-	int first_baseline = (first_top + first_bottom) / 2 + font_pad;
-	int second_baseline = (second_top + second_bottom) / 2 + font_pad;
-
-	draw_text(fb, face, "Sonix OS", label_px, w / 2, first_baseline,
-			  selection == PREBOOT_SONIX_OS ? label : dim);
-	draw_text(fb, face, "Rockbox", label_px, w / 2, second_baseline,
-			  selection == PREBOOT_ROCKBOX ? label : dim);
-	if (selection == PREBOOT_SONIX_OS) {
-		draw_text(fb, face, ">", label_px, w * 12 / 100, first_baseline, accent);
-	} else if (selection == PREBOOT_ROCKBOX) {
-		draw_text(fb, face, ">", label_px, w * 12 / 100, second_baseline, accent);
+	static const char *const labels[] = {"SONIX OS", "ROCKBOX"};
+	const int centers[] = {(h * 24 / 100 + h * 46 / 100) / 2, (h * 54 / 100 + h * 76 / 100) / 2};
+	int row_h = 7 * scale + 2 * scale;
+	for (int i = 0; i < 2; i++) {
+		bool selected = (int)selection == i;
+		char line[32];
+		snprintf(line, sizeof(line), "%s %s", selected ? ">" : " ", labels[i]);
+		int y = centers[i] - row_h / 2;
+		if (selected) {
+			fb_fill_rect(fb, margin, y, w - margin * 2, row_h, inv_bg);
+			draw_text(fb, line, margin + scale, y + scale, scale, inv_fg);
+		} else {
+			draw_text(fb, line, margin + scale, y + scale, scale, dim);
+		}
 	}
 
-	int hint_px = w / 20;
-	if (hint_px < 12) {
-		hint_px = 12;
-	}
-	draw_text(fb, face, "Vol +/-: select   Play/Pause or Power: boot", hint_px, w / 2, h * 89 / 100, dim);
+	draw_text(fb, "VOL +/-: MOVE", margin, h * 81 / 100, scale, dim);
+	draw_text(fb, "POWER/PLAY: BOOT", margin, h * 87 / 100, scale, dim);
 
 	if (fb->pages == 2) {
 		size_t page = (size_t)fb->stride * fb->var.yres;
@@ -462,7 +459,6 @@ static void paint_menu(const preboot_fb_t *fb, FT_Face face, preboot_choice_t se
 	pan.yoffset = 0;
 	ioctl(fb->fd, FBIOPAN_DISPLAY, &pan);
 }
-
 static bool input_bit(const unsigned long *bits, int bit) {
 	return (bits[bit / (8 * (int)sizeof(long))] >> (bit % (8 * (int)sizeof(long)))) & 1UL;
 }
@@ -737,8 +733,6 @@ static preboot_choice_t menu_run(void) {
 	preboot_fb_t fb;
 	preboot_state_t state;
 	preboot_choice_t choice = PREBOOT_SONIX_OS;
-	FT_Library ft_lib = NULL;
-	FT_Face ft_face = NULL;
 	preboot_key_t keys[MAX_KEY_FDS];
 	int key_count = 0;
 	preboot_touch_t touch;
@@ -752,14 +746,13 @@ static preboot_choice_t menu_run(void) {
 		fprintf(stderr, "preboot: no usable framebuffer, starting Sonix OS\n");
 		return PREBOOT_SONIX_OS;
 	}
-	font_open(&ft_lib, &ft_face);
 	int width = (int)fb.var.xres;
 	int height = (int)fb.var.yres;
 	open_touch(&touch, width, height);
 	key_count = discover_keys(keys, key_count, MAX_KEY_FDS, touch.fd >= 0 ? touch.node : NULL);
 
 	preboot_state_init(&state, preboot_last_choice_get(), preboot_now_ms());
-	paint_menu(&fb, ft_face, state.selection);
+	paint_menu(&fb, state.selection);
 	bool dirty = false;
 	uint32_t next_rescan = preboot_now_ms() + INPUT_RESCAN_MS;
 
@@ -898,7 +891,7 @@ static preboot_choice_t menu_run(void) {
 			break;
 		}
 		if (dirty) {
-			paint_menu(&fb, ft_face, state.selection);
+			paint_menu(&fb, state.selection);
 			dirty = false;
 		}
 	}
@@ -909,7 +902,6 @@ static preboot_choice_t menu_run(void) {
 	if (touch.fd >= 0) {
 		close(touch.fd);
 	}
-	font_close(ft_lib, ft_face);
 	fb_close(&fb);
 	return choice;
 }

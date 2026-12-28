@@ -596,8 +596,8 @@ build_host/test_brightness_schedule.o: tools/test_brightness_schedule.c \
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
 
-# P9 software screen colour temperature: neutral identity, warm/cool channel
-# shifts, RGB565 clamping, level bounds, rectangle mapping and config round-trip.
+# P9/P9.1 software screen colour temperature: neutral identity, narrowed range
+# and legacy migration, RGB toggle/channels, warm/cool shifts and config round-trips.
 COLORTEMP_TEST = build_host/test_colortemp
 test-colortemp: $(COLORTEMP_TEST)
 	./$(COLORTEMP_TEST)
