@@ -754,7 +754,7 @@ static int mp4_fixup_walk(const unsigned char *p, size_t n, int64_t delta) {
 			if (plen < 8)
 				return 0;
 			uint32_t cnt = be(payload + 4);
-			if (plen < 8 + (size_t)cnt * 4)
+			if ((size_t)cnt > (plen - 8) / 4)
 				return 0;
 			for (uint32_t j = 0; j < cnt; j++) {
 				unsigned char *e = (unsigned char *)payload + 8 + (size_t)j * 4;
@@ -767,7 +767,7 @@ static int mp4_fixup_walk(const unsigned char *p, size_t n, int64_t delta) {
 			if (plen < 8)
 				return 0;
 			uint32_t cnt = be(payload + 4);
-			if (plen < 8 + (size_t)cnt * 8)
+			if ((size_t)cnt > (plen - 8) / 8)
 				return 0;
 			for (uint32_t j = 0; j < cnt; j++) {
 				unsigned char *e = (unsigned char *)payload + 8 + (size_t)j * 8;
@@ -1337,8 +1337,16 @@ static int ogg_write(FILE *in, FILE *out, const edit_t *edit) {
 		}
 	}
 	// Opus has no header packet after the comment; a trailing packet would be
-	// audio, whose granule position a header repage cannot preserve.
+	// audio, whose granule position a header repage cannot preserve. Vorbis
+	// requires its setup header packet here, and it must be the setup header.
 	if (opus && trailing_len) {
+		free(id_packet.p);
+		free(tags_packet.p);
+		return 0;
+	}
+	if (vorbis && trailing_len &&
+		(trailing_len < 7 || tags_packet.p[comment_len] != 0x05 ||
+		 memcmp(tags_packet.p + comment_len + 1, "vorbis", 6))) {
 		free(id_packet.p);
 		free(tags_packet.p);
 		return 0;

@@ -232,6 +232,14 @@ with tempfile.TemporaryDirectory() as td:
     assert len(after) == len(before) + 16 and b'co64' in after and b'stco' not in after
     assert [b[0] for b in m4a_top_boxes(after)] == [b'ftyp', b'moov', b'wide', b'free', b'mdat']
     assert m4a_stco_ok(after) and parse_m4a(after)[b'\xa9nam'][1] == grow
+    # A bogus chunk count must be refused before the offset loop (32-bit wrap).
+    for typ, bad_cnt, width in ((b'stco', 0x40000001, 4), (b'co64', 0x20000001, 8)):
+        m4a.write_bytes(build_m4a(co64=(typ == b'co64'), chunks=1))
+        data = bytearray(m4a.read_bytes()); si = data.find(typ)
+        assert si >= 0 and len(data) >= si + 12 + width
+        data[si + 8:si + 12] = struct.pack('>I', bad_cnt)
+        m4a.write_bytes(bytes(data)); original = m4a.read_bytes()
+        assert run(m4a, 2, 'New') == 2 and m4a.read_bytes() == original
     m4a.write_bytes(build_m4a(moov_before=False, genre_gnre=True)); assert run(m4a, 1, 'Rock') == 0
     tags = parse_m4a(m4a.read_bytes()); assert tags[b'\xa9gen'][1] == b'Rock' and b'gnre' not in tags
     # An MP4 without ilst is refused unchanged.
@@ -326,6 +334,12 @@ with tempfile.TemporaryDirectory() as td:
     badv = b'\x03vorbis' + vorbis([b'TITLE=Old'])
     badpage = ogg_page(0x9999, 1, 0, 0, [len(badv)], badv)
     ogg.write_bytes(pages[0] + badpage + audio2); original = ogg.read_bytes()
+    assert run(ogg, 2, 'New') == 2 and ogg.read_bytes() == original
+    # A trailing packet that is not the Vorbis setup header is refused unchanged.
+    comment = b'\x03vorbis' + vorbis([b'TITLE=Old']) + b'\x01'
+    badsetup = b'\x06vorbis' + b'S'*80
+    badshared = ogg_page(0x9999, 1, 0, 0, [len(comment), len(badsetup)], comment + badsetup)
+    ogg.write_bytes(pages[0] + badshared + audio2); original = ogg.read_bytes()
     assert run(ogg, 2, 'New') == 2 and ogg.read_bytes() == original
     # An Ogg with an ID3 prefix is refused unchanged.
     opus.write_bytes(id3([title])[:10+sync(id3([title])[6:10])] + build_opus([b'TITLE=Old'])); original = opus.read_bytes()

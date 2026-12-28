@@ -616,24 +616,29 @@ bool playlists_rename(const char *name, const char *new_name) {
 	return library_playlist_rename(name, new_name);
 }
 
+// Finds a playlist name not already used by the user, from `name (tag)`,
+// `name (tag 2)`, ... Never returns an existing name, so a pre-existing
+// playlist is never dropped just because it looks like a temp one.
+static bool playlist_free_name(const char *name, const char *tag, char *out, size_t size) {
+	for (int n = 1; n <= 999; n++) {
+		int written = n == 1 ? snprintf(out, size, "%s (%s)", name, tag)
+							 : snprintf(out, size, "%s (%s %d)", name, tag, n);
+		if (written < 0 || (size_t)written >= size || written > 200) {
+			return false;
+		}
+		if (!library_playlist_exists(out)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool playlists_replace_tracks(const char *name, const char *const *track_paths, int count) {
 	if (card_mode || !name_is_usable(name) || !track_paths || count <= 0) {
 		return false;
 	}
-	size_t len = strlen(name);
-	static const char replace_suffix[] = " (replace)";
-	static const char backup_suffix[] = " (replace backup)";
 	char temp[201], backup[201];
-	if (len + sizeof(replace_suffix) > sizeof(temp) || len + sizeof(backup_suffix) > sizeof(backup)) {
-		return false;
-	}
-	snprintf(temp, sizeof(temp), "%s%s", name, replace_suffix);
-	snprintf(backup, sizeof(backup), "%s%s", name, backup_suffix);
-	// A leftover from an interrupted write is not a playlist the user made.
-	if (library_playlist_exists(temp) && !library_playlist_drop(temp)) {
-		return false;
-	}
-	if (library_playlist_exists(backup) && !library_playlist_drop(backup)) {
+	if (!playlist_free_name(name, "replace", temp, sizeof(temp))) {
 		return false;
 	}
 	if (!library_playlist_create(temp)) {
@@ -644,6 +649,10 @@ bool playlists_replace_tracks(const char *name, const char *const *track_paths, 
 		return false;
 	}
 	if (library_playlist_exists(name)) {
+		if (!playlist_free_name(name, "replace backup", backup, sizeof(backup))) {
+			library_playlist_drop(temp);
+			return false;
+		}
 		// Keep the old table under a backup name until the new one is in place.
 		if (!library_playlist_rename(name, backup)) {
 			library_playlist_drop(temp);

@@ -302,6 +302,21 @@ int main(void) {
 		  "failed replacement destroyed old playlist");
 	CHECK(!playlists_exists("Smart Mix (replace)") && !playlists_exists("Smart Mix (replace backup)"),
 		  "failed replacement left temp/backup playlist");
+	// Existing user playlists with temp-looking names must survive a replace.
+	CHECK(playlists_create("Smart Mix (replace)") &&
+			  playlists_add_tracks("Smart Mix (replace)", save_list, 2) == 2 &&
+			  playlists_create("Smart Mix (replace backup)") &&
+			  playlists_add_tracks("Smart Mix (replace backup)", save_list, 2) == 2,
+		  "create colliding user playlists");
+	CHECK(playlists_replace_tracks("Smart Mix", replacement, 1) && playlists_count_tracks("Smart Mix") == 1 &&
+			  playlists_has_track("Smart Mix", replacement[0]),
+		  "replace with colliding names");
+	CHECK(playlists_exists("Smart Mix (replace)") && playlists_count_tracks("Smart Mix (replace)") == 2 &&
+			  playlists_has_track("Smart Mix (replace)", save_list[1]) &&
+			  playlists_exists("Smart Mix (replace backup)") &&
+			  playlists_count_tracks("Smart Mix (replace backup)") == 2 &&
+			  playlists_has_track("Smart Mix (replace backup)", save_list[1]),
+		  "colliding user playlists were clobbered");
 	// Replacing an absent name creates the playlist.
 	CHECK(playlists_replace_tracks("New Mix", save_list, 2) && playlists_count_tracks("New Mix") == 2,
 		  "replace absent playlist");
