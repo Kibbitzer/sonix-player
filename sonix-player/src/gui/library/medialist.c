@@ -20,6 +20,7 @@
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/library/libraryscan.h"
 #include "src/gui/library/playlistpage.h"
+#include "src/gui/library/tagedit.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/shell/pulldown.h"
 #include "src/gui/shell/settingsrow.h"
@@ -3903,6 +3904,13 @@ static void menu_details_action(void *user) {
 	}
 }
 
+static void menu_tagedit_action(void *user) {
+	(void)user;
+	if (menu_path[0]) {
+		tagedit_open(menu_path);
+	}
+}
+
 // "Show album": the record this track came off, with everything else on it.
 // The album name is looked up again at the moment it is asked for rather than
 // carried on every row -- one query against a path that is already indexed,
@@ -3951,7 +3959,7 @@ static void menu_btn_cb(lv_event_t *e) {
 		menu_album[0] = '\0';
 	}
 
-	popover_item_t items[5];
+	popover_item_t items[6];
 	int n = 0;
 	// The two "add to" lines stay next to each other: they are the same kind
 	// of thing, and reading past one to reach the other is friction with no
@@ -3979,6 +3987,7 @@ static void menu_btn_cb(lv_event_t *e) {
 		items[n++] = (popover_item_t){"show_album", menu_album_action, NULL};
 	}
 
+	items[n++] = (popover_item_t){"tag_manager_open", menu_tagedit_action, NULL};
 	items[n++] = (popover_item_t){"details", menu_details_action, NULL};
 	popover_show(button, items, n);
 }

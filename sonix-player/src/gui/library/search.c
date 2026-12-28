@@ -7,6 +7,7 @@
 #include <malloc.h>
 
 #include "src/gui/nowplaying/miniplayer.h"
+#include "src/gui/library/tagedit.h"
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/fonts/fonts.h"
@@ -271,6 +272,13 @@ static void remove_menu_show_async(void *user) {
 // names them, and the track leaves the one picked. That menu is built on the
 // next pass of the loop, because this runs inside the click of a row the
 // popover is about to delete.
+static void menu_tagedit_action(void *user) {
+	(void)user;
+	if (menu_path[0]) {
+		tagedit_open(menu_path);
+	}
+}
+
 static void menu_remove_action(void *user) {
 	(void)user;
 	if (menu_playlist_count == 1) {
@@ -317,7 +325,7 @@ static void track_long_pressed_cb(lv_event_t *e) {
 		playlists_for_each(collect_playlist_cb, NULL);
 	}
 
-	popover_item_t items[4];
+	popover_item_t items[5];
 	int n = 0;
 	items[n++] = (popover_item_t){
 		library_fav_contains(menu_path) ? "remove_from_favourites" : "medialist_add_to_favourites", menu_fav_action, NULL,
@@ -329,6 +337,7 @@ static void track_long_pressed_cb(lv_event_t *e) {
 	if (menu_playlist_count > 0) {
 		items[n++] = (popover_item_t){"medialist_remove_from_playlist", menu_remove_action, NULL, false};
 	}
+	items[n++] = (popover_item_t){"tag_manager_open", menu_tagedit_action, NULL, false};
 	popover_show(menu_anchor, items, n);
 }
 

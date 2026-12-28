@@ -279,7 +279,7 @@ TARGET_OBJS = $(APP_SRCS:src/%.c=build_target/%.o) $(APP_CXX_SRCS:src/%.cpp=buil
 			  $(GBA_CORE_TARGET_OBJS) \
 			  $(LVGL_SRCS:$(LVGL_DIR)/%.c=build_target/lvgl/%.o)
 
-.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytmdl-queue test-ytm-albums test-album-state test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio test-rageos test-preboot test-player-ui test-medialist-window test-cover-warmup test-coverloader test-flow-sleeves
+.PHONY: all host target clean compile_commands.json test-backdrop-ink test-backdrop-alignment test-quickpanel-art test-ytmdl test-ytmdl-menu test-ytmdl-queue test-ytm-albums test-tagwrite test-smartmix test-playlist-edit test-album-state test-theme-schedule test-brightness-schedule test-home-text test-visualiser-audio test-rageos test-preboot test-player-ui test-medialist-window test-cover-warmup test-coverloader test-flow-sleeves
 
 all: host compile_commands.json
 
@@ -381,6 +381,10 @@ build_host/test_ytmdl_queue.o: tools/test_ytmdl_queue.c src/system/streaming/ytm
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
 
+# P5 tag manager core (Python byte-level harness compiles tagwrite.c itself).
+test-tagwrite:
+	python3 tools/test_tagwrite.py
+
 ALBUM_STATE_TEST = build_host/test_album_state
 test-album-state: $(ALBUM_STATE_TEST)
 	./$(ALBUM_STATE_TEST)
@@ -389,6 +393,30 @@ $(ALBUM_STATE_TEST): build_host/test_album_state.o
 	$(CC) -o $@ $^ $(HOST_LDFLAGS)
 
 build_host/test_album_state.o: tools/test_album_state.c src/gui/streaming/ytmpage.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+SMARTMIX_TEST = build_host/test_smartmix
+test-smartmix: $(SMARTMIX_TEST)
+	./$(SMARTMIX_TEST)
+
+$(SMARTMIX_TEST): build_host/test_smartmix.o \
+		$(filter-out build_host/main.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_smartmix.o: tools/test_smartmix.c src/system/library/smartmix.h src/system/library/smartmix.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+PLAYLIST_EDIT_TEST = build_host/test_playlist_edit
+test-playlist-edit: $(PLAYLIST_EDIT_TEST)
+	./$(PLAYLIST_EDIT_TEST)
+
+$(PLAYLIST_EDIT_TEST): build_host/test_playlist_edit.o \
+		$(filter-out build_host/main.o,$(HOST_OBJS))
+	$(HOST_LD) -o $@ $^ $(HOST_LDFLAGS)
+
+build_host/test_playlist_edit.o: tools/test_playlist_edit.c src/system/playback/playlist.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
 

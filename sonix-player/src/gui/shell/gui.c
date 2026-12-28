@@ -50,6 +50,7 @@
 #include "src/gui/shell/morepage.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/nowplaying/trackmenu.h"
+#include "src/gui/library/tagedit.h"
 #include "src/gui/library/music.h"
 #include "src/gui/audio/eqsettings.h"
 #include "src/gui/audio/peqsettings.h"
@@ -743,6 +744,7 @@ void gui_init(gui_config_t *cfg) {
 	chapters_init(cfg);
 	lyricsearch_init(cfg);
 	trackmenu_init(cfg);
+	tagedit_init(cfg);
 
 	// The leftward swipe that pulls the player in works on the browsing pages
 	// -- menu, library lists, file browser -- but NOT on the settings pages

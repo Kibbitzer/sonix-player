@@ -15,6 +15,7 @@
 #include "src/gui/nowplaying/ipodmode.h"
 #include "src/gui/nowplaying/visualiser.h"
 #include "src/gui/library/playlistpage.h"
+#include "src/gui/library/tagedit.h"
 #include "src/gui/streaming/qobuzpage.h"
 #include "src/gui/streaming/tidalpage.h"
 #include "src/gui/streaming/ytmpage.h"
@@ -41,6 +42,7 @@
 #include "src/system/streaming/ytmdl.h"
 #include "src/system/library/library.h"
 #include "src/system/library/playlists.h"
+#include "src/system/library/smartmix.h"
 #include "src/system/playback/audiobook.h"
 #include "src/system/playback/sleeptimer.h"
 #include "src/system/playback/playlist.h"
@@ -1735,6 +1737,46 @@ static void open_details_cb(void *user) {
 	switcher_set_player_return(details_screen);
 }
 
+static void open_tagedit_cb(void *user) {
+	(void)user;
+	device_state_t state;
+	device_state_get(&state);
+	if (!state.current_file[0]) {
+		return;
+	}
+	char path[512];
+	snprintf(path, sizeof(path), "%s", state.current_file);
+	player_sheet_close(false);
+	tagedit_open(path);
+	switcher_set_player_return(tagedit_screen);
+}
+
+// Offline Smart Mix: a local queue around the playing track built from the
+// library index, also saved as a playlist so it can be brought back later.
+static void open_smart_mix_cb(void *user) {
+	(void)user;
+	device_state_t state;
+	device_state_get(&state);
+	char paths[SMARTMIX_MAX][SMARTMIX_PATH_MAX];
+	unsigned seed = (unsigned)time(NULL) ^ (unsigned)lv_tick_get();
+	int n = smartmix_build(state.current_file, SMARTMIX_WANT_DEFAULT, seed, paths, SMARTMIX_MAX);
+	if (n <= 0) {
+		toast_error("no_results");
+		return;
+	}
+	const char *const *list = (const char *const *)paths;
+	if (playlists_exists("Smart Mix")) {
+		playlists_delete("Smart Mix");
+	}
+	if (playlists_create("Smart Mix")) {
+		playlists_add_tracks("Smart Mix", list, n);
+	}
+	device_state_play_list(list, n, 0);
+	player_refresh_now_playing();
+	player_sheet_open(false);
+	toast_success("smart_mix_saved");
+}
+
 // "Add to playlist" for the track the player has loaded: the same picker the
 // library lists open, on the playing file.
 static void add_to_playlist_cb(void *user) {
@@ -2020,6 +2062,8 @@ void trackmenu_open(lv_obj_t *anchor) {
 		{"show_artist", open_artist_cb, NULL},
 		{"ytm_download_track", open_download_cb, NULL},
 		{"sleep_timer", open_sleep_cb, NULL},
+		{"tag_manager_open", open_tagedit_cb, NULL},
+		{"smart_mix", open_smart_mix_cb, NULL},
 		{"details", open_details_cb, NULL},
 		{"settings", open_settings_cb, NULL},
 	};
@@ -2080,6 +2124,12 @@ void trackmenu_open(lv_obj_t *anchor) {
 			continue;
 		}
 		if (ITEMS[i].action == open_sleep_cb && !has_sleep) {
+			continue;
+		}
+		if (ITEMS[i].action == open_tagedit_cb && (state.live || !state.current_file[0] || streamed)) {
+			continue;
+		}
+		if (ITEMS[i].action == open_smart_mix_cb && (state.live || !library_is_open())) {
 			continue;
 		}
 		if (ITEMS[i].action == open_visualiser_cb && !visualiser_enabled()) {
