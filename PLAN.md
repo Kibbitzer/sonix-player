@@ -274,6 +274,22 @@ Estado: **2026-12-26**; atualizado **2026-12-27**. Base empacotada `cacd8b7` (Re
 **Aceite:** documento em `PLAN.md`/relatório (e `ISSUES.md` se virar issue) com matriz de protocolos × suporte do HiBy × suporte do MyLink, recomendações (ex.: UMS read-only, Bluetooth, ou “inviável”), bloqueios técnicos e próximo passo proposto.
 
 
+**Relatório P8 (2026-12-28, somente pesquisa; nenhum firmware alterado):**
+
+Evidências locais (`sonix-player/src/system/device/usb.c`, `usbdac.c`, `bluetooth.c`): o HiBy já implementa papel USB device via configfs `android0` com `mass_storage.0` (LUN único, `ro=0`, `removable=1`, exporta o dispositivo bruto do cartão após desmontar/parar player; VID `0x32BB` PID `0x0101`, INQUIRY "HiBy <modelo> U-DISK"); ADB usa o mesmo gadget combinado. Modo DAC é UAC gadget `uac_sa.a` (o HiBy é **sink** USB audio, recebe som do host; não é fonte/host). A2DP source existe via bluealsa (códigos SBC/AAC; opções para conectar caixa/headset). Não há função MTP/PTP/iPod no kernel/repo. Manual GM 2018 (Chevrolet Infotainment): porta USB toca arquivos de USB Mass Storage (MSC) e, em alguns modelos, também MTP/iPod/iPhone; HDD não suportado; limites ~5.000 arquivos/15 níveis; Android Auto/CarPlay via USB; MyLink 2018 tem Bluetooth (A2DP source do celular) e AUX 3.5 mm.
+
+| Protocolo | HiBy (R1/R3 Pro II) | MyLink 2018 | Viabilidade |
+|---|---|---|---|
+| UMS/MSC (device) | Sim, gadget configfs mass_storage já no firmware (1 LUN, FAT do cartão; modo atual exporta cartão inteiro, sem LUN de pasta/ro) | Sim, é o modo principal de música USB (USB MSC no manual GM) | **Alta** — plugar HiBy em modo armazenamento já tende a funcionar; cuidado: cartão inteiro visível, player para/desmonta; FAT32, raiz, limites 5k/15 níveis; pasta/LUN ro exigiria firmware futuro |
+| MTP | Não (sem função MTP no kernel/repo) | Alguns modelos GM 2018 citam MTP | **Baixa** — exigiria gadget MTP no kernel |
+| PTP | Não (sem função PTP) | PTP é foto; música não | **Inviável** para música |
+| iPod/iAP | Não; emular iAP exige protocolo/autenticação Apple e chip/driver proprietário | Sim em modelos com iPod/iPhone (cabo Apple) | **Inviável** sem engenharia reversa/autenticação |
+| UAC/USB DAC | Sim como **sink** (DAC); não como fonte | Porta USB é host/leitor (não recebe áudio de DAC como fonte de música; Android Auto é outro protocolo) | **Inviável** como fonte de áudio |
+| Bluetooth A2DP | Sim, A2DP source (bluealsa) | Sim, BT com A2DP (fonte típica: celular) | **Média/Alta** — parear HiBy como fonte; validar perfil/pareamento no carro |
+| AUX 3.5 mm / USB-C→3.5 | Sim (saída analógica) | Sim (AUX) | **Alta** — sempre funciona, sem controle pelo rádio |
+
+Recomendação: testar primeiro UMS atual (modo armazenamento do HiBy, cartão FAT32 com música na raiz, sem tocar no firmware) e Bluetooth A2DP; AUX como fallback garantido. Próximo passo (se quiser UMS mais seguro): no futuro expor LUN somente leitura de uma pasta/partição dedicada e/ou VID/PID/inquiry amigável ao MyLink, com o player podendo tocar enquanto exporta — requer mudança de firmware, fora desta rodada.
+
 ---
 
 ## Build, testes e verificação
