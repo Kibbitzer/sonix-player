@@ -114,10 +114,112 @@ int main(void) {
 		CHECK(ytmdl_jobs(jobs, YTMDL_QUEUE_MAX) == 0, "clear after retry left jobs");
 	}
 
-	// Duplicate pending prevention is covered by the queue API when two album
-	// jobs with the same key are submitted before the worker takes them; use
-	// the pending query for a clean, non-network expectation.
 	CHECK(!ytmdl_album_pending("none"), "unknown album pending");
+
+	// Duplicate conflict helper (used by the scheduler's pending filter).
+	ytmdl_job_t ja, jb;
+	memset(&ja, 0, sizeof(ja));
+	memset(&jb, 0, sizeof(jb));
+	ja.kind = YTMDL_KIND_TRACK;
+	jb.kind = YTMDL_KIND_TRACK;
+	ja.track_id = 77;
+	jb.track_id = 77;
+	CHECK(ytmdl_job_conflicts(&ja, &jb), "same track id should conflict");
+	jb.track_id = 78;
+	CHECK(!ytmdl_job_conflicts(&ja, &jb), "different track id must not conflict");
+	memset(&ja, 0, sizeof(ja));
+	memset(&jb, 0, sizeof(jb));
+	ja.kind = YTMDL_KIND_ALBUM;
+	jb.kind = YTMDL_KIND_ALBUM;
+	snprintf(ja.key, sizeof(ja.key), "ALB1");
+	snprintf(jb.key, sizeof(jb.key), "ALB1");
+	CHECK(ytmdl_job_conflicts(&ja, &jb), "same album key should conflict");
+	snprintf(jb.key, sizeof(jb.key), "ALB2");
+	CHECK(!ytmdl_job_conflicts(&ja, &jb), "different album key must not conflict");
+	jb.kind = YTMDL_KIND_PLAYLIST;
+	CHECK(!ytmdl_job_conflicts(&ja, &jb), "different job kind must not conflict");
+
+	// Deterministic queue states with the host hold hook: dedup album, cancel
+	// queued job (total decrements), remove queued job, cancel running job.
+	setenv("YTMDL_TEST_HOLD_MS", "250", 1);
+	CHECK(ytmdl_enqueue_album_named("ALB1", "Album One", "Artist One", "cover-one"), "enqueue album");
+	CHECK(!ytmdl_enqueue_album_named("ALB1", "Album One", "Artist One", "cover-one"), "duplicate album accepted");
+	CHECK(ytmdl_album_pending("ALB1"), "album not pending after enqueue");
+	CHECK(ytmdl_enqueue_track(&a), "enqueue A behind album");
+	usleep(30 * 1000);
+	n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	CHECK(n == 2, "album+track snapshot count %d", n);
+	long long album_id = 0, track_a_id = 0;
+	for (int i = 0; i < n; i++) {
+		if (jobs[i].kind == YTMDL_KIND_ALBUM) {
+			album_id = jobs[i].id;
+			CHECK(strcmp(jobs[i].title, "Album One") == 0, "album title [%s]", jobs[i].title);
+			CHECK(jobs[i].state == YTMDL_JOB_RUNNING || jobs[i].state == YTMDL_JOB_QUEUED, "album state %d",
+				  (int)jobs[i].state);
+		} else if (jobs[i].kind == YTMDL_KIND_TRACK) {
+			track_a_id = jobs[i].id;
+			CHECK(jobs[i].state == YTMDL_JOB_QUEUED, "track A state %d", (int)jobs[i].state);
+		}
+	}
+	CHECK(album_id > 0 && track_a_id > 0, "job ids missing %lld/%lld", album_id, track_a_id);
+	ytmdl_status_t qst;
+	ytmdl_status(&qst);
+	CHECK(qst.total == 2, "status total before queued cancel %d", qst.total);
+	CHECK(ytmdl_job_cancel(track_a_id), "cancel queued track A");
+	ytmdl_status(&qst);
+	CHECK(qst.total == 1, "queued cancel did not decrement total: %d", qst.total);
+	n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	CHECK(n == 2, "stopped record should remain listed: %d", n);
+	for (int i = 0; i < n; i++) {
+		if (jobs[i].id == track_a_id) {
+			CHECK(jobs[i].state == YTMDL_JOB_STOPPED, "cancelled queued state %d", (int)jobs[i].state);
+		}
+	}
+	wait_idle();
+	n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	for (int i = 0; i < n; i++) {
+		if (jobs[i].id == album_id) {
+			CHECK(jobs[i].state == YTMDL_JOB_FAILED, "album state after no-card run %d", (int)jobs[i].state);
+			CHECK(strcmp(jobs[i].title, "Album One") == 0, "album title overwritten [%s]", jobs[i].title);
+		}
+	}
+	CHECK(!ytmdl_album_pending("ALB1"), "album still pending after failure");
+	CHECK(ytmdl_jobs_clear_done() == 2, "clear album/stopped records");
+
+	// Remove a queued job and check the total drops; retry must not grow the
+	// total again for a job already counted.
+	setenv("YTMDL_TEST_HOLD_MS", "250", 1);
+	CHECK(ytmdl_enqueue_track(&a), "enqueue A hold");
+	CHECK(ytmdl_enqueue_track(&b), "enqueue B behind A");
+	usleep(30 * 1000);
+	n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	long long id_a = 0, id_b = 0;
+	for (int i = 0; i < n; i++) {
+		if (jobs[i].track_id == a.id) id_a = jobs[i].id;
+		if (jobs[i].track_id == b.id) id_b = jobs[i].id;
+	}
+	CHECK(id_a > 0 && id_b > 0, "held job ids missing");
+	ytmdl_status(&qst);
+	CHECK(qst.total == 2, "status total before remove %d", qst.total);
+	CHECK(ytmdl_job_remove(id_b), "remove queued B");
+	ytmdl_status(&qst);
+	CHECK(qst.total == 1, "queued remove did not decrement total: %d", qst.total);
+	CHECK(ytmdl_job_cancel(id_a), "cancel running A");
+	wait_idle();
+	n = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	CHECK(n == 1, "removed queued job still listed: %d", n);
+	if (n == 1) {
+		CHECK(jobs[0].id == id_a && jobs[0].state == YTMDL_JOB_STOPPED, "running cancel state %d",
+			  (int)jobs[0].state);
+	}
+	ytmdl_status(&qst);
+	CHECK(qst.total == 1, "running cancel total %d", qst.total);
+	CHECK(ytmdl_job_retry(id_a), "retry stopped running A");
+	wait_idle();
+	ytmdl_status(&qst);
+	CHECK(qst.total == 1, "retry incremented total: %d", qst.total);
+	CHECK(ytmdl_jobs_clear_done() == 1, "clear retried record");
+	unsetenv("YTMDL_TEST_HOLD_MS");
 
 	printf("test_ytmdl_queue: %d checks, %d failures\n", checks, failures);
 	return failures == 0 ? 0 : 1;

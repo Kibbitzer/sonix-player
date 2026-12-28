@@ -139,6 +139,26 @@ int main(void) {
 	snprintf(other.title, sizeof(other.title), "Another Song");
 	CHECK(!ytmdl_track_saved(&other), "different title must not match");
 
+	// P4 queue snapshot path from the menu harness: no card root fails fast,
+	// the record carries track metadata and clear-done retires it.
+	ytmdl_set_root(NULL);
+	CHECK(ytmdl_enqueue_track(&track), "queue enqueue for snapshot failed");
+	for (int i = 0; i < 200 && ytmdl_busy(); i++) {
+		usleep(10 * 1000);
+	}
+	ytmdl_job_t jobs[YTMDL_QUEUE_MAX];
+	int jn = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	CHECK(jn == 1, "snapshot count %d", jn);
+	if (jn == 1) {
+		CHECK(jobs[0].kind == YTMDL_KIND_TRACK && jobs[0].state == YTMDL_JOB_FAILED, "job kind/state %d/%d",
+			  (int)jobs[0].kind, (int)jobs[0].state);
+		CHECK(strcmp(jobs[0].title, "Never Gonna Give You Up") == 0, "snapshot title [%s]", jobs[0].title);
+		CHECK(strcmp(jobs[0].artist, "Rick Astley") == 0, "snapshot artist [%s]", jobs[0].artist);
+	}
+	CHECK(ytmdl_jobs_clear_done() == jn, "clear done snapshot");
+	CHECK(ytmdl_jobs(jobs, YTMDL_QUEUE_MAX) == 0, "snapshot not empty after clear");
+	ytmdl_set_root(LIBRARY);
+
 	printf("FAILURES=%d\n", failures);
 	return failures == 0 ? 0 : 1;
 }

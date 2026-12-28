@@ -536,7 +536,19 @@ int main(void) {
 	}
 	CHECK(found, "no usable YTM search result with album year");
 	if (!found) {
-		printf("GATE FAILURES=%d\n", failures);
+		// P4 observable job queue: the completed real downloads are listed and
+	// clear-done retires them without touching the library tree.
+	ytmdl_job_t jobs[YTMDL_QUEUE_MAX];
+	int jn = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	printf("QUEUE: snapshot=%d\n", jn);
+	CHECK(jn >= 1, "queue snapshot empty after downloads");
+	int cleared = ytmdl_jobs_clear_done();
+	CHECK(cleared == jn, "clear-done cleared %d of %d", cleared, jn);
+	CHECK(ytmdl_jobs(jobs, YTMDL_QUEUE_MAX) == 0, "queue snapshot not empty after clear");
+	CHECK(!ytmdl_job_cancel(999999), "cancel unknown job must fail");
+	CHECK(!ytmdl_job_remove(999999), "remove unknown job must fail");
+
+	printf("GATE FAILURES=%d\n", failures);
 		return 1;
 	}
 	printf("CHOSEN: id=%ld title=[%s] artist=[%s] album=[%s] album_id=[%s] dur=%d track=%d year=%d cover=[%s]\n",
@@ -577,6 +589,18 @@ int main(void) {
 	for (int i = 0; i < scan.count; i++) {
 		CHECK(strstr(scan.paths[i], "(2)") == NULL, "duplicate suffix in %s", scan.paths[i]);
 	}
+
+	// P4 observable job queue: the completed real downloads are listed and
+	// clear-done retires them without touching the library tree.
+	ytmdl_job_t jobs[YTMDL_QUEUE_MAX];
+	int jn = ytmdl_jobs(jobs, YTMDL_QUEUE_MAX);
+	printf("QUEUE: snapshot=%d\n", jn);
+	CHECK(jn >= 1, "queue snapshot empty after downloads");
+	int cleared = ytmdl_jobs_clear_done();
+	CHECK(cleared == jn, "clear-done cleared %d of %d", cleared, jn);
+	CHECK(ytmdl_jobs(jobs, YTMDL_QUEUE_MAX) == 0, "queue snapshot not empty after clear");
+	CHECK(!ytmdl_job_cancel(999999), "cancel unknown job must fail");
+	CHECK(!ytmdl_job_remove(999999), "remove unknown job must fail");
 
 	printf("GATE FAILURES=%d\n", failures);
 	return failures == 0 ? 0 : 1;

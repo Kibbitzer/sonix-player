@@ -612,6 +612,16 @@ static void execute_track(int slot, const ytm_track_t *track, const char *root) 
 }
 
 static void run_collection(int slot, job_kind_t kind, const char *id, const char *root) {
+	if (!root[0]) {
+		pthread_mutex_lock(&lock);
+		failed_count++;
+		if (slot >= 0 && jobs[slot].live) {
+			jobs[slot].state = YTMDL_JOB_FAILED;
+			snprintf(jobs[slot].error, sizeof(jobs[slot].error), "no card");
+		}
+		pthread_mutex_unlock(&lock);
+		return;
+	}
 	ytm_track_t *tracks = malloc(COLLECTION_PAGE * sizeof(*tracks));
 	if (!tracks) {
 		pthread_mutex_lock(&lock);
@@ -634,6 +644,7 @@ static void run_collection(int slot, job_kind_t kind, const char *id, const char
 
 	int offset = 0;
 	bool stopped = false;
+	bool page_error = false;
 	for (;;) {
 		pthread_mutex_lock(&lock);
 		if (slot >= 0 && jobs[slot].live && jobs[slot].cancel) {
@@ -647,16 +658,15 @@ static void run_collection(int slot, job_kind_t kind, const char *id, const char
 		if (n < 0) {
 			const char *why = ytm_last_error();
 			fprintf(stderr, "ytmdl: list %s: %s\n", id, why && why[0] ? why : "failed");
-			if (offset == 0) {
-				pthread_mutex_lock(&lock);
-				failed_count++;
-				if (slot >= 0 && jobs[slot].live) {
-					jobs[slot].state = YTMDL_JOB_FAILED;
-					snprintf(jobs[slot].error, sizeof(jobs[slot].error), "%s",
-							 why && why[0] ? why : "download_failed");
-				}
-				pthread_mutex_unlock(&lock);
+			pthread_mutex_lock(&lock);
+			failed_count++;
+			if (slot >= 0 && jobs[slot].live) {
+				jobs[slot].state = YTMDL_JOB_FAILED;
+				snprintf(jobs[slot].error, sizeof(jobs[slot].error), "%s",
+						 why && why[0] ? why : "download_failed");
 			}
+			pthread_mutex_unlock(&lock);
+			page_error = true;
 			break;
 		}
 		if (n == 0) {
@@ -669,8 +679,11 @@ static void run_collection(int slot, job_kind_t kind, const char *id, const char
 				total_count++;
 				if (slot >= 0 && jobs[slot].live) {
 					jobs[slot].total++;
-					snprintf(jobs[slot].title, sizeof(jobs[slot].title), "%s",
-							 tracks[i].title[0] ? tracks[i].title : jobs[slot].title);
+					// Keep the collection's own title (album/playlist name);
+					// only borrow the first track's metadata if it had none.
+					if (jobs[slot].title[0] == '\0') {
+						snprintf(jobs[slot].title, sizeof(jobs[slot].title), "%s", tracks[i].title);
+					}
 					if (jobs[slot].artist[0] == '\0') {
 						snprintf(jobs[slot].artist, sizeof(jobs[slot].artist), "%s", tracks[i].artist);
 					}
@@ -698,6 +711,12 @@ static void run_collection(int slot, job_kind_t kind, const char *id, const char
 		pthread_mutex_lock(&lock);
 		if (slot >= 0 && jobs[slot].live) {
 			jobs[slot].state = YTMDL_JOB_STOPPED;
+		}
+		pthread_mutex_unlock(&lock);
+	} else if (page_error) {
+		pthread_mutex_lock(&lock);
+		if (slot >= 0 && jobs[slot].live) {
+			jobs[slot].state = YTMDL_JOB_FAILED;
 		}
 		pthread_mutex_unlock(&lock);
 	} else {
@@ -772,6 +791,12 @@ static void *worker_main(void *arg) {
 		snprintf(root, sizeof(root), "%s", root_dir);
 		pthread_mutex_unlock(&lock);
 
+#ifdef HOST_BUILD
+		const char *hold = getenv("YTMDL_TEST_HOLD_MS");
+		if (hold && atoi(hold) > 0) {
+			usleep((useconds_t)atoi(hold) * 1000u);
+		}
+#endif
 		if (kind == JOB_TRACK) {
 			execute_track(slot, &track, root);
 		} else {
@@ -828,7 +853,24 @@ static bool queue_remove_locked(int slot) {
 	return false;
 }
 
+bool ytmdl_job_conflicts(const ytmdl_job_t *a, const ytmdl_job_t *b) {
+	if (!a || !b || a->kind != b->kind) {
+		return false;
+	}
+	if (a->kind == YTMDL_KIND_TRACK) {
+		return a->track_id > 0 && a->track_id == b->track_id;
+	}
+	return a->key[0] && strcmp(a->key, b->key) == 0;
+}
+
 static bool pending_duplicate_locked(const job_t *want) {
+	ytmdl_job_t cand;
+	memset(&cand, 0, sizeof(cand));
+	cand.kind = want->kind == JOB_TRACK ? YTMDL_KIND_TRACK
+				: want->kind == JOB_ALBUM ? YTMDL_KIND_ALBUM
+										  : YTMDL_KIND_PLAYLIST;
+	cand.track_id = want->track.id;
+	snprintf(cand.key, sizeof(cand.key), "%s", want->id_text);
 	for (int i = 0; i < YTMDL_QUEUE_MAX; i++) {
 		if (!jobs[i].live || jobs[i].removed) {
 			continue;
@@ -836,14 +878,14 @@ static bool pending_duplicate_locked(const job_t *want) {
 		if (jobs[i].state != YTMDL_JOB_QUEUED && jobs[i].state != YTMDL_JOB_RUNNING) {
 			continue;
 		}
-		if (jobs[i].kind != want->kind) {
-			continue;
-		}
-		if (want->kind == JOB_TRACK) {
-			if (jobs[i].track.id == want->track.id) {
-				return true;
-			}
-		} else if (strcmp(jobs[i].id_text, want->id_text) == 0) {
+		ytmdl_job_t have;
+		memset(&have, 0, sizeof(have));
+		have.kind = jobs[i].kind == JOB_TRACK ? YTMDL_KIND_TRACK
+					: jobs[i].kind == JOB_ALBUM ? YTMDL_KIND_ALBUM
+												: YTMDL_KIND_PLAYLIST;
+		have.track_id = jobs[i].track.id;
+		snprintf(have.key, sizeof(have.key), "%s", jobs[i].id_text);
+		if (ytmdl_job_conflicts(&have, &cand)) {
 			return true;
 		}
 	}
@@ -1032,8 +1074,17 @@ int ytmdl_jobs(ytmdl_job_t *out, int max) {
 	return n;
 }
 
+static void abandon_job_download_locked(const job_t *j) {
+	if (!j || j->kind != JOB_TRACK || !j->live || j->removed) {
+		return;
+	}
+	if (active_slot >= 0 && jobs[active_slot].live && jobs[active_slot].id == j->id &&
+		active_track_id == j->track.id && ytmcache_downloading_id() == active_track_id) {
+		ytmcache_abandon_all();
+	}
+}
+
 bool ytmdl_job_cancel(long long id) {
-	bool abandon = false;
 	pthread_mutex_lock(&lock);
 	int slot = find_slot_locked(id);
 	if (slot < 0) {
@@ -1042,7 +1093,9 @@ bool ytmdl_job_cancel(long long id) {
 	}
 	job_t *j = &jobs[slot];
 	if (j->state == YTMDL_JOB_QUEUED) {
-		queue_remove_locked(slot);
+		if (queue_remove_locked(slot) && total_count > 0) {
+			total_count--;
+		}
 		j->state = YTMDL_JOB_STOPPED;
 		j->cancel = true;
 		if (q_count == 0 && !worker_active) {
@@ -1050,20 +1103,16 @@ bool ytmdl_job_cancel(long long id) {
 		}
 	} else if (j->state == YTMDL_JOB_RUNNING) {
 		j->cancel = true;
-		abandon = true;
+		abandon_job_download_locked(j);
 	} else {
 		pthread_mutex_unlock(&lock);
 		return false;
 	}
 	pthread_mutex_unlock(&lock);
-	if (abandon) {
-		ytmcache_abandon_all();
-	}
 	return true;
 }
 
 bool ytmdl_job_remove(long long id) {
-	bool abandon = false;
 	pthread_mutex_lock(&lock);
 	int slot = find_slot_locked(id);
 	if (slot < 0) {
@@ -1074,18 +1123,17 @@ bool ytmdl_job_remove(long long id) {
 	if (j->state == YTMDL_JOB_RUNNING) {
 		j->cancel = true;
 		j->removed = true;
-		abandon = true;
+		abandon_job_download_locked(j);
 	} else {
 		if (j->state == YTMDL_JOB_QUEUED) {
-			queue_remove_locked(slot);
+			if (queue_remove_locked(slot) && total_count > 0) {
+				total_count--;
+			}
 		}
 		j->live = false;
 		job_count--;
 	}
 	pthread_mutex_unlock(&lock);
-	if (abandon) {
-		ytmcache_abandon_all();
-	}
 	return true;
 }
 
@@ -1121,14 +1169,20 @@ bool ytmdl_job_retry(long long id) {
 	ready_q[q_tail] = slot;
 	q_tail = (q_tail + 1) % YTMDL_QUEUE_MAX;
 	q_count++;
-	total_count++;
+	// A retried job is already part of the batch total; only a fresh batch
+	// (or a job stopped while queued before being counted) adds one.
+	if (restart) {
+		total_count = 1;
+	}
 	state = YTMDL_RUNNING;
 	bool ok = spawn_worker_locked();
 	if (!ok) {
 		j->state = YTMDL_JOB_FAILED;
 		q_count--;
 		q_tail = (q_tail + YTMDL_QUEUE_MAX - 1) % YTMDL_QUEUE_MAX;
-		total_count--;
+		if (restart && total_count > 0) {
+			total_count--;
+		}
 		state = YTMDL_FAILED;
 	}
 	pthread_mutex_unlock(&lock);

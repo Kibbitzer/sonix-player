@@ -254,6 +254,7 @@ static char album_view_title[YTM_TITLE_MAX];
 static char album_view_artist[YTM_NAME_MAX];
 static char album_view_cover[YTM_COVER_MAX];
 static int album_view_track_count;
+static int album_view_saved;
 static ytmdl_state_t dl_last_state = YTMDL_IDLE;
 static int dl_hold;
 
@@ -1056,6 +1057,12 @@ static void fill_list(int from) {
 			snprintf(album_view_cover, sizeof(album_view_cover), "%s", result_tracks[0].cover);
 		}
 		album_view_track_count = result_count;
+		album_view_saved = 0;
+		for (int i = 0; i < result_count && i < YTM_MAX_HELD; i++) {
+			if (ytmdl_track_saved(&result_tracks[i])) {
+				album_view_saved++;
+			}
+		}
 		album_dl_row = settingsrow_add(list_container, "ytm_download_album_full", &album_dl_value, album_dl_cb, NULL);
 		album_dl_refresh();
 	}
@@ -3288,6 +3295,7 @@ static void open_settings_cb(lv_event_t *e) {
 static lv_obj_t *dlq_screen;
 static lv_obj_t *dlq_container;
 static lv_obj_t *dlq_clear_row;
+static lv_obj_t *dlq_list;
 static lv_timer_t *dlq_timer;
 static uint32_t dlq_sig;
 static bool dlq_force;
@@ -3379,10 +3387,9 @@ static void dlq_refresh(void) {
 	}
 	dlq_force = false;
 	dlq_sig = sig;
-	lv_obj_clean(dlq_container);
-	dlq_clear_row = settingsrow_action(dlq_container, "ytm_clear_finished", dlq_clear_cb, NULL);
+	lv_obj_clean(dlq_list);
 	if (n == 0) {
-		lv_obj_t *empty = lv_label_create(dlq_container);
+		lv_obj_t *empty = lv_label_create(dlq_list);
 		lv_label_set_text(empty, tr("ytm_queue_empty"));
 		lv_obj_add_style(empty, &theme_style_text_dim, 0);
 		lv_obj_set_style_text_font(empty, &font_ui_22, 0);
@@ -3393,7 +3400,7 @@ static void dlq_refresh(void) {
 	}
 	for (int i = 0; i < n; i++) {
 		const ytmdl_job_t *j = &jobs[i];
-		lv_obj_t *card = lv_obj_create(dlq_container);
+		lv_obj_t *card = lv_obj_create(dlq_list);
 		lv_obj_set_width(card, lv_pct(100));
 		lv_obj_set_height(card, LV_SIZE_CONTENT);
 		lv_obj_add_style(card, &theme_style_card, 0);
@@ -3497,12 +3504,7 @@ static void album_dl_refresh(void) {
 			snprintf(text, sizeof(text), "%s", tr("ytm_job_stopped"));
 		}
 	} else {
-		int saved = 0;
-		for (int i = 0; i < result_count && i < YTM_MAX_HELD; i++) {
-			if (ytmdl_track_saved(&result_tracks[i])) {
-				saved++;
-			}
-		}
+		int saved = album_view_saved;
 		if (saved > 0 && saved >= album_view_track_count && album_view_track_count > 0) {
 			snprintf(text, sizeof(text), "%s", tr("ytm_album_downloaded"));
 		} else if (saved > 0) {
@@ -3544,13 +3546,7 @@ static void album_dl_cb(lv_event_t *e) {
 		toast_busy_dismissable("downloading");
 		return;
 	}
-	int saved = 0;
-	for (int i = 0; i < result_count && i < YTM_MAX_HELD; i++) {
-		if (ytmdl_track_saved(&result_tracks[i])) {
-			saved++;
-		}
-	}
-	if (saved > 0 && saved < result_count) {
+	if (album_view_saved > 0) {
 		confirm_show("ytm_download_album_full", "ytm_download_album_confirm", "ytm_download_album", do_album_full_start,
 					 NULL);
 		return;
@@ -3564,13 +3560,25 @@ static void open_dlq_cb(lv_event_t *e) {
 		return;
 	}
 	dlq_force = true;
-	dlq_refresh();
+	dlq_sig = 0;
 	switch_screen(dlq_screen);
+	dlq_refresh();
 }
 
 static void build_downloads_page(gui_config_t *cfg) {
 	dlq_screen = lv_obj_create(NULL);
 	dlq_container = settingsrow_page(dlq_screen, cfg, "ytm_download_queue");
+	dlq_clear_row = settingsrow_action(dlq_container, "ytm_clear_finished", dlq_clear_cb, NULL);
+	dlq_list = lv_obj_create(dlq_container);
+	lv_obj_set_width(dlq_list, lv_pct(100));
+	lv_obj_set_height(dlq_list, LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_opa(dlq_list, 0, 0);
+	lv_obj_set_style_border_width(dlq_list, 0, 0);
+	lv_obj_set_style_pad_all(dlq_list, 0, 0);
+	lv_obj_set_style_pad_gap(dlq_list, 8, 0);
+	lv_obj_set_scrollable(dlq_list, false);
+	lv_obj_set_flex_flow(dlq_list, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(dlq_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 	switcher_attach_back_gesture(dlq_screen);
 	player_sheet_attach_drag(dlq_screen, true);
 	player_sheet_attach_drag(dlq_container, true);

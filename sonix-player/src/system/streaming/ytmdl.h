@@ -102,6 +102,9 @@ bool ytmdl_job_retry(long long id);
 int ytmdl_jobs_clear_done(void);
 // True while an album is queued or running (prevents duplicate album jobs).
 bool ytmdl_album_pending(const char *album_id);
+// True when two job records target the same queued/running work (used by the
+// scheduler's duplicate filter and host tests).
+bool ytmdl_job_conflicts(const ytmdl_job_t *a, const ytmdl_job_t *b);
 
 // Rebuilds the track from a YouTube Music cache file and its sidecar: the id
 // from the file name, the tags and album id from the sidecar (through
